@@ -39,7 +39,9 @@ using namespace std;
 
 static const long long UNIT = 1000, REWARD = 50 * UNIT, HALVING = 10000;
 static const long long MAX_SUPPLY = 1000000LL * UNIT;
-static const long long COINBASE_MATURITY = 100;  // reward blok N baru bisa dibelanjakan di blok N+100 (seperti Bitcoin)
+static const long long COINBASE_MATURITY = 100;
+static const long long MIN_FEE_LI = 1;
+static long long mempoolMinFeeLi(size_t n){ if(n>=600) return 10; if(n>=300) return 5; if(n>=100) return 2; return 1; }  // reward blok N baru bisa dibelanjakan di blok N+100 (seperti Bitcoin)
 static const size_t MAX_BLOCK_BYTES = 256 * 1024;  // sama seperti Python MAX_BLOCK_BYTES
 static const long long MEMPOOL_EXPIRY_SECONDS = 72 * 3600;
 // Format li -> CT persis integer (tanpa float: tampilan saldo tidak boleh membulat)
@@ -140,7 +142,7 @@ struct Wallet {
     }
 };
 struct Tx {
-    string sender, recipient; long long amount = 0, nonce = 0;
+    string sender, recipient; long long amount = 0, fee = 0, nonce = 0;
     string pubkey; vector<string> sig;
     static string esc(const string& v) {
         // Sama seperti json.dumps Python (ensure_ascii): non-ASCII jadi \uXXXX,
@@ -174,12 +176,12 @@ struct Tx {
         return out;
     }
     bool operator==(const Tx& o) const {
-        return sender == o.sender && recipient == o.recipient && amount == o.amount
+        return sender == o.sender && recipient == o.recipient && amount == o.amount && fee == o.fee
             && nonce == o.nonce && pubkey == o.pubkey && sig == o.sig;
     }
     string canonical(bool withSig) const {
         ostringstream o;
-        o << "{\"amount\":" << amount << ",\"nonce\":" << nonce << ",\"pubkey\":\"" << esc(pubkey)
+        o << "{\"amount\":" << amount; if(fee!=0) o << ",\"fee\":" << fee; o << ",\"nonce\":" << nonce << ",\"pubkey\":\"" << esc(pubkey)
           << "\",\"recipient\":\"" << esc(recipient) << "\",\"sender\":\"" << esc(sender) << "\"";
         if (withSig) {
             o << ",\"sig\":[";
@@ -194,15 +196,15 @@ struct Tx {
     // JSON kanonik tx utuh termasuk txid (untuk batas ukuran blok, sama Python)
     string canonicalFull() const {
         ostringstream o;
-        o << "{\"amount\":" << amount << ",\"nonce\":" << nonce << ",\"pubkey\":\"" << esc(pubkey)
+        o << "{\"amount\":" << amount; if(fee!=0) o << ",\"fee\":" << fee; o << ",\"nonce\":" << nonce << ",\"pubkey\":\"" << esc(pubkey)
           << "\",\"recipient\":\"" << esc(recipient) << "\",\"sender\":\"" << esc(sender) << "\",\"sig\":[";
         for (size_t i = 0; i < sig.size(); i++) o << (i ? "," : "") << "\"" << esc(sig[i]) << "\"";
         o << "],\"txid\":\"" << txid() << "\"}";
         return o.str();
     }
 };
-static Tx coinbase(const string& to, long long height) {
-    Tx t; t.sender = "COINBASE"; t.recipient = to; t.amount = blockReward(height); t.nonce = height;
+static Tx coinbase(const string& to, long long height, long long fees = 0) {
+    Tx t; t.sender = "COINBASE"; t.recipient = to; t.amount = blockReward(height) + fees; t.nonce = height;
     return t;
 }
 static bool isHex(const string& h, size_t chars = 0) {
@@ -422,9 +424,9 @@ thread_local int FileLock::fd = -1;
 static string chainPath() { return "data/chain.txt"; }
 static string mempoolPath() { return "data/mempool.txt"; }
 static string txLine(const Tx& t) {
-    return t.sender + ">" + t.recipient + ":" + to_string(t.amount) + ":" + to_string(t.nonce)
+    string line = t.sender + ">" + t.recipient + ":" + to_string(t.amount) + ":" + to_string(t.nonce)
         + ":" + (t.sig.size() == 2 ? t.sig[0] + "," + t.sig[1] : string(""))
-        + ":" + t.pubkey;
+        + ":" + t.pubkey; if(t.fee!=0) line += ":" + to_string(t.fee); return line;
 }
 static bool parseLL(const string& v, long long& out) {
     if (v.empty() || v.size() > 19) return false;
@@ -435,7 +437,7 @@ static bool parseTx(const string& line, Tx& t) {
     vector<string> f; string cur;
     for (char c : line) { if (c == ':' || c == '>') { f.push_back(cur); cur.clear(); } else cur += c; }
     f.push_back(cur);
-    if (f.size() != 6) return false;
+    if (f.size() != 6 && f.size() != 7) return false;
     t.sender = f[0]; t.recipient = f[1];
     if (!parseLL(f[2], t.amount) || !parseLL(f[3], t.nonce)) return false;
     t.sig.clear();
@@ -444,7 +446,7 @@ static bool parseTx(const string& line, Tx& t) {
         if (pos == string::npos) return false;
         t.sig = {f[4].substr(0, pos), f[4].substr(pos + 1)};
     }
-    t.pubkey = f[5];
+    t.pubkey = f[5]; t.fee = 0; if(f.size()==7 && !parseLL(f[6], t.fee)) return false;
     return true;
 }
 enum LoadStatus { LOAD_OK, LOAD_MISSING, LOAD_CORRUPT };
@@ -573,7 +575,7 @@ static FileStamp stampOf(const string& path) {
 static map<string, long long> balances(const vector<Block>& blocks) {
     map<string, long long> bal;
     for (auto& b : blocks) for (auto& t : b.txs) {
-        if (t.sender != "COINBASE") bal[t.sender] -= t.amount;
+        if (t.sender != "COINBASE") bal[t.sender] -= t.amount + t.fee;
         bal[t.recipient] += t.amount;
     }
     return bal;
@@ -583,7 +585,7 @@ static map<string, long long> balances(const vector<Block>& blocks) {
 static map<string, long long> spendableBalances(const vector<Block>& blocks, long long spendableAt) {
     map<string, long long> bal;
     for (auto& b : blocks) for (auto& t : b.txs) {
-        if (t.sender != "COINBASE") { bal[t.sender] -= t.amount; bal[t.recipient] += t.amount; }
+        if (t.sender != "COINBASE") { bal[t.sender] -= t.amount + t.fee; bal[t.recipient] += t.amount; }
         else if (b.index + COINBASE_MATURITY <= spendableAt) bal[t.recipient] += t.amount;
     }
     return bal;
@@ -662,7 +664,7 @@ static bool validateChain(const vector<Block>& blocks, size_t trusted = 0) {
         }
         if (b.timestamp > (long long)time(nullptr) + 7200) return false;
         if (b.txs[0].sender != "COINBASE" || !b.txs[0].pubkey.empty() || !b.txs[0].sig.empty()) return false;
-        if (b.txs[0].amount != blockReward(i) || b.txs[0].nonce != (long long)i) return false;
+        long long totalFees=0; for(size_t j=1;j<b.txs.size();j++){ if(b.txs[j].fee<MIN_FEE_LI || b.txs[j].fee>MAX_SUPPLY) return false; totalFees+=b.txs[j].fee; if(totalFees>MAX_SUPPLY) return false; } if(b.txs[0].fee!=0 || b.txs[0].amount != blockReward(i)+totalFees) return false;
         if (i && !validAddress(b.txs[0].recipient)) return false;
         set<string> txids;
         for (auto& t:b.txs) {
@@ -680,12 +682,12 @@ static bool validateChain(const vector<Block>& blocks, size_t trusted = 0) {
         for (size_t j = 1; j < b.txs.size(); j++) {
             auto& t = b.txs[j];
             if (t.sender=="COINBASE" || !validAddress(t.sender) || !validAddress(t.recipient)) return false;
-            if (t.amount<=0 || t.amount>MAX_SUPPLY || t.nonce<0) return false;
+            if(t.amount<=0 || t.amount>MAX_SUPPLY || t.fee<MIN_FEE_LI || t.fee>MAX_SUPPLY || t.amount+t.fee>MAX_SUPPLY) return false;
             // cek murah (nonce/saldo) sebelum ECDSA mahal: anti amplifikasi DoS
             if (t.nonce != nonces[t.sender]) return false;
-            if (bal[t.sender] < t.amount) return false;
+            if (bal[t.sender] < t.amount + t.fee) return false;
             if (!verifyTx(t)) return false;
-            bal[t.sender] -= t.amount; bal[t.recipient]+=t.amount; nonces[t.sender]++;
+            bal[t.sender] -= t.amount + t.fee; bal[t.recipient]+=t.amount; nonces[t.sender]++;
         }
         immature.emplace_back((long long)i + COINBASE_MATURITY, b.txs[0].recipient, b.txs[0].amount);
     }
@@ -826,21 +828,21 @@ static bool parseJson(const string& s, Json& out){
 static Json txToJson(const Tx& t){
     Json j; j.type=Json::OBJ;
     j.o["sender"]=Json::str(t.sender); j.o["recipient"]=Json::str(t.recipient);
-    j.o["amount"]=Json::num(t.amount); j.o["nonce"]=Json::num(t.nonce);
+    j.o["amount"]=Json::num(t.amount); j.o["fee"]=Json::num(t.fee); j.o["nonce"]=Json::num(t.nonce);
     j.o["pubkey"]=Json::str(t.pubkey);
     Json sig; sig.type=Json::ARR; for(auto&x:t.sig) sig.a.push_back(Json::str(x));
     j.o["sig"]=sig; j.o["txid"]=Json::str(t.txid());
     return j;
 }
 static bool txFromJson(const Json& j, Tx& t){
-    if(j.type!=Json::OBJ || j.o.size()!=7) return false;
+    if(j.type!=Json::OBJ || (j.o.size()!=7 && j.o.size()!=8)) return false;
     auto *se=j.get("sender"),*re=j.get("recipient"),*am=j.get("amount"),*no=j.get("nonce"),
-         *pk=j.get("pubkey"),*sg=j.get("sig"),*id=j.get("txid");
+         *pk=j.get("pubkey"),*sg=j.get("sig"),*id=j.get("txid"),*fe=j.get("fee");
     if(!se||!re||!am||!no||!pk||!sg||!id) return false;
     if(se->type!=Json::STR||re->type!=Json::STR||pk->type!=Json::STR||id->type!=Json::STR) return false;
-    if(am->type!=Json::NUM||no->type!=Json::NUM||sg->type!=Json::ARR) return false;
+    if(am->type!=Json::NUM||no->type!=Json::NUM||sg->type!=Json::ARR) return false; if(fe && fe->type!=Json::NUM) return false; if(j.o.size()==8 && !fe) return false;
     if(se->s.size()>40||re->s.size()>40||pk->s.size()>66||sg->a.size()>2) return false;
-    t.sender=se->s; t.recipient=re->s; t.amount=am->n; t.nonce=no->n; t.pubkey=pk->s; t.sig.clear();
+    t.sender=se->s; t.recipient=re->s; t.amount=am->n; t.fee=fe?fe->n:0; t.nonce=no->n; t.pubkey=pk->s; t.sig.clear();
     for(auto&x:sg->a){ if(x.type!=Json::STR||x.s.size()!=64) return false; t.sig.push_back(x.s); }
     if(!isHex(id->s,64) || id->s!=t.txid()) return false;
     return true;
@@ -899,7 +901,7 @@ static void pendingState(map<string,long long>& bal, map<string,long long>& nonc
     for (auto& b : g_chain) for (auto& t : b.txs)
         if (t.sender != "COINBASE") nonces[t.sender] = t.nonce + 1;
     for (auto& t : g_mempool) {
-        bal[t.sender] -= t.amount; bal[t.recipient] += t.amount;
+        bal[t.sender] -= t.amount + t.fee; bal[t.recipient] += t.amount;
         nonces[t.sender] = t.nonce + 1;
     }
 }
@@ -908,8 +910,8 @@ static TxResult checkTxState(const Tx& tx, map<string,long long>& bal,
                              map<string,long long>& nonces) {
     if (tx.sender == "COINBASE" || !validAddress(tx.sender) || !validAddress(tx.recipient))
         return TX_REJECT;
-    if (tx.amount <= 0 || tx.amount > MAX_SUPPLY || tx.nonce < 0) return TX_REJECT;
-    if (tx.nonce != nonces[tx.sender] || bal[tx.sender] < tx.amount) return TX_REJECT;
+    if (tx.amount<=0 || tx.amount>MAX_SUPPLY || tx.fee<MIN_FEE_LI || tx.fee>MAX_SUPPLY || tx.amount+tx.fee>MAX_SUPPLY || tx.nonce<0) return TX_REJECT;
+    if (tx.nonce != nonces[tx.sender] || bal[tx.sender] < tx.amount + tx.fee) return TX_REJECT;
     if (!verifyTx(tx)) return TX_SIG;
     return TX_OK;
 }
@@ -941,7 +943,7 @@ static void pruneMempoolLocked() {
         if (included.count(t.txid())) { g_mempoolSeen.erase(t.txid()); continue; }
         if (checkTxState(t, bal, nonces) == TX_OK) {
             keep.push_back(t);
-            bal[t.sender] -= t.amount; bal[t.recipient] += t.amount;
+            bal[t.sender] -= t.amount + t.fee; bal[t.recipient] += t.amount;
             nonces[t.sender] = t.nonce + 1;
         } else g_mempoolSeen.erase(t.txid());
     }
@@ -966,7 +968,7 @@ static bool replaceChainLocked(const vector<Block>& cand) {
     pruneMempoolLocked();  // rollback nonce/saldo/maturity: tx basi dibuang
     return true;
 }
-static TxResult addTxReasonLocked(const Tx& tx, bool persist = true) {
+static TxResult addTxReasonLocked(const Tx& tx, bool persist = true) { if(tx.fee < mempoolMinFeeLi(g_mempool.size())) return TX_REJECT;
     pruneExpiredLocked();
     if (g_mempool.size() >= 1000) return TX_REJECT;
     int mine = 0;
@@ -1395,14 +1397,15 @@ static void handleConn(int fd, const string& peerIp) {
                 long long spendableChain =
                     spendableBalances(g_chain, g_chain.back().index + 1)[addr];
                 long long spendable = spendableChain;
-                for (auto& t : g_mempool) if (t.sender == addr) spendable -= t.amount;
+                for (auto& t : g_mempool) if (t.sender == addr) spendable -= t.amount + t.fee;
                 resp.o["balance"] = Json::num(total);
                 resp.o["spendable"] = Json::num(max(0LL, spendable));
                 resp.o["immature"] = Json::num(max(0LL, total - spendableChain));
                 resp.o["maturity_blocks"] = Json::num(COINBASE_MATURITY);
                 resp.o["height"] = Json::num(g_chain.back().index);
             }
-        } else if (method == "GET" && (path == "/" || path == "/explorer")) {
+        } else if (method == "GET" && path == "/fee"){ long long mf=mempoolMinFeeLi(g_mempool.size()); resp.o["ok"]=Json::boolean(true); resp.o["min_fee_li"]=Json::num(MIN_FEE_LI); resp.o["min_fee_ct"]=Json::str("0.001"); resp.o["mempool_size"]=Json::num((long long)g_mempool.size()); resp.o["mempool_min_fee_li"]=Json::num(mf); resp.o["mempool_min_fee_ct"]=Json::str(mf==1?"0.001":mf==2?"0.002":mf==5?"0.005":"0.01"); resp.o["tier_lt_100_li"]=Json::num(1); resp.o["tier_100_299_li"]=Json::num(2); resp.o["tier_300_599_li"]=Json::num(5); resp.o["tier_gte_600_li"]=Json::num(10); }
+        else if (method == "GET" && (path == "/" || path == "/explorer")) {
             resp.o["service"] = Json::str("ChineseTahil");
             resp.o["height"] = Json::num(g_chain.back().index);
         } else if (method == "POST" && path == "/tx") {
@@ -1655,15 +1658,17 @@ static vector<Tx> filteredPending(const vector<Block>& chain,
         seen.insert(t.txid());
         if (t.sender != "COINBASE") nonces[t.sender] = t.nonce + 1;
     }
-    vector<Tx> keep;
-    for (auto& t : readMempoolFile()) {
-        if (keep.size() >= 1000 || seen.count(t.txid())) continue;
-        if (checkTxState(t, bal, nonces) == TX_OK) {
-            keep.push_back(t); seen.insert(t.txid());
-            bal[t.sender] -= t.amount; bal[t.recipient] += t.amount;
-            nonces[t.sender] = t.nonce + 1;
-        }
-    }
+    vector<Tx> keep; vector<Tx> rest;
+    for (auto& t : readMempoolFile()) if (!seen.count(t.txid())) rest.push_back(t);
+    while (keep.size() < 1000 && !rest.empty()) {
+        int best=-1;
+        for (int i=0;i<(int)rest.size();i++) { auto bal2=bal; auto non2=nonces; if (checkTxState(rest[i],bal2,non2)!=TX_OK) continue; if (best<0 || rest[i].fee>rest[best].fee) best=i; }
+        if (best<0) break;
+        Tx t=rest[best]; rest.erase(rest.begin()+best);
+        checkTxState(t,bal,nonces); keep.push_back(t); seen.insert(t.txid());
+        bal[t.sender] -= t.amount + t.fee; bal[t.recipient] += t.amount;
+        nonces[t.sender] = t.nonce + 1;
+}
     return keep;
 }
 enum MineResult { MINE_OK, MINE_RETRY, MINE_FATAL };
@@ -1683,12 +1688,9 @@ static MineResult mineOne(const string& addr, Block& mined, long long& tries,
     }
     Block b;
     b.index = (long long)chain.size(); b.prevHash = chain.back().hash;
-    b.timestamp = time(nullptr); b.difficulty = nextDifficulty(chain);
-    b.txs = {coinbase(addr, b.index)};
-    for (auto& t : pending) {
-        if (b.txs.size() >= 100) break;
-        b.txs.push_back(t);
-    }
+    b.timestamp = time(nullptr); vector<long long> ts; for(size_t i=chain.size()>11?chain.size()-11:0;i<chain.size();i++) ts.push_back(chain[i].timestamp); sort(ts.begin(),ts.end()); long long med=ts.empty()?0:ts[ts.size()/2]; if(b.timestamp<=med) b.timestamp=med+1; b.difficulty = nextDifficulty(chain);
+    vector<Tx> included; long long totalFees=0; for (auto& t : pending) { if ((int)included.size() >= 99) break; included.push_back(t); totalFees += t.fee; } b.txs = {coinbase(addr, b.index, totalFees)}; for (auto& t : included) b.txs.push_back(t);
+
     b.merkle = merkleRoot(b.txs);
     string target(b.difficulty, '0');
     tries = 0;
@@ -1799,7 +1801,7 @@ int main(int argc, char** argv) {
                 cerr << "Jumlah tidak valid\n"; return 1;
             }
         }
-        t.pubkey = hexOf(w.pub);
+        t.fee = mempoolMinFeeLi(readMempoolFile().size()); t.pubkey = hexOf(w.pub);
         FileLock lock;
         vector<Block> chain;
         if (!loadLocalChain(chain)) return 1;
@@ -1811,7 +1813,7 @@ int main(int argc, char** argv) {
             cerr << "Mempool penuh untuk pengirim ini\n"; return 1;
         }
         t.nonce = nonces[w.address];  // sesudah tx pending, bukan cuma rantai
-        if (bal[w.address] < t.amount) {
+        if (bal[w.address] < t.amount + t.fee) {
             cout << "Saldo matang tidak cukup (coinbase matang sesudah 100 blok, "
                     "dikurangi tx pending).\n";
             return 1;
@@ -1838,7 +1840,7 @@ int main(int argc, char** argv) {
         map<string,long long> bal, nonces;
         long long outgoing = 0;
         for (auto& t : filteredPending(chain, bal, nonces))
-            if (t.sender == addr) outgoing += t.amount;
+            if (t.sender == addr) outgoing += t.amount + t.fee;
         long long spendable = max(0LL, spendableChain - outgoing);
         cout << addr << " = " << fmtCT(total) << " CT (matang "
              << fmtCT(spendable) << " CT, belum matang "
