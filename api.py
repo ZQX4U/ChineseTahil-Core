@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# ChineseTahil Core
+# Copyright (c) 2026 The ChineseTahil developers
+# Distributed under the MIT software license, see the accompanying
+# file LICENSE or https://opensource.org/licenses/MIT.
+
 """API HTTP ChineseTahil untuk wallet: GET /chain, POST /tx, POST /block.
 
 Endpoint publik hanya baca + kirim tx bertanda tangan / blok PoW.
@@ -37,6 +42,13 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(length))
         self.send_header("X-Content-Type-Options", "nosniff")
+        origin = self.headers.get("Origin", "")
+        if origin in ("null", "https://node.zqx4u.biz.id", "http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1") or origin.startswith(("http://localhost:", "https://localhost:", "http://127.0.0.1:", "https://127.0.0.1:")):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
@@ -47,7 +59,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         chain.reload_if_changed()  # ambil blok/tx terbaru dari proses P2P 8334
         if not rate_ok(self.client_address[0], 300):
-            return self._send({"ok": False, "error": "rate limit"}, 429)
+            return self._send({"ok": False, "error": "Batas permintaan terlampaui"}, 429)
         path = urlsplit(self.path).path
         if path in ("/", "/explorer"):
             p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "explorer.html")
@@ -57,13 +69,14 @@ class H(BaseHTTPRequestHandler):
                 return self._send({"service": "ChineseTahil", "height": chain.tip["index"]})
             self._headers(200, "text/html; charset=utf-8", len(body))
             self.wfile.write(body)
-        elif path == "/assets/ct-sycee.jpg":
-            p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "ct-sycee.jpg")
+        elif path in ("/assets/ct-sycee.png", "/assets/ct-sycee.jpg"):
+            name = os.path.basename(path)
+            p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", name)
             try:
                 body = open(p, "rb").read()
             except OSError:
                 return self._send({"ok": False}, 404)
-            self._headers(200, "image/jpeg", len(body))
+            self._headers(200, "image/png" if name.endswith(".png") else "image/jpeg", len(body))
             self.wfile.write(body)
         elif path == "/chain":
             with chain.lock:
@@ -73,7 +86,7 @@ class H(BaseHTTPRequestHandler):
             if len(parts) != 3: return self._send({"ok": False}, 404)
             addr = unquote(parts[2])
             if not valid_address(addr):
-                return self._send({"ok": False, "error": "alamat tidak valid"}, 400)
+                return self._send({"ok": False, "error": "Alamat tidak valid"}, 400)
             with chain.lock:
                 self._send(chain.balance_detail(addr))
         else:
@@ -81,7 +94,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         chain.reload_if_changed()
         if not rate_ok(self.client_address[0], 60):
-            return self._send({"ok": False, "error": "rate limit"}, 429)
+            return self._send({"ok": False, "error": "Batas permintaan terlampaui"}, 429)
         path = urlsplit(self.path).path
         if path not in ("/tx", "/block"):
             return self._send({"ok": False}, 404)
@@ -109,12 +122,14 @@ class H(BaseHTTPRequestHandler):
             self._send({"ok": ok, "height": chain.tip["index"]})
     def _method_not_allowed(self):
         self._send({"ok": False}, 405)
-    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _method_not_allowed
+    do_PUT = do_DELETE = do_PATCH = _method_not_allowed
+    def do_OPTIONS(self):
+        self._headers(204, "text/plain", 0)
     def log_message(self, *a): pass
 if __name__ == "__main__":
     bind = os.environ.get("CT_API_BIND", "127.0.0.1")  # di belakang Caddy HTTPS
     port = int(os.environ.get("CT_API_PORT", "8333"))
-    print(f"API ChineseTahil di {bind}:{port} (P2P terpisah di 8334)")
+    print(f"API ChineseTahil berjalan pada {bind}:{port} (P2P terpisah pada port 8334)")
     srv = ThreadingHTTPServer((bind, port), H)
     srv.daemon_threads = True
     srv.serve_forever()

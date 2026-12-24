@@ -28,13 +28,52 @@ PRIV=0000000000000000000000000000000000000000000000000000000000000001
 ADDR=CT2Qew9628up4XwNAGWsP66GfaBhicW973g
 RECV=CTLoDDFaA7ynCsR28K4XgTRQVnkPUxcmzQ6
 
-echo "== mining + kirim + mempool + konfirmasi =="
-mkdir -p "$WORK/a" && cd "$WORK/a"
-timeout 3 "$BIN" miner "$ADDR" >/dev/null 2>&1
+echo "== coinbase maturity 100 blok + kirim + konfirmasi =="
+# Rantai tes dibangun Python: coinbase blok 1 ke ADDR, blok lain ke sink,
+# timestamp +200 dtk/blok supaya difficulty turun ke 3.
+gen_chain() {  # $1=tinggi $2=dir
+python3 - "$1" "$2" "$ADDR" <<'PYEOF'
+import hashlib, os, sys
+height, outdir, miner = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+sink = "CTBNTPaW8S4mYFzjSP74QCt7k2adHEuhtJ2"
+def sha256d(b): return hashlib.sha256(hashlib.sha256(b).digest()).digest()
+def canon(o):
+    import json; return json.dumps(o, sort_keys=True, separators=(",", ":")).encode()
+# genesis persis node
+cb0 = {"sender":"COINBASE","recipient":"CTGENESISBURNADDRESS00000000000000","amount":50000,"nonce":0,"pubkey":"","sig":[]}
+cb0["txid"] = sha256d(canon(cb0)).hex()
+blocks = [(0, "0"*64, "00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18",
+           31900, [cb0], 1735689600, 4)]
+for i in range(1, height + 1):
+    cb = {"sender":"COINBASE","recipient":miner if i == 1 else sink,
+          "amount":50000,"nonce":i,"pubkey":"","sig":[]}
+    cb["txid"] = sha256d(canon(cb)).hex()
+    ts = 1735689600 + 200 * i; prev = blocks[-1][2]; nonce = 0
+    diff = 4 if i <= 10 else 3  # retarget: blok lambat -> difficulty turun ke 3
+    while True:
+        head = ('{"difficulty":%d,"index":%d,"merkle_root":"%s","nonce":%d,'
+                '"prev_hash":"%s","timestamp":%d}' % (diff, i, cb["txid"], nonce, prev, ts))
+        h = sha256d(head.encode()).hex()
+        if h.startswith("0" * diff): break
+        nonce += 1
+    blocks.append((i, prev, h, nonce, [cb], ts, diff))
+os.makedirs(os.path.join(outdir, "data"), exist_ok=True)
+with open(os.path.join(outdir, "data", "chain.txt"), "w") as f:
+    for idx, prev, h, nonce, txs, ts, diff in blocks:
+        line = ";".join("%s>%s:%d:%d::" % (t["sender"], t["recipient"], t["amount"], t["nonce"]) for t in txs)
+        f.write("%d\t%s\t%s\t%d\t%s\t%d\t%d\n" % (idx, prev, h, nonce, line, ts, diff))
+PYEOF
+}
+# batas persis: tip 99 -> tx masuk blok 100, coinbase blok 1 belum matang
+mkdir -p "$WORK/immature" && gen_chain 99 "$WORK/immature" && cd "$WORK/immature"
+check "send coinbase belum matang ditolak (blok 100)" '! "$BIN" send "$PRIV" "$RECV" 5 >/dev/null 2>&1'
 BAL=$("$BIN" balance "$ADDR")
-check "saldo miner > 0 sesudah mining singkat ($BAL)" 'echo "$BAL" | grep -qv "= 0 CT"'
-# kesulitan naik sesudah 10 blok cepat (retarget), beri waktu lebih lama
-"$BIN" send "$PRIV" "$RECV" 5 >/dev/null && ok "send masuk mempool" || bad "send masuk mempool"
+check "saldo tampil matang 0 belum matang 50 ($BAL)" 'echo "$BAL" | grep -q "matang 0 CT, belum matang 50 CT"'
+# tip 100 -> tx masuk blok 101, coinbase blok 1 matang
+mkdir -p "$WORK/a" && gen_chain 100 "$WORK/a" && cd "$WORK/a"
+BAL=$("$BIN" balance "$ADDR")
+check "saldo miner 50 CT matang ($BAL)" 'echo "$BAL" | grep -q "= 50 CT (matang 50 CT"'
+"$BIN" send "$PRIV" "$RECV" 5 >/dev/null && ok "send coinbase matang masuk mempool (blok 101)" || bad "send coinbase matang masuk mempool (blok 101)"
 timeout 25 "$BIN" miner "$ADDR" >/dev/null 2>&1
 RBAL=$("$BIN" balance "$RECV")
 check "penerima dapat 5 CT ($RBAL)" 'echo "$RBAL" | grep -q "= 5 CT"'
@@ -44,7 +83,7 @@ cp -r data "$WORK/chain-a"
 
 echo "== node + API HTTP + penolakan =="
 cd "$WORK/a"
-"$BIN" node --port 18341 >node.log 2>&1 & PIDS="$PIDS $!"
+"$BIN" node --port 18343 --api-port 18341 >node.log 2>&1 & PIDS="$PIDS $!"
 sleep 1
 python3 - "$ADDR" "$RECV" <<'PY'
 import json, sys, urllib.request, copy
@@ -103,7 +142,7 @@ PY
 
 echo "== sinkronisasi dua node =="
 mkdir -p "$WORK/b" && cd "$WORK/b"
-"$BIN" node --port 18342 --peer 127.0.0.1:18341 >node.log 2>&1 & PIDS="$PIDS $!"
+"$BIN" node --port 18344 --api-port 18342 --peer 127.0.0.1:18343 >node.log 2>&1 & PIDS="$PIDS $!"
 sleep 1
 python3 - <<'PY'
 import json, urllib.request
@@ -150,6 +189,18 @@ assert b"ChineseTahil" in r, r[:200]
 print("node tetap hidup sesudah Content-Length jahat")
 PY
 [ $? -eq 0 ] && ok "parser JSON ketat + API tidak crash" || bad "parser JSON ketat + API tidak crash"
+python3 - <<'PY2'
+import socket, json
+# peer nakal: magic salah tidak dapat verack
+with socket.create_connection(("127.0.0.1",18343),timeout=5) as sk:
+    sk.sendall(json.dumps({"type":"version","magic":"SALAH","version":1,"height":0,"tip":"0"*64}).encode()+b"\n")
+    sk.settimeout(2)
+    try: data=sk.recv(4096)
+    except Exception: data=b""
+    assert b"verack" not in data, data
+print("peer magic salah ditolak")
+PY2
+[ $? -eq 0 ] && ok "P2P handshake magic" || bad "P2P handshake magic"
 check "send alamat invalid ditolak" '! "$BIN" send "$PRIV" "bukanalamat" 1 >/dev/null 2>&1'
 check "send jumlah desimal berlebih ditolak" '! "$BIN" send "$PRIV" "$RECV" 1.0001 >/dev/null 2>&1'
 check "mine alamat invalid ditolak" '! "$BIN" mine "bukanalamat" 1 >/dev/null 2>&1'

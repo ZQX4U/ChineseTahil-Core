@@ -1,0 +1,80 @@
+{
+  "api_port": 8333,
+  "coinbase_maturity": 100,
+  "difficulty_max": 8,
+  "difficulty_min": 3,
+  "fixture_chain_101": {
+    "height": 101,
+    "miner_address": "CT2Qew9628up4XwNAGWsP66GfaBhicW973g",
+    "miner_balance_detail": {
+      "balance": 50000,
+      "height": 101,
+      "immature": 0,
+      "maturity_blocks": 100,
+      "spendable": 50000
+    },
+    "sink_balance": 5000000,
+    "tip_hash": "00002a651ef20c469c0c4dccfccf7ff689ad17462a500792468df98c0f956d09",
+    "valid": true
+  },
+  "genesis": {
+    "difficulty": 4,
+    "hash": "00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18",
+    "index": 0,
+    "merkle_root": "773270f853acde2b9d5bce2801ceb37420f73a6546bc2f35ef160abaf2858896",
+    "nonce": 31900,
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "timestamp": 1735689600,
+    "txs": [
+      {
+        "amount": 50000,
+        "nonce": 0,
+        "pubkey": "",
+        "recipient": "CTGENESISBURNADDRESS00000000000000",
+        "sender": "COINBASE",
+        "sig": [],
+        "txid": "773270f853acde2b9d5bce2801ceb37420f73a6546bc2f35ef160abaf2858896"
+      }
+    ]
+  },
+  "halving_interval": 10000,
+  "initial_difficulty": 4,
+  "initial_reward_li": 50000,
+  "max_block_bytes": 262144,
+  "max_supply_li": 1000000000,
+  "max_tx_per_block": 100,
+  "merkle_root_genesis": "773270f853acde2b9d5bce2801ceb37420f73a6546bc2f35ef160abaf2858896",
+  "network_magic": "CTAHIL",
+  "p2p_port": 8334,
+  "protocol_version": 1,
+  "retarget_interval": 10,
+  "reward_schedule_li": {
+    "0": 50000,
+    "1": 50000,
+    "10000": 25000,
+    "100000": 48,
+    "160000": 0,
+    "20000": 12500,
+    "30000": 6250,
+    "9999": 50000
+  },
+  "signed_tx_example": {
+    "amount": 12345,
+    "nonce": 0,
+    "pubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "recipient": "CTLoDDFaA7ynCsR28K4XgTRQVnkPUxcmzQ6",
+    "sender": "CT2Qew9628up4XwNAGWsP66GfaBhicW973g",
+    "sig": [
+      "e63bb26a1ade6dafd2bac65a64e1b513d440abf9c4c7394cf762fa29ebd38057",
+      "2d340b79dc61cc746650bea3d2f090720edb1650b03bcf1a0e615111496c2841"
+    ],
+    "txid": "19b2a9b56b22c1f0e5e4f797979690c823e2c627be0879d88db53556a696c8f0"
+  },
+  "target_block_time_seconds": 60,
+  "test_wallet_privkey_1": {
+    "address": "CT2Qew9628up4XwNAGWsP66GfaBhicW973g",
+    "pubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+  },
+  "total_scheduled_li": 999940000,
+  "unit_li_per_ct": 1000
+}

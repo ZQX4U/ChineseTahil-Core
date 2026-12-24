@@ -1,3 +1,8 @@
+// ChineseTahil Core
+// Copyright (c) 2026 The ChineseTahil developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/licenses/MIT.
+
 // ChineseTahil Core (C++) — blockchain Proof of Work
 // Suplai mentok 1.000.000 CT, reward 50 CT/blok, halving tiap 10.000 blok,
 // 1 CT = 1000 li, alamat berawalan CT, kesulitan menyesuaikan otomatis.
@@ -32,6 +37,7 @@ using namespace std;
 
 static const long long UNIT = 1000, REWARD = 50 * UNIT, HALVING = 10000;
 static const long long MAX_SUPPLY = 1000000LL * UNIT;
+static const long long COINBASE_MATURITY = 100;  // reward blok N baru bisa dibelanjakan di blok N+100 (seperti Bitcoin)
 static long long scheduled(long long h) { long long x = h / HALVING; return x < 16 ? (REWARD >> x) : 0; }
 static long long issuedBefore(long long h) {
     if (h <= 0) return 0;
@@ -379,6 +385,16 @@ static map<string, long long> balances(const vector<Block>& blocks) {
     }
     return bal;
 }
+// Saldo bisa dibelanjakan di blok spendableAt: coinbase blok N hanya
+// dihitung bila N+COINBASE_MATURITY <= spendableAt.
+static map<string, long long> spendableBalances(const vector<Block>& blocks, long long spendableAt) {
+    map<string, long long> bal;
+    for (auto& b : blocks) for (auto& t : b.txs) {
+        if (t.sender != "COINBASE") { bal[t.sender] -= t.amount; bal[t.recipient] += t.amount; }
+        else if (b.index + COINBASE_MATURITY <= spendableAt) bal[t.recipient] += t.amount;
+    }
+    return bal;
+}
 static bool validAddress(const string& addr) {
     if (addr.rfind("CT",0)!=0 || addr.size()>40) return false;
     static const string A="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -411,6 +427,7 @@ static bool validateChain(const vector<Block>& blocks) {
         || g0.txs[0].recipient!=g.txs[0].recipient || g0.txs[0].amount!=g.txs[0].amount
         || g0.txs[0].nonce!=0 || !g0.txs[0].pubkey.empty() || !g0.txs[0].sig.empty()) return false;
     map<string, long long> bal; map<string, long long> nonces; set<string> seenTxids;
+    vector<tuple<long long,string,long long>> immature;  // (matang di, penerima, jumlah)
     for (size_t i = 0; i < blocks.size(); i++) {
         auto& b = blocks[i];
         if (b.index != (long long)i) return false;
@@ -437,6 +454,14 @@ static bool validateChain(const vector<Block>& blocks) {
             string id = t.txid();
             if(!txids.insert(id).second || !seenTxids.insert(id).second) return false;
         }
+        {   // coinbase blok N matang di blok N+100
+            vector<tuple<long long,string,long long>> still;
+            for (auto& im : immature) {
+                if (get<0>(im) <= (long long)i) bal[get<1>(im)] += get<2>(im);
+                else still.push_back(im);
+            }
+            immature = still;
+        }
         for (size_t j = 1; j < b.txs.size(); j++) {
             auto& t = b.txs[j];
             if (t.sender=="COINBASE" || !validAddress(t.sender) || !validAddress(t.recipient)) return false;
@@ -446,7 +471,7 @@ static bool validateChain(const vector<Block>& blocks) {
             if (bal[t.sender] < t.amount) return false;
             bal[t.sender] -= t.amount; bal[t.recipient]+=t.amount; nonces[t.sender]++;
         }
-        bal[b.txs[0].recipient] += b.txs[0].amount;
+        immature.emplace_back((long long)i + COINBASE_MATURITY, b.txs[0].recipient, b.txs[0].amount);
     }
     return true;
 }
@@ -632,7 +657,7 @@ static bool addTxLocked(const Tx& tx){
     if(mine>=25) return false;  // kebijakan anti-spam per pengirim
     if(tx.sender=="COINBASE"||!validAddress(tx.sender)||!validAddress(tx.recipient)) return false;
     if(tx.amount<=0||tx.amount>MAX_SUPPLY||!verifyTx(tx)) return false;
-    auto bal=balances(g_chain); map<string,long long> nonces;
+    auto bal=spendableBalances(g_chain, g_chain.back().index + 1); map<string,long long> nonces;
     for(auto&b:g_chain)for(auto&t:b.txs) if(t.sender!="COINBASE") nonces[t.sender]=t.nonce+1;
     for(auto&t:g_mempool){ bal[t.sender]-=t.amount; bal[t.recipient]+=t.amount; nonces[t.sender]=t.nonce+1; }
     if(tx.nonce!=nonces[tx.sender]||bal[tx.sender]<tx.amount) return false;
@@ -656,6 +681,100 @@ static bool rateOk(const string& ip,int limit){
     auto& e=g_rate[ip];
     if(now-e.first>=60) e={now,0};
     return ++e.second<=limit;
+}
+// P2P 8334 terpisah dari API HTTP 8333 (localhost belakang Caddy), gaya Bitcoin
+static const char* NETWORK_MAGIC="CTAHIL";
+static const long long PROTOCOL_VERSION=1;
+static mutex g_ban_mu;
+static map<string,pair<int,long long>> g_bans;  // ip -> (strikes, ban_until)
+static map<string,int> g_conn_per_ip;
+static set<string> g_peers;  // "host:port"
+static bool isBanned(const string& ip){
+    lock_guard<mutex> lock(g_ban_mu);
+    auto it=g_bans.find(ip);
+    return it!=g_bans.end() && time(nullptr)<it->second.second;
+}
+static void strikePeer(const string& ip){
+    lock_guard<mutex> lock(g_ban_mu);
+    auto& e=g_bans[ip];
+    if(++e.first>=3){ e.second=time(nullptr)+600; e.first=0; }
+    if(g_bans.size()>10000) g_bans.clear();
+}
+static Json versionMsg(int myPort){
+    Json m; m.type=Json::OBJ;
+    lock_guard<mutex> lock(g_mu);
+    m.o["type"]=Json::str("version"); m.o["magic"]=Json::str(NETWORK_MAGIC);
+    m.o["version"]=Json::num(PROTOCOL_VERSION);
+    m.o["height"]=Json::num(g_chain.back().index);
+    m.o["tip"]=Json::str(g_chain.back().hash);
+    m.o["port"]=Json::num(myPort);
+    return m;
+}
+static bool validVersion(const Json& m){
+    auto *t=m.get("type"),*mg=m.get("magic"),*v=m.get("version"),*h=m.get("height"),*tip=m.get("tip");
+    return t&&t->type==Json::STR&&t->s=="version"&&mg&&mg->type==Json::STR&&mg->s==NETWORK_MAGIC
+        &&v&&v->type==Json::NUM&&v->n>=1&&h&&h->type==Json::NUM&&h->n>=0
+        &&tip&&tip->type==Json::STR&&isHex(tip->s,64);
+}
+static bool readLineMsg(int fd,string& buf,Json& out){
+    while(buf.find('\n')==string::npos){
+        if(buf.size()>MAX_MSG) return false;
+        char tmp[65536]; ssize_t n=recv(fd,tmp,sizeof(tmp),0);
+        if(n<=0) return false;
+        buf.append(tmp,n);
+    }
+    size_t pos=buf.find('\n');
+    string line=buf.substr(0,pos); buf.erase(0,pos+1);
+    if(line.size()>MAX_MSG) return false;
+    out=Json();  // reset: parser menolak duplicate key pada objek bekas
+    return parseJson(line,out)&&out.type==Json::OBJ;
+}
+static void handleP2P(int fd,const string& peerIp,int myPort){
+    timeval tv{10,0}; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
+    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
+    string buf; Json msg;
+    if(!readLineMsg(fd,buf,msg)||!validVersion(msg)){ strikePeer(peerIp); close(fd); return; }
+    auto* pp=msg.get("port");
+    if(pp&&pp->type==Json::NUM&&pp->n>=1&&pp->n<=65535){
+        lock_guard<mutex> lock(g_ban_mu); g_peers.insert(peerIp+":"+to_string(pp->n));
+    }
+    sendAll(fd,versionMsg(myPort).dump()+"\n");
+    Json ack; ack.type=Json::OBJ; ack.o["type"]=Json::str("verack"); ack.o["magic"]=Json::str(NETWORK_MAGIC);
+    sendAll(fd,ack.dump()+"\n");
+    timeval tv2{30,0}; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv2,sizeof(tv2));
+    while(readLineMsg(fd,buf,msg)){
+        if(!rateOk(peerIp,60)){ strikePeer(peerIp); break; }
+        auto* type=msg.get("type"); string t=type?type->s:"";
+        bool known=true;
+        if(t=="ping"){
+            Json r; r.type=Json::OBJ; r.o["type"]=Json::str("pong"); sendAll(fd,r.dump()+"\n");
+        } else if(t=="get_chain"||t=="get_mempool"||t=="get_peers"){
+            Json r; r.type=Json::OBJ;
+            if(t=="get_chain"){ lock_guard<mutex> lock(g_mu);
+                r.o["type"]=Json::str("chain"); r.o["blocks"]=chainToJson(g_chain); }
+            else if(t=="get_mempool"){ lock_guard<mutex> lock(g_mu);
+                r.o["type"]=Json::str("mempool"); Json arr; arr.type=Json::ARR;
+                for(auto&tx:g_mempool) arr.a.push_back(txToJson(tx)); r.o["txs"]=arr; }
+            else { lock_guard<mutex> lock(g_ban_mu);
+                r.o["type"]=Json::str("peers"); Json arr; arr.type=Json::ARR;
+                for(auto&x:g_peers) arr.a.push_back(Json::str(x)); r.o["peers"]=arr; }
+            sendAll(fd,r.dump()+"\n");
+        } else if(t=="chain"||t=="mempool"||t=="tx"||t=="block"){
+            lock_guard<mutex> lock(g_mu);
+            if(t=="chain"){ vector<Block> cand; auto* bl=msg.get("blocks");
+                if(bl&&chainFromJson(*bl,cand)&&replaceChainLocked(cand))
+                    cout<<"[P2P] Rantai diperbarui ke tinggi "<<g_chain.back().index<<"\n"<<flush; }
+            else if(t=="mempool"){ auto* txs=msg.get("txs");
+                if(txs&&txs->type==Json::ARR&&txs->a.size()<=1000)
+                    for(auto&tj:txs->a){ Tx tx; if(txFromJson(tj,tx)) addTxLocked(tx); } }
+            else if(t=="tx"){ Tx tx; auto* tj=msg.get("tx");
+                if(tj&&txFromJson(*tj,tx)) addTxLocked(tx); }
+            else { Block b; auto* bj=msg.get("block");
+                if(bj&&blockFromJson(*bj,b)){ vector<Block> cand=g_chain; cand.push_back(b); replaceChainLocked(cand); } }
+        } else known=false;
+        if(!known){ strikePeer(peerIp); break; }
+    }
+    close(fd);
 }
 static void handleConn(int fd, const string& peerIp){
     timeval tv{10,0}; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
@@ -716,7 +835,16 @@ static void handleConn(int fd, const string& peerIp){
         } else if(method=="GET"&&path.rfind("/balance/",0)==0){
             string addr=path.substr(9);
             if(!validAddress(addr)){ resp.o["ok"]=Json::boolean(false); code=400; }
-            else resp.o["balance"]=Json::num(balances(g_chain)[addr]);
+            else {
+                long long total = balances(g_chain)[addr];
+                long long spendable = spendableBalances(g_chain, g_chain.back().index + 1)[addr];
+                for (auto& t : g_mempool) if (t.sender == addr) spendable -= t.amount;
+                resp.o["balance"]=Json::num(total);
+                resp.o["spendable"]=Json::num(max(0LL, spendable));
+                resp.o["immature"]=Json::num(max(0LL, total - spendableBalances(g_chain, g_chain.back().index + 1)[addr]));
+                resp.o["maturity_blocks"]=Json::num(COINBASE_MATURITY);
+                resp.o["height"]=Json::num(g_chain.back().index);
+            }
         } else if(method=="GET"){
             resp.o["service"]=Json::str("ChineseTahil"); resp.o["height"]=Json::num(g_chain.back().index);
         } else if(method=="POST"&&path=="/tx"){
@@ -766,51 +894,82 @@ static void handleConn(int fd, const string& peerIp){
     }
     close(fd);
 }
-static bool syncFromPeer(const string& host,int port){
+static bool syncFromPeer(const string& host,int port,int myPort=8334){
     addrinfo hints{},*res=nullptr; hints.ai_socktype=SOCK_STREAM;
     if(getaddrinfo(host.c_str(),to_string(port).c_str(),&hints,&res)!=0) return false;
     int fd=socket(res->ai_family,res->ai_socktype,res->ai_protocol);
     timeval tv{10,0}; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
+    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
     if(connect(fd,res->ai_addr,res->ai_addrlen)!=0){ close(fd); freeaddrinfo(res); return false; }
     freeaddrinfo(res);
+    sendAll(fd,versionMsg(myPort).dump()+"\n");
+    string buf; Json msg;
+    if(!readLineMsg(fd,buf,msg)||!validVersion(msg)){ close(fd); return false; }
+    if(!readLineMsg(fd,buf,msg)){ close(fd); return false; }
+    auto* at=msg.get("type"); auto* am=msg.get("magic");
+    if(!at||at->s!="verack"||!am||am->s!=NETWORK_MAGIC){ close(fd); return false; }
     sendAll(fd,"{\"type\": \"get_chain\"}\n");
-    string data; char buf[65536];
-    while(data.size()<=MAX_MSG){ ssize_t n=recv(fd,buf,sizeof(buf),0); if(n<=0)break; data.append(buf,n);
-        if(data.find('\n')!=string::npos) break; }
-    close(fd);
-    Json msg; if(!parseJson(data,msg)) return false;
+    if(!readLineMsg(fd,buf,msg)){ close(fd); return false; }
     auto* bl=msg.get("blocks"); vector<Block> cand;
-    if(!bl||!chainFromJson(*bl,cand)) return false;
-    lock_guard<mutex> lock(g_mu);
-    return replaceChainLocked(cand);
-}
-static int runNode(int port,const string& peer){
-    { lock_guard<mutex> lock(g_mu); g_chain=loadChain();
-      if(!validateChain(g_chain)) g_chain={genesis()}; }
-    if(!peer.empty()){
-        size_t c=peer.rfind(':');
-        if(c!=string::npos) { long long pp; if (parseLL(peer.substr(c+1),pp) && pp>=1 && pp<=65535) syncFromPeer(peer.substr(0,c),(int)pp); }
+    bool changed=false;
+    if(bl&&chainFromJson(*bl,cand)){
+        lock_guard<mutex> lock(g_mu); changed=replaceChainLocked(cand);
     }
+    sendAll(fd,"{\"type\": \"get_mempool\"}\n");
+    if(readLineMsg(fd,buf,msg)){
+        auto* txs=msg.get("txs");
+        if(txs&&txs->type==Json::ARR){
+            lock_guard<mutex> lock(g_mu);
+            for(auto&tj:txs->a){ Tx tx; if(txFromJson(tj,tx)) addTxLocked(tx); }
+        }
+    }
+    close(fd);
+    { lock_guard<mutex> lock(g_ban_mu); g_peers.insert(host+":"+to_string(port)); }
+    return changed;
+}
+static void serveListener(int port,bool p2p){
     int srv=socket(AF_INET,SOCK_STREAM,0);
     int on=1; setsockopt(srv,SOL_SOCKET,SO_REUSEADDR,&on,sizeof(on));
-    sockaddr_in addr{}; addr.sin_family=AF_INET; addr.sin_addr.s_addr=INADDR_ANY;
+    sockaddr_in addr{}; addr.sin_family=AF_INET;
+    addr.sin_addr.s_addr=p2p?INADDR_ANY:htonl(INADDR_LOOPBACK);  // API hanya localhost (Caddy)
     addr.sin_port=htons(port);
     if(bind(srv,(sockaddr*)&addr,sizeof(addr))!=0||listen(srv,16)!=0){
-        cerr<<"Gagal bind port "<<port<<": "<<strerror(errno)<<"\n"; return 1; }
-    cout<<"[P2P] Node ChineseTahil hidup di port "<<port<<", tinggi "<<g_chain.back().index
-        <<" (P2P JSON + API HTTP satu port)\n"<<flush;
+        cerr<<"Gagal bind port "<<port<<": "<<strerror(errno)<<"\n"; return; }
+    cout<<(p2p?"[P2P] Node ChineseTahil hidup di port ":"[API] HTTP ChineseTahil di 127.0.0.1:")
+        <<port<<", tinggi "<<g_chain.back().index<<"\n"<<flush;
     atomic<int> peers{0};
     while(true){
         sockaddr_in peer{}; socklen_t plen=sizeof(peer);
         int fd=accept(srv,(sockaddr*)&peer,&plen);
         if(fd<0) continue;
-        if(peers>=32){ close(fd); continue; }
         char ipbuf[64]={0};
         inet_ntop(AF_INET,&peer.sin_addr,ipbuf,sizeof(ipbuf));
         string ip=ipbuf;
+        if(peers>=32||isBanned(ip)){ close(fd); continue; }
+        { lock_guard<mutex> lock(g_ban_mu);
+          if(g_conn_per_ip[ip]>=4){ close(fd); continue; }
+          g_conn_per_ip[ip]++; }
         peers++;
-        thread([fd,&peers,ip]{ try{ handleConn(fd,ip); }catch(...){ close(fd); } peers--; }).detach();
+        thread([fd,&peers,ip,p2p,port]{
+            try{ if(p2p) handleP2P(fd,ip,port); else handleConn(fd,ip); }
+            catch(...){ close(fd); }
+            peers--;
+            lock_guard<mutex> lock(g_ban_mu);
+            if(g_conn_per_ip[ip]>0) g_conn_per_ip[ip]--;
+        }).detach();
     }
+}
+static int runNode(int p2pPort,int apiPort,const string& peer){
+    { lock_guard<mutex> lock(g_mu); g_chain=loadChain();
+      if(!validateChain(g_chain)) g_chain={genesis()}; }
+    if(!peer.empty()){
+        size_t c=peer.rfind(':');
+        if(c!=string::npos) { long long pp; if (parseLL(peer.substr(c+1),pp) && pp>=1 && pp<=65535) syncFromPeer(peer.substr(0,c),(int)pp,p2pPort); }
+    }
+    if(apiPort>0) thread([apiPort]{ serveListener(apiPort,false); }).detach();
+    if(p2pPort>0) serveListener(p2pPort,true);
+    else { while(true) this_thread::sleep_for(chrono::seconds(3600)); }
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -869,7 +1028,7 @@ int main(int argc, char** argv) {
             b.timestamp = time(nullptr); b.difficulty = nextDifficulty(chain);
             b.txs = {coinbase(addr, b.index)};
             ifstream mp("data/mempool.txt"); string line;
-            auto bal = balances(chain);
+            auto bal = spendableBalances(chain, chain.back().index + 1);
             map<string,long long> nonces; set<string> seen;
             for (auto& bl : chain) for (auto& x : bl.txs) {
                 seen.insert(x.txid());
@@ -926,7 +1085,7 @@ int main(int argc, char** argv) {
         long long n = 0;
         for (auto& b : chain) for (auto& x : b.txs) if (x.sender == w.address) n = max(n, x.nonce + 1);
         t.nonce = n;
-        if (balances(chain)[w.address] < t.amount) { cout << "Saldo tidak cukup.\n"; return 1; }
+        if (spendableBalances(chain, chain.back().index + 1)[w.address] < t.amount) { cout << "Saldo matang tidak cukup (coinbase matang sesudah 100 blok).\n"; return 1; }
         signTx(w, t);
         mkdir("data", 0700);
         ofstream mp("data/mempool.txt", ios::app);
@@ -938,7 +1097,11 @@ int main(int argc, char** argv) {
         auto chain = loadChain();
         if (!validateChain(chain)) { cerr << "Rantai lokal tidak valid\n"; return 1; }
         string addr = argc > 2 ? argv[2] : "";
-        cout << addr << " = " << balances(chain)[addr] / (double)UNIT << " CT\n";
+        long long total = balances(chain)[addr];
+        long long spendable = spendableBalances(chain, chain.back().index + 1)[addr];
+        cout << addr << " = " << total / (double)UNIT << " CT (matang "
+             << spendable / (double)UNIT << " CT, belum matang "
+             << (total - spendable) / (double)UNIT << " CT)\n";
         return 0;
     }
     if (cmd == "explorer") {
@@ -950,7 +1113,9 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "node" || cmd == "api") {
-        int port = 8333; string peer;
+        int port = cmd=="node" ? 8334 : 8333;  // P2P 8334, API 8333
+        int apiPort = cmd=="node" ? 8333 : 0;
+        string peer;
         for (int i = 2; i < argc; i++) {
             string a = argv[i];
             if (a == "--port" && i + 1 < argc) {
@@ -958,10 +1123,16 @@ int main(int argc, char** argv) {
                     cerr << "Port tidak valid\n"; return 1;
                 } port = (int)pv;
             }
+            else if (a == "--api-port" && i + 1 < argc) {
+                long long pv; if (!parseLL(argv[++i], pv) || pv < 0 || pv > 65535) {
+                    cerr << "Port API tidak valid\n"; return 1;
+                } apiPort = (int)pv;
+            }
             else if (a == "--peer" && i + 1 < argc) peer = argv[++i];
         }
-        return runNode(port, peer);
+        if (cmd == "api") return runNode(0, port, peer);
+        return runNode(port, apiPort, peer);
     }
-    cout << "ChineseTahil Core (C++)\nPerintah: genesis | wallet | mine [alamat] [jumlah] | miner [alamat] | send <privhex> <tujuan> <CT> | balance <alamat> | explorer | node --port 8333 [--peer host:port] | api --port 8333\n";
+    cout << "ChineseTahil Core (C++)\nPerintah: genesis | wallet | mine [alamat] [jumlah] | miner [alamat] | send <privhex> <tujuan> <CT> | balance <alamat> | explorer | node --port 8334 [--api-port 8333] [--peer host:8334] | api --port 8333\n";
     return 0;
 }

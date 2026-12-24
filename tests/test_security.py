@@ -1,13 +1,20 @@
+# ChineseTahil Core
+# Copyright (c) 2026 The ChineseTahil developers
+# Distributed under the MIT software license, see the accompanying
+# file LICENSE or https://opensource.org/licenses/MIT.
+
 import copy, os, random, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from chinesetahil import (Chain, Wallet, make_tx, valid_address, verify_sig,
                           genesis, block_reward, MAX_SUPPLY, N, P)
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(__file__))
+from chain_helper import mature_chain
 
 class TestKeamanan(unittest.TestCase):
     def setUp(self):
-        self.chain = Chain()
         self.alice, self.bob = Wallet(1), Wallet(2)
-        self.chain.mine(self.alice.address)
+        # coinbase blok 1 alice sudah matang (tip 101) supaya tx bisa dibelanjakan
+        self.chain = mature_chain(self.alice.address, Wallet(99).address)
 
     def test_genesis_tetap(self):
         self.assertEqual(genesis()["hash"],
@@ -103,9 +110,9 @@ if __name__ == "__main__":
 class TestKeamananPutaran2(unittest.TestCase):
     """Serangan putaran kedua: validator crash, mempool basi, JSON duplikat."""
     def setUp(self):
-        self.chain = Chain()
         self.alice, self.bob = Wallet(1), Wallet(2)
-        self.chain.mine(self.alice.address)
+        # coinbase blok 1 alice sudah matang (tip 101) supaya tx bisa dibelanjakan
+        self.chain = mature_chain(self.alice.address, Wallet(99).address)
 
     def test_validate_tx_rusak_tidak_crash(self):
         import time as _time

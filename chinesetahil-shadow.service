@@ -1,0 +1,11 @@
+[Unit]
+Description=ChineseTahil C++ Shadow Node
+After=network.target chinesetahil-p2p.service
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/chinesetahil-cpp/shadow-data
+ExecStart=/home/ubuntu/chinesetahil-cpp/chinesetahild node --port 18334 --api-port 18333 --peer 127.0.0.1:8334
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

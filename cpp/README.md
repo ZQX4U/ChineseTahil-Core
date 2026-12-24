@@ -1,5 +1,7 @@
 # ChineseTahil Core (C++)
 
+> ChineseTahil dibuat pada tahun 2026 dan dibangun ulang menjadi ChineseTahil Core pada 24 Desember 2026. Hak cipta (c) 2026 The ChineseTahil developers. Lisensi MIT, lihat file `LICENSE`.
+
 Blockchain Proof of Work yang ditulis C++, keluarga yang sama dengan
 Bitcoin Core, dengan aturan konsensusnya sendiri. Satu binary
 `chinesetahild` berisi node P2P, API HTTP, penambang, dan wallet CLI.
@@ -9,7 +11,7 @@ tanpa dependensi lain.
 ## Aturan konsensus
 
 - Suplai mentok **1.000.000 CT**, tidak akan pernah lebih.
-- Reward awal **50 CT/blok**, halving tiap **10.000 blok**
+- Reward awal **50 CT/blok**, halving tiap **10.000 blok**, coinbase maturity **100 blok** (reward blok N baru bisa dibelanjakan di blok N+100)
   (50, 25, 12,5, 6,25, ... CT).
 - Satuan kecil ala tael kuno: **1 CT = 10 mace = 100 candareen = 1.000 li**.
   Semua jumlah internal dalam li.

@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# ChineseTahil Core
+# Copyright (c) 2026 The ChineseTahil developers
+# Distributed under the MIT software license, see the accompanying
+# file LICENSE or https://opensource.org/licenses/MIT.
+
 """Entrypoint node P2P ChineseTahil (service systemd terpisah).
 
 Port: P2P 8334 antar-node (gaya Bitcoin), API HTTP wallet/explorer tetap

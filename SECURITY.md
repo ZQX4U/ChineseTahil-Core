@@ -57,3 +57,25 @@ Celah baru yang ditemukan dan ditutup:
 Tes sesudah perbaikan: Python 30 hijau, C++ 15/15, vektor BIP39 lolos,
 serangan API langsung (duplicate key, NaN, smuggling, blok tx rusak)
 semuanya ditolak dan node tetap hidup.
+
+## Audit melawan Bitcoin (2026-12-24 malam)
+Sudah seperti Bitcoin: PoW SHA256d, fork choice total work, MTP 11 blok,
+retarget terkunci, low-S RFC6979, txid unik, batas blok 100 tx +
+256 KB, mempool terbatas + kedaluwarsa 72 jam, P2P handshake
+version/verack bermagic, ban peer nakal (magic/pesan asing/sig rusak/
+PoW rusak), batas koneksi+rate per IP, sinkron per-batch 200 blok,
+orphan block pool, addr gossip dengan cap 256 peer + maks 8 per /24,
+dedup relay, wallet BIP39/BIP32, coinbase maturity 100 blok
+(reward blok N baru bisa dibelanjakan di blok N+100, ditegakkan di
+validasi rantai + mempool Python dan C++; saldo API membedakan
+matang/belum matang).
+Belum seperti Bitcoin dan sengaja ditunda: model akun (bukan UTXO),
+tanpa fee/RBF/package relay,
+difficulty nol-hex kasar (langkah 16x, bukan target 256-bit),
+headers-first/compact blocks/inv-getdata penuh belum ada,
+satu alamat wallet dipakai ulang (privasi), tanpa multisig/PSBT/
+watch-only/hardware wallet/Android Keystore, ECDSA Python/Java buatan
+sendiri (bukan libsecp256k1), tanpa Schnorr/Taproot/script/CoinJoin,
+checkpoint/assumevalid belum ada, validasi rantai penuh O(n) tiap
+sinkron. Risiko terbesar tetap desentralisasi: satu node/penambang =
+51% dan eclipse tidak bisa ditutup code.

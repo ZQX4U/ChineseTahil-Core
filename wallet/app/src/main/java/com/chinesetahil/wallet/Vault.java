@@ -1,0 +1,235 @@
+// ChineseTahil Core
+// Copyright (c) 2026 The ChineseTahil developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/licenses/MIT.
+
+package com.chinesetahil.wallet;
+import java.security.SecureRandom;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+// Enkripsi rahasia wallet (private key + seed phrase) dengan kunci pembuka:
+// PIN 6 angka lama atau password panjang kayak MetaMask. Format simpan
+// tidak berubah dari v10.7 (v2: AES/CBC + HmacSHA256 encrypt-then-MAC,
+// kunci enc/mac terpisah, PBKDF2-HmacSHA256 manual buat Android lama;
+// format lama 4 bagian tetap bisa dibuka), jadi migrasi PIN -> password
+// cukup dekripsi pakai PIN lalu enkripsi ulang pakai password, dan data
+// lama tetap terbaca. Kelas murni tanpa Android supaya bisa dites di JVM;
+// Base64 ditulis sendiri karena java.util.Base64 baru ada di API 26
+// sedangkan minSdk wallet 24.
+public class Vault {
+    public static final int ITERATIONS = 60000;
+    public static final int MIN_PASSWORD = 8;
+    public static final int MAX_PASSWORD = 128;
+
+    // ---------- Kebijakan password panjang ----------
+    // null bila password diterima, pesan kesalahan bila ditolak.
+    public static String passwordError(String pw, String confirm) {
+        if (pw == null || pw.length() < MIN_PASSWORD)
+            return "Kata sandi minimal " + MIN_PASSWORD + " karakter. Lebih panjang lebih aman, "
+                + "misalnya gabungan beberapa kata yang hanya Anda ketahui.";
+        if (pw.length() > MAX_PASSWORD)
+            return "Kata sandi terlalu panjang, maksimal " + MAX_PASSWORD + " karakter.";
+        if (pw.trim().isEmpty())
+            return "Kata sandi tidak boleh hanya terdiri atas spasi.";
+        if (pw.matches("[0-9]+"))
+            return "Kata sandi tidak boleh hanya terdiri atas angka karena sama lemahnya dengan PIN. "
+                + "Gabungkan huruf dan angka atau gunakan beberapa kata.";
+        if (confirm != null && !pw.equals(confirm))
+            return "Kata sandi dan konfirmasinya tidak sama. Masukkan kembali dengan cermat.";
+        return null;
+    }
+
+    // Perkiraan kekuatan sederhana buat ditampilkan ke pengguna.
+    public static String strengthLabel(String pw) {
+        if (pw == null) return "Lemah";
+        int score = 0;
+        if (pw.length() >= 8) score++;
+        if (pw.length() >= 12) score++;
+        if (pw.length() >= 16) score++;
+        if (pw.matches(".*[a-z].*") && pw.matches(".*[A-Z].*")) score++;
+        if (pw.matches(".*[0-9].*")) score++;
+        if (pw.matches(".*[^A-Za-z0-9].*")) score++;
+        if (pw.contains(" ")) score++;  // frasa beberapa kata
+        if (score >= 5) return "Kuat";
+        if (score >= 3) return "Sedang";
+        return "Lemah";
+    }
+
+    public static boolean isPin(String secret) {
+        return secret != null && secret.matches("[0-9]{6}");
+    }
+
+    // ---------- PBKDF2-HmacSHA256 manual ----------
+    static byte[] derive(String secret, byte[] salt, int iterations) throws Exception {
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes("UTF-8"), "HmacSHA256"));
+        byte[] block = new byte[salt.length + 4];
+        System.arraycopy(salt, 0, block, 0, salt.length);
+        block[salt.length + 3] = 1;
+        byte[] u = mac.doFinal(block);
+        byte[] out = u.clone();
+        for (int i = 1; i < iterations; i++) {
+            u = mac.doFinal(u);
+            for (int j = 0; j < out.length; j++) out[j] ^= u[j];
+        }
+        return out;
+    }
+
+    static byte[] xorStream(byte[] key, byte[] iv, byte[] data) {
+        byte[] out = new byte[data.length];
+        int pos = 0, counter = 0;
+        while (pos < data.length) {
+            byte[] seed = new byte[key.length + iv.length + 4];
+            System.arraycopy(key, 0, seed, 0, key.length);
+            System.arraycopy(iv, 0, seed, key.length, iv.length);
+            seed[seed.length - 1] = (byte) counter++;
+            byte[] ks = Crypto.sha256(seed);
+            for (int i = 0; i < ks.length && pos < data.length; i++, pos++)
+                out[pos] = (byte) (data[pos] ^ ks[i]);
+        }
+        return out;
+    }
+
+    static byte[] hmac(byte[] key, byte[] data) throws Exception {
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        return mac.doFinal(data);
+    }
+
+    // ---------- Enkripsi / dekripsi (format sama persis v10.7) ----------
+    public static String encrypt(String secret, String plainText) {
+        try {
+            byte[] salt = new byte[32]; new SecureRandom().nextBytes(salt);
+            byte[] iv = new byte[16]; new SecureRandom().nextBytes(iv);
+            byte[] encKey = derive(secret, Crypto.cat(salt, "enc".getBytes("UTF-8")), ITERATIONS);
+            byte[] macKey = derive(secret, Crypto.cat(salt, "mac".getBytes("UTF-8")), ITERATIONS);
+            byte[] plain = plainText.getBytes("UTF-8");
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(encKey, "AES"),
+                        new IvParameterSpec(iv));
+            byte[] ct = cipher.doFinal(plain);
+            byte[] head = ("v2:" + ITERATIONS + ":").getBytes("UTF-8");
+            byte[] tag = hmac(macKey, Crypto.cat(head, salt, iv, ct));
+            java.util.Arrays.fill(encKey, (byte) 0);
+            java.util.Arrays.fill(macKey, (byte) 0);
+            java.util.Arrays.fill(plain, (byte) 0);
+            return "v2:" + ITERATIONS + ":" + b64(salt) + ":" + b64(iv) + ":"
+                + b64(ct) + ":" + b64(tag);
+        } catch (Exception e) {
+            // fallback format lama bila AES tidak tersedia di HP lama
+            return encryptFallback(secret, plainText);
+        }
+    }
+
+    // Format lama 4 bagian; hanya dipakai bila AES tidak tersedia, dan
+    // tetap bisa dibuka decrypt() supaya wallet lama tidak terkunci.
+    public static String encryptFallback(String secret, String plainText) {
+        try {
+            byte[] salt = new byte[16]; new SecureRandom().nextBytes(salt);
+            byte[] iv = new byte[16]; new SecureRandom().nextBytes(iv);
+            byte[] key = derive(secret, salt, 20000);
+            byte[] plain = plainText.getBytes("UTF-8");
+            byte[] ct = xorStream(key, iv, plain);
+            byte[] tag = Crypto.sha256((Crypto.hex(key) + Crypto.hex(ct)).getBytes("UTF-8"));
+            java.util.Arrays.fill(key, (byte) 0);
+            java.util.Arrays.fill(plain, (byte) 0);
+            return b64(salt) + ":" + b64(iv) + ":" + b64(ct) + ":" + b64(tag);
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    // null bila kunci salah / data rusak; tidak pernah melempar ke UI.
+    public static String decrypt(String secret, String stored) {
+        try {
+            if (secret == null || stored == null) return null;
+            String[] parts = stored.split(":");
+            if (parts.length == 6 && parts[0].equals("v2")) {
+                int iterations = Integer.parseInt(parts[1]);
+                if (iterations < 10000 || iterations > 250000) return null; // cap anti-DoS file tamper
+                byte[] salt = unb64(parts[2]), iv = unb64(parts[3]),
+                       ct = unb64(parts[4]), tag = unb64(parts[5]);
+                if (salt.length != 32 || iv.length != 16 || tag.length != 32 || ct.length > 4096) return null;
+                byte[] macKey = derive(secret, Crypto.cat(salt, "mac".getBytes("UTF-8")), iterations);
+                byte[] head = ("v2:" + iterations + ":").getBytes("UTF-8");
+                byte[] expect = hmac(macKey, Crypto.cat(head, salt, iv, ct));
+                java.util.Arrays.fill(macKey, (byte) 0);
+                if (!java.security.MessageDigest.isEqual(tag, expect)) return null;
+                byte[] encKey = derive(secret, Crypto.cat(salt, "enc".getBytes("UTF-8")), iterations);
+                Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+                cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(encKey, "AES"),
+                            new IvParameterSpec(iv));
+                byte[] plain = cipher.doFinal(ct);
+                java.util.Arrays.fill(encKey, (byte) 0);
+                String out = new String(plain, "UTF-8");
+                java.util.Arrays.fill(plain, (byte) 0);
+                return out;
+            }
+            if (parts.length != 4) return null;
+            byte[] salt = unb64(parts[0]), iv = unb64(parts[1]),
+                   ct = unb64(parts[2]), tag = unb64(parts[3]);
+            if (salt.length != 16 || iv.length != 16 || tag.length != 32 || ct.length > 4096) return null;
+            byte[] key = derive(secret, salt, 20000);
+            byte[] expect = Crypto.sha256((Crypto.hex(key) + Crypto.hex(ct)).getBytes("UTF-8"));
+            java.util.Arrays.fill(key, (byte) 0);
+            if (!java.security.MessageDigest.isEqual(tag, expect)) return null;
+            byte[] key2 = derive(secret, salt, 20000);
+            String out = new String(xorStream(key2, iv, ct), "UTF-8");
+            java.util.Arrays.fill(key2, (byte) 0);
+            return out;
+        } catch (Exception e) { return null; }
+    }
+
+    // Migrasi kunci pembuka (mis. PIN lama -> password panjang): dekripsi
+    // pakai kunci lama, enkripsi ulang pakai kunci baru, lalu buktikan hasil
+    // enkripsi ulang bisa dibuka kunci baru dan isinya sama persis sebelum
+    // pemanggil menimpa data tersimpan. null bila kunci lama salah atau
+    // verifikasi gagal; data lama tidak disentuh di sini.
+    public static String reencrypt(String oldSecret, String newSecret, String stored) {
+        String plain = decrypt(oldSecret, stored);
+        if (plain == null) return null;
+        String fresh = encrypt(newSecret, plain);
+        String check = decrypt(newSecret, fresh);
+        if (!plain.equals(check)) return null;
+        return fresh;
+    }
+
+    // ---------- Base64 standar (sama dengan android.util.Base64 NO_WRAP) ----------
+    static final String B64 =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    static String b64(byte[] data) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < data.length; i += 3) {
+            int rem = data.length - i;
+            int v = (data[i] & 0xff) << 16
+                | (rem > 1 ? (data[i + 1] & 0xff) << 8 : 0)
+                | (rem > 2 ? (data[i + 2] & 0xff) : 0);
+            sb.append(B64.charAt((v >> 18) & 63));
+            sb.append(B64.charAt((v >> 12) & 63));
+            sb.append(rem > 1 ? B64.charAt((v >> 6) & 63) : '=');
+            sb.append(rem > 2 ? B64.charAt(v & 63) : '=');
+        }
+        return sb.toString();
+    }
+
+    static byte[] unb64(String s) {
+        if (s == null || s.length() % 4 != 0) throw new IllegalArgumentException("base64");
+        int pad = s.endsWith("==") ? 2 : (s.endsWith("=") ? 1 : 0);
+        byte[] out = new byte[s.length() / 4 * 3 - pad];
+        int pos = 0;
+        for (int i = 0; i < s.length(); i += 4) {
+            int v = 0;
+            for (int j = 0; j < 4; j++) {
+                char c = s.charAt(i + j);
+                int d = c == '=' ? 0 : B64.indexOf(c);
+                if (d < 0) throw new IllegalArgumentException("base64");
+                v = (v << 6) | d;
+            }
+            if (pos < out.length) out[pos++] = (byte) (v >> 16);
+            if (pos < out.length) out[pos++] = (byte) (v >> 8);
+            if (pos < out.length) out[pos++] = (byte) v;
+        }
+        return out;
+    }
+}

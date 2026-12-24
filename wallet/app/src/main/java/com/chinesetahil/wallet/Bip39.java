@@ -1,3 +1,8 @@
+// ChineseTahil Core
+// Copyright (c) 2026 The ChineseTahil developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/licenses/MIT.
+
 package com.chinesetahil.wallet;
 import java.math.BigInteger;
 import java.security.SecureRandom;
@@ -5,8 +10,9 @@ import java.text.Normalizer;
 import java.util.*;
 
 // BIP39 (12 kata, entropi 128 bit SecureRandom + checksum 4 bit) dan
-// derivasi BIP32 secp256k1 jalur m/44'/8333'/0'/0/0 (8333 = coin type
+// derivasi BIP32 secp256k1 jalur m/44'/8333'/akun'/0/0 (8333 = coin type
 // khusus ChineseTahil, terdokumentasi; bukan jalur Bitcoin/Ethereum).
+// Akun 0 = jalur lama m/44'/8333'/0'/0/0, alamatnya tidak berubah.
 // Seed: PBKDF2-HMAC-SHA512(mnemonic NFKD, "mnemonic", 2048, 64 byte).
 public class Bip39 {
     static final String[] WORDS = ("abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual adapt add addict address adjust admit adult advance advice aerobic affair afford afraid again age agent agree ahead aim air airport aisle alarm album alcohol alert alien all alley allow almost alone alpha already also alter always amateur amazing among amount amused analyst anchor ancient anger angle angry animal ankle announce annual another answer antenna antique anxiety any apart apology appear apple approve april arch arctic area arena argue arm armed armor army around arrange arrest arrive arrow art artefact artist artwork ask aspect assault asset assist assume asthma athlete atom attack attend attitude attract auction audit august aunt author auto autumn average avocado " +
@@ -75,10 +81,19 @@ public class Bip39 {
         byte[] salt = "mnemonic".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] block = Arrays.copyOf(salt, salt.length + 4);
         block[salt.length + 3] = 1;
-        byte[] u = hmacSha512(password, block);
+        // Satu Mac dipakai ulang untuk 2048 iterasi PBKDF2 (doFinal
+        // mereset ke kunci yang sama); dulu getInstance+init per iterasi.
+        // Kunci, iterasi, dan hasil seed tidak berubah (vektor BIP39
+        // di TestBip39 membuktikannya).
+        javax.crypto.Mac mac;
+        try {
+            mac = javax.crypto.Mac.getInstance("HmacSHA512");
+            mac.init(new javax.crypto.spec.SecretKeySpec(password, "HmacSHA512"));
+        } catch (Exception e) { throw new RuntimeException(e); }
+        byte[] u = mac.doFinal(block);
         byte[] out = u.clone();
         for (int i = 1; i < 2048; i++) {
-            u = hmacSha512(password, u);
+            u = mac.doFinal(u);
             for (int j = 0; j < out.length; j++) out[j] ^= u[j];
         }
         Arrays.fill(password, (byte)0);
@@ -87,9 +102,15 @@ public class Bip39 {
     static byte[] ser32(long i) {
         return new byte[]{(byte)(i>>>24),(byte)(i>>>16),(byte)(i>>>8),(byte)i};
     }
-    // BIP32 CKDpriv; jalur tetap m/44'/8333'/0'/0/0
+    // BIP32 CKDpriv; jalur m/44'/8333'/akun'/0/0 (multi-akun dari seed sama)
+    public static final int MAX_ACCOUNTS = 20;
     public static BigInteger derivePriv(String mnemonic) {
-        if (!valid(mnemonic)) throw new IllegalArgumentException("seed phrase tidak valid");
+        return derivePriv(mnemonic, 0);
+    }
+    public static BigInteger derivePriv(String mnemonic, int account) {
+        if (account < 0 || account >= MAX_ACCOUNTS)
+            throw new IllegalArgumentException("nomor akun di luar rentang");
+        if (!valid(mnemonic)) throw new IllegalArgumentException("frasa pemulihan tidak valid");
         byte[] sd = seed(mnemonic);
         byte[] master = hmacSha512("Bitcoin seed".getBytes(java.nio.charset.StandardCharsets.UTF_8), sd);
         Arrays.fill(sd, (byte)0);
@@ -97,7 +118,8 @@ public class Bip39 {
         if (priv.signum() == 0 || priv.compareTo(Crypto.N) >= 0)
             throw new IllegalStateException("master key BIP32 tidak valid");
         byte[] chain = Arrays.copyOfRange(master, 32, 64);
-        long[] path = {44L|0x80000000L, 8333L|0x80000000L, 0x80000000L, 0L, 0L};
+        long[] path = {44L|0x80000000L, 8333L|0x80000000L,
+                       (long) account | 0x80000000L, 0L, 0L};
         for (long index : path) {
             byte[] data;
             if (index >= 0x80000000L) {

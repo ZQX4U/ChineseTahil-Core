@@ -1,6 +1,13 @@
+# ChineseTahil Core
+# Copyright (c) 2026 The ChineseTahil developers
+# Distributed under the MIT software license, see the accompanying
+# file LICENSE or https://opensource.org/licenses/MIT.
+
 import copy, os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from chinesetahil import Chain, Wallet, make_tx, valid_address, valid_address
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(__file__))
+from chain_helper import mature_chain
 
 class TestChineseTahil(unittest.TestCase):
     def setUp(self):
@@ -14,7 +21,8 @@ class TestChineseTahil(unittest.TestCase):
         self.assertEqual(self.chain.balance(self.alice.address), 50_000)
         self.assertTrue(self.chain.validate(self.chain.blocks))
     def test_signed_transfer_and_double_spend_blocked(self):
-        self.chain.mine(self.alice.address)
+        # coinbase matang sesudah 100 blok: pakai rantai matang
+        self.chain = mature_chain(self.alice.address, Wallet(99).address)
         tx = make_tx(self.alice, self.bob.address, 20_000, 0)
         self.assertTrue(self.chain.add_tx(tx))
         self.chain.mine(self.alice.address)

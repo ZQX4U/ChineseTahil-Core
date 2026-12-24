@@ -1,3 +1,8 @@
+// ChineseTahil Core
+// Copyright (c) 2026 The ChineseTahil developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/licenses/MIT.
+
 package com.chinesetahil.wallet;
 import java.math.BigInteger;
 import java.security.MessageDigest;
@@ -10,14 +15,32 @@ public class Crypto {
     static final BigInteger GY = new BigInteger("483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8", 16);
     static final String B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
+    // MessageDigest tidak thread-safe, jadi satu per thread dipakai
+    // ulang (digest() mereset sendiri). getInstance() per panggilan
+    // membayar pencarian provider tiap hash, padahal validasi rantai
+    // menghitung hash per blok/tx. Algoritma dan hasil tidak berubah.
+    private static final ThreadLocal<MessageDigest> SHA256 = new ThreadLocal<>();
     public static byte[] sha256(byte[] b) {
-        try { return MessageDigest.getInstance("SHA-256").digest(b); }
-        catch (Exception e) { throw new RuntimeException(e); }
+        try {
+            MessageDigest md = SHA256.get();
+            if (md == null) {
+                md = MessageDigest.getInstance("SHA-256");
+                SHA256.set(md);
+            }
+            return md.digest(b);
+        } catch (Exception e) { throw new RuntimeException(e); }
     }
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
     public static String hex(byte[] b) {
-        StringBuilder s = new StringBuilder();
-        for (byte x : b) s.append(String.format("%02x", x));
-        return s.toString();
+        // String.format("%02x") per byte sangat mahal di HP lama dan
+        // hex() dipanggil untuk tiap hash blok/txid saat validasi.
+        char[] out = new char[b.length * 2];
+        for (int i = 0; i < b.length; i++) {
+            int v = b[i] & 0xff;
+            out[i * 2] = HEX[v >>> 4];
+            out[i * 2 + 1] = HEX[v & 0x0f];
+        }
+        return new String(out);
     }
     public static byte[] unhex(String s) {
         byte[] b = new byte[s.length() / 2];
@@ -46,7 +69,7 @@ public class Crypto {
     }
     public static String pubHex(BigInteger priv) {
         if (priv == null || priv.signum() <= 0 || priv.compareTo(N) >= 0)
-            throw new IllegalArgumentException("private key di luar rentang");
+            throw new IllegalArgumentException("kunci privat di luar rentang");
         BigInteger[] pt = mul(priv, new BigInteger[]{GX, GY});
         byte[] x = pt[0].toByteArray();
         byte[] out = new byte[33];

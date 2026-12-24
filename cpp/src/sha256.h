@@ -1,3 +1,8 @@
+// ChineseTahil Core
+// Copyright (c) 2026 The ChineseTahil developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/licenses/MIT.
+
 #pragma once
 #include <cstdint>
 #include <cstring>

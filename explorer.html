@@ -1,49 +1,163 @@
 <!doctype html>
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ChineseTahil Explorer</title>
+<title>Penjelajah Blok ChineseTahil</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#100f0d;color:#e8ecf3;padding:20px}
-.wrap{max-width:900px;margin:auto}h1{font-size:28px;margin:8px 0}.sub{color:#9aa7ba}
-.card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:16px;margin:14px 0;backdrop-filter:blur(12px)}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.big{font-size:26px;font-weight:700}
-.mono{font-family:ui-monospace,monospace;word-break:break-all;font-size:13px;color:#c7d2e3}
-input{width:100%;padding:12px;border-radius:12px;border:1px solid #334;background:#121826;color:#fff}
-button{margin-top:10px;padding:11px 18px;border:0;border-radius:12px;background:#f5b942;color:#111;font-weight:700}
-.tx{border-top:1px solid rgba(255,255,255,.1);padding:8px 0}.gold{color:#f5b942}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(900px 420px at 85% -80px,rgba(245,185,66,.13),transparent 60%),#100f0d;color:#f3efe6;padding:28px 18px 48px;line-height:1.5}
+.wrap{max-width:920px;margin:auto}
+header{display:flex;align-items:center;gap:16px;margin:6px 2px 22px}
+header img{width:84px;height:auto;flex:none;filter:drop-shadow(0 10px 22px rgba(0,0,0,.55))}
+h1{font-size:30px;line-height:1.15;margin:0;font-weight:800;letter-spacing:-.02em}
+.gold{color:#f5b942}.sub{color:#a89f8d;font-size:15px}
+header .sub{margin-top:6px;max-width:36em}
+.live{display:inline-flex;align-items:center;gap:7px;margin-top:10px;padding:5px 12px;border:1px solid rgba(125,216,125,.35);border-radius:999px;font-size:13px;color:#a9e5a9}
+.live i{width:8px;height:8px;border-radius:50%;background:#7dd87d;animation:pulse 2s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-bottom:14px}
+@media(min-width:720px){.grid{grid-template-columns:repeat(4,1fr)}}
+.card{background:linear-gradient(160deg,rgba(255,255,255,.06),rgba(255,255,255,.025));border:1px solid rgba(255,255,255,.09);border-radius:22px;padding:20px;margin:0 0 14px}
+.grid .card{margin:0;padding:18px}
+.label{color:#a89f8d;font-size:14px;margin-bottom:6px}
+.big{font-size:26px;font-weight:750;line-height:1.2}
+.small{color:#a89f8d;font-size:13px;margin-top:4px}
+h2{font-size:19px;margin:0 0 6px}
+.hint{color:#a89f8d;font-size:14px;margin:0 0 14px}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+input{flex:1 1 240px;min-width:0;padding:14px 16px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:#171410;color:#fff;font-size:16px}
+input::placeholder{color:#7c7462}
+button{padding:14px 22px;border:0;border-radius:14px;background:#f5b942;color:#171207;font-weight:750;font-size:16px;cursor:pointer}
+button:active{transform:scale(.98)}
+#result{margin-top:14px}#result:empty{display:none}
+.chain{display:flex;align-items:stretch;gap:0;overflow-x:auto;padding:8px 2px 14px;scrollbar-width:thin}
+.blk{flex:none;width:132px;padding:14px;border-radius:18px;background:linear-gradient(165deg,rgba(245,185,66,.14),rgba(255,255,255,.03));border:1px solid rgba(245,185,66,.35);cursor:pointer;text-align:left;color:#f3efe6;font:inherit}
+.blk:hover{border-color:#f5b942}
+.blk b{font-size:18px}.blk .h{font-family:ui-monospace,monospace;font-size:11px;color:#a89f8d;word-break:break-all;margin-top:6px}
+.blk .n{font-size:12px;color:#d8d2c4;margin-top:8px}
+.link{flex:none;align-self:center;width:34px;text-align:center;color:#f5b942;font-size:18px}
+.empty{color:#a89f8d;padding:10px 2px}
+.block-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.block-head b{font-size:19px}.when{color:#a89f8d;font-size:14px}
+.kv{margin:10px 0}.kv .label{margin-bottom:2px}
+.mono{font-family:ui-monospace,SFMono-Regular,monospace;word-break:break-all;overflow-wrap:anywhere;font-size:13px;line-height:1.55;color:#d8d2c4}
+.meta{color:#a89f8d;font-size:14px;margin-top:12px}
+.tx{border-top:1px solid rgba(255,255,255,.08);padding:12px 0 2px;margin-top:12px}
+.tx .amt{font-weight:750;color:#f5b942;font-size:17px}
+.tx .mono{margin-top:4px}
+.bar{height:10px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#b97f1e,#f5b942);border-radius:99px}
+footer{color:#7c7462;font-size:13px;text-align:center;margin-top:28px}
 </style></head><body><div class="wrap">
-<img src="/assets/ct-sycee.jpg" alt="Sycee perak tahil" style="width:100%;max-height:220px;object-fit:cover;border-radius:20px;border:1px solid rgba(255,255,255,.12)">
-<h1>ChineseTahil <span class="gold">Explorer</span></h1>
-<div class="sub">Proof of Work · suplai mentok 1.000.000 CT · reward 50 CT/blok, halving tiap 10.000 blok</div>
-<div class="grid">
-<div class="card"><div class="sub">Tinggi blok</div><div class="big" id="height">-</div></div>
-<div class="card"><div class="sub">Total blok</div><div class="big" id="count">-</div></div>
-<div class="card"><div class="sub">CT beredar</div><div class="big" id="supply">-</div></div>
-<div class="card"><div class="sub">Status node</div><div class="big" id="status">-</div></div>
+<header>
+<img src="/assets/ct-sycee.png" alt="Logo ChineseTahil">
+<div>
+<h1>ChineseTahil <span class="gold">Penjelajah Blok</span></h1>
+<div class="sub">Penjelajah blok jaringan ChineseTahil. Telusuri blok, transaksi, dan saldo alamat. ChineseTahil menggunakan mekanisme Proof of Work dengan suplai maksimum 1.000.000 CT.</div>
+<span class="live" id="live"><i></i><span id="livetxt">Menghubungkan ke node…</span></span>
 </div>
-<div class="card"><b>Cek saldo alamat</b><input id="addr" placeholder="CT..."><button onclick="cek()">Cek</button><div id="bal" style="margin-top:10px"></div></div>
+</header>
+<div class="grid">
+<div class="card"><div class="label">Tinggi blok terakhir</div><div class="big" id="height">-</div><div class="small" id="lastwhen"></div></div>
+<div class="card"><div class="label">Suplai beredar</div><div class="big" id="supply">-</div><div class="small">dari suplai maksimum 1.000.000 CT</div></div>
+<div class="card"><div class="label">Total transaksi</div><div class="big" id="txcount">-</div><div class="small" id="txnote"></div></div>
+<div class="card"><div class="label">Imbalan per blok</div><div class="small" id="reward" style="font-size:17px;color:#d8d2c4">-</div><div class="small" id="halving"></div></div>
+</div>
+<div class="card">
+<h2>Pencarian</h2>
+<p class="hint">Masukkan nomor blok, hash blok, ID transaksi, atau alamat CT untuk melihat detailnya.</p>
+<div class="row"><input id="q" placeholder="Nomor blok, hash, ID transaksi, atau alamat CT" autocomplete="off"><button onclick="cari()">Cari</button></div>
+<div id="result"></div>
+</div>
+<div class="card">
+<h2>Rantai blok</h2>
+<p class="hint">Blok terbaru ditampilkan di sisi kanan. Pilih blok untuk melihat detailnya.</p>
+<div class="chain" id="chainviz"><div class="empty">Memuat data rantai blok…</div></div>
+<div class="small" id="diffnote"></div>
+</div>
+<div id="detail"></div>
 <div id="blocks"></div>
+<footer>ChineseTahil · Halving imbalan blok terjadi setiap 10.000 blok · Data ditampilkan langsung dari node jaringan</footer>
 </div><script>
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const fmt=n=>((Number(n)||0)/1000).toLocaleString('id-ID',{maximumFractionDigits:3})+' CT';
+const num=n=>Number.isFinite(Number(n))?Number(n):0;
+const fmt=n=>(num(n)/1000).toLocaleString('id-ID',{maximumFractionDigits:3})+' CT';
+const short=h=>{h=String(h||'');return h.length>18?h.slice(0,10)+'…'+h.slice(-6):h};
+let BLOCKS=[];
+function txHtml(t){
+ return `<div class="tx"><span class="amt">${fmt(t.amount)}</span>
+ <div class="mono">${esc(t.sender)} → ${esc(t.recipient)}</div>
+ <div class="mono">ID transaksi: ${esc(short(t.txid))}</div></div>`;
+}
+function blockHtml(x,title){
+ return `<div class="card">
+ <div class="block-head"><b>${esc(title||('Blok #'+num(x.index)))}</b><span class="when">${new Date(num(x.timestamp)*1000).toLocaleString('id-ID')}</span></div>
+ <div class="kv"><div class="label">Hash blok</div><div class="mono">${esc(x.hash)}</div></div>
+ <div class="kv"><div class="label">Hash blok sebelumnya</div><div class="mono">${esc(x.prev_hash)}</div></div>
+ <div class="kv"><div class="label">Merkle root</div><div class="mono">${esc(x.merkle_root||'-')}</div></div>
+ <div class="meta">Tingkat kesulitan ${num(x.difficulty)} · Nonce ${num(x.nonce).toLocaleString('id-ID')} · ${x.txs.length} transaksi</div>
+ ${x.txs.map(txHtml).join('')}</div>`;
+}
+function showBlock(i){
+ const x=BLOCKS.find(b=>num(b.index)===i);
+ if(x)document.getElementById('detail').innerHTML=blockHtml(x);
+ document.getElementById('detail').scrollIntoView({behavior:'smooth',block:'start'});
+}
 async function load(){
  try{
   const d=await (await fetch('/chain')).json();
-  const b=d.blocks.slice().reverse();
-  document.getElementById('height').textContent=d.height;
-  document.getElementById('count').textContent=d.blocks.length;
-  let s=0; d.blocks.forEach(x=>x.txs.forEach(t=>{if(t.sender==='COINBASE'&&x.index>0)s+=t.amount}));
-  document.getElementById('supply').textContent=fmt(s);
-  document.getElementById('status').textContent='Online';
-  document.getElementById('blocks').innerHTML=b.map(x=>`<div class="card"><b>Blok #${esc(x.index)}</b> <span class="sub">${new Date((Number(x.timestamp)||0)*1000).toLocaleString('id-ID')}</span>
-  <div class="mono">hash ${esc(x.hash)}</div><div class="mono">prev ${esc(x.prev_hash)}</div>
-  <div class="sub">nonce ${esc(x.nonce)} · kesulitan ${esc(x.difficulty)} nol hex · ${x.txs.length} transaksi</div>
-  ${x.txs.map(t=>`<div class="tx"><span class="gold">${fmt(t.amount)}</span><div class="mono">${esc(t.sender)} → ${esc(t.recipient)}</div></div>`).join('')}</div>`).join('');
- }catch(e){document.getElementById('status').textContent='Offline'}
+  BLOCKS=Array.isArray(d.blocks)?d.blocks:[];
+  const tip=BLOCKS[BLOCKS.length-1]||{index:0,txs:[],timestamp:0};
+  let supply=0,txs=0;
+  BLOCKS.forEach(x=>x.txs.forEach(t=>{txs++;if(t.sender==='COINBASE'&&num(x.index)>0)supply+=num(t.amount)}));
+  document.getElementById('height').textContent='#'+num(tip.index);
+  document.getElementById('lastwhen').textContent=BLOCKS.length>1?new Date(num(tip.timestamp)*1000).toLocaleString('id-ID'):'Blok genesis';
+  document.getElementById('supply').textContent=fmt(supply);
+  document.getElementById('txcount').textContent=txs.toLocaleString('id-ID');
+  document.getElementById('txnote').textContent=BLOCKS.length>1?'Termasuk transaksi coinbase':'Transaksi genesis';
+  const era=Math.floor(num(tip.index)/10000);
+  const reward=50000/Math.pow(2,era);
+  document.getElementById('reward').textContent=fmt(reward);
+  const left=10000-(num(tip.index)%10000);
+  document.getElementById('halving').textContent='Halving berikutnya dalam '+left.toLocaleString('id-ID')+' blok';
+  document.getElementById('livetxt').textContent='Node aktif · Blok #'+num(tip.index);
+  const viz=BLOCKS.slice(-12);
+  document.getElementById('chainviz').innerHTML=viz.map((x,i)=>
+   (i?'<div class="link">⛓</div>':'')+
+   `<button class="blk" onclick="showBlock(${num(x.index)})"><b>#${num(x.index)}</b><div class="h">${esc(short(x.hash))}</div><div class="n">${x.txs.length} transaksi</div></button>`
+  ).join('')||'<div class="empty">Belum ada blok yang tersedia.</div>';
+  document.getElementById('diffnote').textContent='Tingkat kesulitan saat ini: '+num(tip.difficulty)+'. Target waktu blok adalah 60 detik.';
+  document.getElementById('blocks').innerHTML=BLOCKS.slice().reverse().slice(0,20).map(x=>blockHtml(x)).join('');
+ }catch(e){
+  BLOCKS=[];
+  document.getElementById('livetxt').textContent='Node tidak dapat dihubungi';
+  ['height','supply','txcount','reward'].forEach(id=>document.getElementById(id).textContent='-');
+  ['lastwhen','txnote','halving','diffnote'].forEach(id=>document.getElementById(id).textContent='');
+  document.getElementById('chainviz').innerHTML='<div class="empty">Data rantai blok belum dapat dimuat. Silakan coba kembali beberapa saat lagi.</div>';
+  document.getElementById('detail').innerHTML='';
+  document.getElementById('blocks').innerHTML='';
+ }
 }
-async function cek(){
- const a=document.getElementById('addr').value.trim(); if(!a)return;
- const d=await (await fetch('/balance/'+encodeURIComponent(a))).json();
- document.getElementById('bal').innerHTML='Saldo: <b class="gold">'+fmt(d.balance)+'</b> (matang '+fmt(d.spendable||0)+', belum matang '+fmt(d.immature||0)+')';
+async function cari(){
+ const q=document.getElementById('q').value.trim();
+ const r=document.getElementById('result');
+ if(!q){r.textContent='Masukkan kata kunci pencarian terlebih dahulu.';return}
+ if(/^\d+$/.test(q)){
+  const x=BLOCKS.find(b=>num(b.index)===Number(q));
+  r.innerHTML=x?blockHtml(x):'Blok #'+esc(q)+' tidak ditemukan. Tinggi blok terakhir adalah #'+num((BLOCKS[BLOCKS.length-1]||{}).index)+'.';
+  return;
+ }
+ const byHash=BLOCKS.find(b=>String(b.hash).startsWith(q.toLowerCase()));
+ if(byHash){r.innerHTML=blockHtml(byHash);return}
+ for(const b of BLOCKS){
+  const t=b.txs.find(t=>String(t.txid||'').startsWith(q.toLowerCase()));
+  if(t){r.innerHTML='<div class="card"><h2>Transaksi di blok #'+num(b.index)+'</h2>'+txHtml(t)+'</div>';return}
+ }
+ r.textContent='Memeriksa alamat…';
+ try{
+  const d=await (await fetch('/balance/'+encodeURIComponent(q))).json();
+  if(d.error){r.textContent='Data tidak ditemukan. Periksa kembali nomor blok, hash, ID transaksi, atau alamat yang dimasukkan.';return}
+  r.innerHTML='Saldo alamat: <b class="gold">'+fmt(d.balance)+'</b><br><span class="sub">Saldo dapat digunakan: '+fmt(d.spendable||0)+' · Saldo belum matang: '+fmt(d.immature||0)+'</span>';
+ }catch(e){r.textContent='Alamat belum dapat diperiksa saat ini. Silakan coba kembali beberapa saat lagi.'}
 }
+document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')cari()});
 load(); setInterval(load,15000);
 </script></body></html>

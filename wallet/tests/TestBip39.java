@@ -1,3 +1,8 @@
+// ChineseTahil Core
+// Copyright (c) 2026 The ChineseTahil developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/licenses/MIT.
+
 import com.chinesetahil.wallet.*;
 import java.math.BigInteger;
 public class TestBip39 {

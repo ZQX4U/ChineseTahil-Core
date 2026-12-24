@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# ChineseTahil Core
+# Copyright (c) 2026 The ChineseTahil developers
+# Distributed under the MIT software license, see the accompanying
+# file LICENSE or https://opensource.org/licenses/MIT.
+
 """CLI ChineseTahil: wallet, mine, send, balance, explorer, node."""
 import argparse, json, os
 from chinesetahil import Chain, Node, Wallet, make_tx, UNIT
@@ -15,7 +20,7 @@ def load_wallet():
     w = Wallet()
     with open(WALLET_FILE, "w") as f: json.dump({"priv": w.priv_hex, "address": w.address}, f)
     os.chmod(WALLET_FILE, 0o600)
-    print("Wallet baru dibuat. Private key tersimpan di data/wallet.json, jangan dibagikan.")
+    print("Wallet baru telah dibuat. Kunci privat tersimpan di data/wallet.json dan tidak boleh dibagikan.")
     return w
 
 def main():
@@ -34,18 +39,18 @@ def main():
     wallet = load_wallet()
     if args.cmd == "wallet":
         print("Alamat:", wallet.address)
-        print("Saldo :", fmt(chain.balance(wallet.address)), "CT")
+        print("Saldo:", fmt(chain.balance(wallet.address)), "CT")
     elif args.cmd == "mine":
         block = chain.mine(wallet.address)
         print(f"Blok #{block['index']} ditemukan: {block['hash']}")
-        print("Reward 50 CT ke", wallet.address)
+        print("Imbalan 50 CT untuk", wallet.address)
     elif args.cmd == "send":
         tx = make_tx(wallet, args.to, int(round(args.amount * UNIT)), chain.next_nonce(wallet.address))
         if not chain.add_tx(tx):
-            print("Transaksi ditolak: saldo matang kurang (coinbase matang sesudah 100 blok), alamat salah, atau nonce tidak cocok.")
+            print("Transaksi ditolak: saldo matang tidak mencukupi (coinbase matang setelah 100 blok), alamat tidak valid, atau nonce tidak sesuai.")
             return
         block = chain.mine(wallet.address)
-        print(f"Terkirim {args.amount} CT ke {args.to}, terkonfirmasi di blok #{block['index']}")
+        print(f"Telah terkirim {args.amount} CT ke {args.to}, terkonfirmasi di blok #{block['index']}")
     elif args.cmd == "balance":
         addr = args.address or wallet.address
         d = chain.balance_detail(addr)
@@ -62,7 +67,7 @@ def main():
         if args.peer:
             host, port = args.peer.rsplit(":", 1)
             node.peers.add((host, int(port)))
-            print("Sinkron dari peer:", node.sync_from(host, int(port)))
+            print("Sinkronisasi dari peer:", node.sync_from(host, int(port)))
         node.serve()
 
 if __name__ == "__main__":

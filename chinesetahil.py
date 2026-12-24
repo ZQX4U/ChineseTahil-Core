@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# ChineseTahil Core
+# Copyright (c) 2026 The ChineseTahil developers
+# Distributed under the MIT software license, see the accompanying
+# file LICENSE or https://opensource.org/licenses/MIT.
+
 """ChineseTahil Core - blockchain edukasi yang berfungsi penuh.
 
 Fitur nyata: rantai blok terhubung hash sebelumnya, proof-of-work,
@@ -73,7 +78,7 @@ def _mul(k, point=G):
 class Wallet:
     def __init__(self, priv=None):
         if priv is None: priv = secrets.randbelow(N - 1) + 1
-        if not _is_int(priv) or not (1 <= priv < N): raise ValueError("private key di luar rentang secp256k1")
+        if not _is_int(priv) or not (1 <= priv < N): raise ValueError("kunci privat di luar rentang secp256k1")
         self.priv = priv
         x, y = _mul(self.priv)
         self.pub = (b"\x02" if y % 2 == 0 else b"\x03") + x.to_bytes(32, "big")
@@ -297,7 +302,7 @@ class Chain:
         if saved is None:
             with self.lock: self._disk_stamp = stamp
             return False
-        if not self.validate(saved): return False
+        if not self.validate(saved, _trusted=self._common_prefix(saved)): return False
         with self.lock:
             if self.work(saved) < self.work(self.blocks):
                 self._disk_stamp = stamp
@@ -358,24 +363,30 @@ class Chain:
             if tx["sender"] == addr: n = max(n, tx["nonce"] + 1)
         return n
     def check_tx(self, tx, balances, nonces):
+        return self.check_tx_reason(tx, balances, nonces) is None
+    def check_tx_reason(self, tx, balances, nonces):
+        """None bila sah; 'sig' bila tanda tangan rusak; 'reject' selain itu.
+        Cek murah (skema, nonce, saldo) WAJIB sebelum verify ECDSA yang
+        mahal (~150 ms murni Python): kalau tidak, flood tx saldo-0 dari
+        wallet buatan penyerang membakar CPU node (amplifikasi DoS)."""
         # skema ketat dulu: input tak tepercaya tidak boleh membuat validator crash
-        if not isinstance(tx, dict) or set(tx.keys()) != TX_KEYS: return False
-        if tx["sender"] == "COINBASE": return False
-        if not valid_address(tx["sender"]) or not valid_address(tx["recipient"]): return False
-        if not _is_int(tx["amount"]) or tx["amount"] <= 0 or tx["amount"] > MAX_SUPPLY: return False
-        if not _is_int(tx["nonce"]) or not (0 <= tx["nonce"] <= MAX_NONCE): return False
-        if not _is_hex(tx["pubkey"], 66): return False
+        if not isinstance(tx, dict) or set(tx.keys()) != TX_KEYS: return "reject"
+        if tx["sender"] == "COINBASE": return "reject"
+        if not valid_address(tx["sender"]) or not valid_address(tx["recipient"]): return "reject"
+        if not _is_int(tx["amount"]) or tx["amount"] <= 0 or tx["amount"] > MAX_SUPPLY: return "reject"
+        if not _is_int(tx["nonce"]) or not (0 <= tx["nonce"] <= MAX_NONCE): return "reject"
+        if not _is_hex(tx["pubkey"], 66): return "reject"
         if not isinstance(tx["sig"], list) or len(tx["sig"]) != 2 \
-                or not all(_is_hex(x, 64) for x in tx["sig"]): return False
-        if not _is_hex(tx["txid"], 64): return False
-        if pub_to_address(tx["pubkey"]) != tx["sender"]: return False
+                or not all(_is_hex(x, 64) for x in tx["sig"]): return "reject"
+        if not _is_hex(tx["txid"], 64): return "reject"
+        if pub_to_address(tx["pubkey"]) != tx["sender"]: return "reject"
+        if tx["nonce"] != nonces.get(tx["sender"], 0): return "reject"
+        if balances.get(tx["sender"], 0) < tx["amount"]: return "reject"
         digest = tx_digest(tx)
-        if tx["txid"] != digest.hex(): return False
+        if tx["txid"] != digest.hex(): return "sig"
         r, s = int(tx["sig"][0], 16), int(tx["sig"][1], 16)
-        if not verify_sig(tx["pubkey"], digest, r, s): return False
-        if tx["nonce"] != nonces.get(tx["sender"], 0): return False
-        if balances.get(tx["sender"], 0) < tx["amount"]: return False
-        return True
+        if not verify_sig(tx["pubkey"], digest, r, s): return "sig"
+        return None
     def _pending_state(self):
         # cache saldo+nonce mempool, diperbarui inkremental (anti flood O(n^2))
         key = (self.tip["hash"], len(self.mempool))
@@ -398,15 +409,20 @@ class Chain:
         if len(keep) != len(self.mempool):
             self.mempool = keep; self._cache_key = None
     def add_tx(self, tx):
+        return self.add_tx_reason(tx) == "ok"
+    def add_tx_reason(self, tx):
+        """'ok' diterima; 'sig' tanda tangan rusak (misbehavior peer);
+        'reject' ditolak biasa (nonce/saldo/duplikat/batas)."""
         with self.lock:
             self._prune_mempool()
-            if not isinstance(tx, dict): return False
-            if len(self.mempool) >= MAX_MEMPOOL: return False
-            if any(t["txid"] == tx.get("txid") for t in self.mempool): return False
+            if not isinstance(tx, dict): return "reject"
+            if len(self.mempool) >= MAX_MEMPOOL: return "reject"
+            if any(t["txid"] == tx.get("txid") for t in self.mempool): return "reject"
             if sum(1 for t in self.mempool if t["sender"] == tx.get("sender")) >= MAX_MEMPOOL_PER_SENDER:
-                return False
+                return "reject"
             balances, nonces = self._pending_state()
-            if not self.check_tx(tx, balances, nonces): return False
+            reason = self.check_tx_reason(tx, balances, nonces)
+            if reason is not None: return reason
             balances[tx["sender"]] -= tx["amount"]
             balances[tx["recipient"]] = balances.get(tx["recipient"], 0) + tx["amount"]
             nonces[tx["sender"]] = tx["nonce"] + 1
@@ -414,7 +430,7 @@ class Chain:
             self._mempool_seen[tx["txid"]] = time.time()
             self._cache_key = (self.tip["hash"], len(self.mempool))
             self._save_mempool()
-            return True
+            return "ok"
     def mine(self, miner_address):
         if not valid_address(miner_address): raise ValueError("alamat miner tidak valid")
         with self.lock:
@@ -436,7 +452,7 @@ class Chain:
                  "merkle_root": merkle_root(txs), "nonce": 0, "difficulty": next_difficulty(self.blocks)}
             while not block_hash(b).startswith("0" * b["difficulty"]): b["nonce"] += 1
             b["hash"] = block_hash(b)
-            if not self.validate(self.blocks + [b]):
+            if not self.validate(self.blocks + [b], _trusted=len(self.blocks)):
                 raise ValueError("blok hasil mining tidak valid, tidak disimpan")
             self.blocks.append(b)
             included = {t["txid"] for t in chosen}
@@ -445,12 +461,36 @@ class Chain:
             self._cache_key = None
             self.save()
             return b
-    def validate(self, blocks) -> bool:
+    def _common_prefix(self, blocks):
+        """Blok awal yang PERSIS sama (isi penuh, bukan cuma hash: hash tidak
+        mencakup sig) dengan rantai lokal yang sudah tervalidasi."""
+        n = 0
+        for a, b in zip(self.blocks, blocks):
+            if a != b: break
+            n += 1
+        return n
+    def validate(self, blocks, _trusted=0) -> bool:
+        # _trusted: blok awal yang persis sama dengan rantai lokal tervalidasi;
+        # lewati verify sig/PoW-nya (anti DoS validasi ulang O(n) tiap blok baru),
+        # state saldo/nonce/maturity tetap dibangun ulang dari awal.
         if not isinstance(blocks, list) or not blocks or len(blocks) > MAX_CHAIN_BLOCKS: return False
         if blocks[0] != genesis(): return False
         balances, nonces, seen_txids = {}, {}, set()
         immature = []  # (tinggi_matang, penerima, jumlah) coinbase belum matang
         for i, b in enumerate(blocks):
+            if i < _trusted:
+                still = []
+                for mature_at, recip, amt in immature:
+                    if mature_at <= i: balances[recip] = balances.get(recip, 0) + amt
+                    else: still.append((mature_at, recip, amt))
+                immature = still
+                for tx in b["txs"][1:]:
+                    balances[tx["sender"]] -= tx["amount"]
+                    balances[tx["recipient"]] = balances.get(tx["recipient"], 0) + tx["amount"]
+                    nonces[tx["sender"]] = tx["nonce"] + 1
+                seen_txids.update(t["txid"] for t in b["txs"])
+                immature.append((i + COINBASE_MATURITY, b["txs"][0]["recipient"], b["txs"][0]["amount"]))
+                continue
             if not isinstance(b, dict) or set(b.keys()) != BLOCK_KEYS: return False
             if not _is_int(b["index"]) or not _is_int(b["timestamp"]) \
                     or not _is_int(b["nonce"]) or not _is_int(b["difficulty"]): return False
@@ -508,10 +548,10 @@ class Chain:
             # bentuk dasar, kedalaman reorg, dan total work harus lebih besar
             if not isinstance(blocks, list) or not blocks or len(blocks) > MAX_CHAIN_BLOCKS:
                 return False
-            common = 0
-            for a, b in zip(self.blocks, blocks):
-                if not isinstance(b, dict) or a["hash"] != b.get("hash"): break
-                common += 1
+            # prefix bersama dihitung dari isi PERSIS sama, bukan cuma hash
+            # (hash blok tidak mencakup sig tx: prefix ber-hash sama tapi sig
+            # dirusak tidak boleh ikut dipercaya validasi suffix)
+            common = self._common_prefix(blocks)
             if len(self.blocks) - common > 100: return False
             try:
                 cand_work = sum(16 ** b["difficulty"] for b in blocks
@@ -519,7 +559,7 @@ class Chain:
                 if cand_work <= self.work(self.blocks): return False
             except Exception:
                 return False
-            if not self.validate(blocks): return False
+            if not self.validate(blocks, _trusted=common): return False
             self.blocks = blocks
             included = {t["txid"] for b in blocks for t in b["txs"]}
             # buang tx mempool yang jadi invalid sesudah reorg
@@ -560,7 +600,7 @@ class Chain:
                 saved, _ = self._read_disk()
             except Exception:
                 saved = None
-            if saved is not None and isinstance(saved, list) and saved and self.validate(saved) \
+            if saved is not None and isinstance(saved, list) and saved and self.validate(saved, _trusted=self._common_prefix(saved)) \
                     and self.work(saved) > self.work(self.blocks):
                 self._disk_stamp = None  # paksa reload pada akses berikutnya
                 return
@@ -581,7 +621,14 @@ def _tx_signature_valid(tx) -> bool:
         return False
 def _block_pow_valid(block) -> bool:
     try:
+        if not isinstance(block, dict) or set(block.keys()) != BLOCK_KEYS: return False
+        if not isinstance(block["txs"], list) or not (1 <= len(block["txs"]) <= MAX_TX_PER_BLOCK):
+            return False
+        if not all(isinstance(t, dict) and _is_hex(t.get("txid"), 64) for t in block["txs"]):
+            return False
+        if len(canonical(block)) > MAX_BLOCK_BYTES: return False
         return _is_int(block["difficulty"]) and 3 <= block["difficulty"] <= 8 \
+            and all(_is_hex(block[k], 64) for k in ("prev_hash", "merkle_root", "hash")) \
             and block_hash(block) == block["hash"] \
             and block["hash"].startswith("0" * block["difficulty"]) \
             and block["merkle_root"] == merkle_root(block["txs"])
@@ -635,12 +682,12 @@ class Node:
                 strikes = 0
             self._bans[ip] = (strikes, until)
             if len(self._bans) > 10000: self._bans.clear()
-    def _rate_ok(self, ip):
+    def _rate_ok(self, ip, cost=1):
         now = time.time()
         with self._ban_lock:
             start, count = self._rate.get(ip, (now, 0))
             if now - start >= 60: start, count = now, 0
-            count += 1
+            count += cost
             self._rate[ip] = (start, count)
             if len(self._rate) > 10000: self._rate.clear(); self._rate[ip] = (start, count)
             return count <= P2P_RATE_PER_MIN
@@ -727,7 +774,7 @@ class Node:
             while not self._stop.is_set():
                 msg, buf = self._read_msg(conn, buf)
                 if msg is None: return
-                if not self._rate_ok(ip):
+                if not self._rate_ok(ip, cost=10 if msg.get("type") == "get_chain" else 1):
                     self._strike(ip); return
                 if not self._dispatch(conn, msg, ip):
                     self._strike(ip); return
@@ -773,14 +820,22 @@ class Node:
         if t == "mempool":
             txs = msg.get("txs")
             if not isinstance(txs, list) or len(txs) > MAX_MEMPOOL: return False
+            bad_sig = 0
             for tx in txs:
-                if self.chain.add_tx(tx): self.broadcast_tx(tx, exclude_ip=ip)
+                r = self.chain.add_tx_reason(tx)
+                if r == "ok": self.broadcast_tx(tx, exclude_ip=ip)
+                elif r == "sig":
+                    # satu pesan berisi 1000 sig rusak = 1000 verify ECDSA
+                    # mahal; berhenti cepat dan anggap misbehavior
+                    bad_sig += 1
+                    if bad_sig > 5: return False
             return True
         if t == "tx":
             tx = msg.get("tx")
             if not isinstance(tx, dict): return False
-            if self.chain.add_tx(tx): self.broadcast_tx(tx, exclude_ip=ip)
-            elif not _tx_signature_valid(tx):
+            r = self.chain.add_tx_reason(tx)
+            if r == "ok": self.broadcast_tx(tx, exclude_ip=ip)
+            elif r == "sig":
                 return False  # tanda tangan rusak = misbehavior (Bitcoin ban skor), bukan sekadar nonce/baldo
             return True
         if t == "block":
@@ -790,10 +845,20 @@ class Node:
                 return False
             with self.chain.lock:
                 known = {b["hash"] for b in self.chain.blocks}
+                tip_hash = self.chain.tip["hash"]
                 cand = self.chain.blocks + [block]
-            if block["prev_hash"] not in known and block["hash"] not in known:
-                # orphan: simpan terbatas, minta rantai dari pengirim (headers-first penuh ditunda)
-                if len(self.orphans) < MAX_ORPHAN_BLOCKS:
+            if block["hash"] in known:
+                return True  # sudah punya: jangan validasi ulang rantai penuh
+            if block["prev_hash"] != tip_hash:
+                # bukan penerus tip: kandidat tempel-di-ujung tidak akan pernah
+                # sah, jadi jangan bakar CPU validasi. Orphan hanya disimpan
+                # bila PoW+ukuran sah (sampah raksasa tidak boleh memenuhi pool),
+                # pool penuh membuang yang tertua.
+                if not _block_pow_valid(block):
+                    return False
+                if block["prev_hash"] not in known:
+                    while len(self.orphans) >= MAX_ORPHAN_BLOCKS:
+                        self.orphans.pop(next(iter(self.orphans)))
                     self.orphans[block["hash"]] = block
                 return True
             if self.chain.replace(cand):

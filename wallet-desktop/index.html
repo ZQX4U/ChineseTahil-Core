@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZQWallet Desktop — ChineseTahil</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101114;color:#f2ead8;font-family:system-ui,Segoe UI,Arial,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:28px 20px 60px}
+header{display:flex;align-items:center;gap:16px}header img{width:92px;height:auto}
+h1{font-size:26px;margin:0}h1 span{color:#e8b64c}.sub{color:#a9a294;margin-top:4px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:22px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}}
+.card{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:20px;backdrop-filter:blur(8px)}
+.card h2{font-size:17px;margin:0 0 14px}.bal{font-size:34px;font-weight:700}
+.muted{color:#a9a294}.gold{color:#e8b64c}.addr{word-break:break-all;font-size:13px;color:#cfc7b4}
+input,select{width:100%;padding:12px;border-radius:12px;border:1px solid rgba(255,255,255,.18);background:#17181d;color:#f2ead8;margin:6px 0 12px;font-size:15px}
+button{background:linear-gradient(180deg,#f3cd72,#d99f2b);color:#1c1607;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer}
+button.ghost{background:rgba(255,255,255,.08);color:#f2ead8;border:1px solid rgba(255,255,255,.2)}
+.row{display:flex;gap:10px;flex-wrap:wrap}.msg{min-height:20px;margin-top:10px;font-size:14px}
+li{margin:8px 0}.small{font-size:13px}.status{font-weight:600}
+</style></head><body><div class="wrap">
+<header><img src="ct_sycee.png" alt="Tahil perak ChineseTahil">
+<div><h1>ZQWallet <span>Desktop</span></h1>
+<div class="sub">Dompet ChineseTahil untuk komputer. Kunci privat dibuat dan disimpan terenkripsi kata sandi di perangkat ini, tidak dikirim ke server.</div>
+<div class="status" id="status">Menghubungkan ke node…</div></div></header>
+
+<div class="grid">
+<section class="card"><h2>Saldo</h2>
+<div class="bal" id="bal">— CT</div>
+<div class="muted" id="balDetail">Saldo ditampilkan setelah dompet dibuka dan rantai dimuat.</div>
+<div class="addr" id="addr"></div>
+<div class="row" style="margin-top:12px"><button class="ghost" id="copyAddr">Salin alamat</button>
+<button class="ghost" id="refresh">Muat ulang rantai</button></div></section>
+
+<section class="card" id="authCard"><h2 id="authTitle">Buat dompet</h2>
+<div class="muted small" id="authNote">Tetapkan kata sandi panjang. Kunci privat dienkripsi PBKDF2 dan AES-GCM di peramban ini.</div>
+<input type="password" id="password" placeholder="Kata sandi" autocomplete="current-password">
+<div class="row"><button id="authBtn">Buat dompet</button>
+<button class="ghost" id="importBtn">Impor kunci privat</button></div>
+<div class="msg" id="authMsg"></div></section>
+
+<section class="card"><h2>Kirim CT</h2>
+<label>Alamat penerima<input id="to" placeholder="CT…"></label>
+<label>Jumlah (CT)<input id="amount" inputmode="decimal" placeholder="0"></label>
+<button id="sendBtn">Tanda tangani dan kirim</button>
+<div class="msg muted small">Transaksi ditandatangani secara lokal, lalu dikirim melalui API HTTPS node. Peramban tidak dapat membuka koneksi P2P TCP mentah seperti aplikasi Android.</div>
+<div class="msg" id="sendMsg"></div></section>
+
+<section class="card"><h2>Terima CT</h2>
+<div class="muted">Bagikan alamat berikut untuk menerima CT.</div>
+<div class="addr" id="recvAddr" style="margin-top:10px">Dompet belum dibuka.</div></section>
+
+<section class="card"><h2>Kontak alamat</h2>
+<input id="contactName" placeholder="Nama kontak">
+<input id="contactAddr" placeholder="Alamat CT">
+<button class="ghost" id="addContact">Simpan kontak</button>
+<ul id="contacts"></ul></section>
+
+<section class="card"><h2>Alamat pantauan</h2>
+<div class="muted small">Alamat pantauan hanya dapat dilihat saldonya dan tidak dapat digunakan untuk mengirim.</div>
+<input id="watchAddr" placeholder="Alamat CT yang dipantau">
+<button class="ghost" id="addWatch">Tambah pantauan</button>
+<ul id="watchList"></ul></section>
+
+<section class="card"><h2>Riwayat transaksi</h2><ul id="history"><li class="muted">Belum ada data.</li></ul></section>
+
+<section class="card"><h2>Berita kripto</h2><ul id="news"><li class="muted">Memuat berita…</li></ul></section>
+</div></div>
+<script src="wallet-core.js"></script>
+<script>
+const NODE="https://node.zqx4u.biz.id";
+let wallet=null,chain=null,state=null;
+const $=id=>document.getElementById(id);
+const fmt=li=>(li/1000).toLocaleString("id-ID",{maximumFractionDigits:3})+" CT";
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const store=(k,v)=>v===undefined?JSON.parse(localStorage.getItem(k)||"[]"):localStorage.setItem(k,JSON.stringify(v));
+async function loadChain(){
+ try{const r=await fetch(NODE+"/chain");if(!r.ok)throw 0;
+  chain=(await r.json()).blocks;
+  $("status").textContent="Node aktif · tinggi blok "+(chain.length-1);
+ }catch(e){chain=null;$("status").textContent="Node tidak dapat dihubungi";}
+ render();}
+function render(){
+ if(wallet&&chain){state=balancesFromChain(chain,wallet.address);
+  $("bal").textContent=fmt(state.spendable);
+  $("balDetail").textContent="Saldo dapat digunakan. Total "+fmt(state.total)+
+   " · belum matang "+fmt(state.immature)+" (imbalan blok, 100 blok).";
+  $("history").innerHTML=state.history.length?state.history.slice(0,30).map(h=>
+   `<li>${esc(h.dir)} ${fmt(h.amount)} · blok #${h.height}<br><span class="muted small">${esc(h.party)}</span></li>`).join("")
+   :'<li class="muted">Belum ada transaksi.</li>';
+ }else if(wallet){$("bal").textContent="— CT";$("balDetail").textContent="Node tidak dapat dihubungi; saldo tidak ditampilkan.";}
+ if(wallet){$("addr").textContent=wallet.address;$("recvAddr").textContent=wallet.address;}
+ $("contacts").innerHTML=store("ct_contacts").map(c=>
+  `<li><b>${esc(c.name)}</b><br><span class="addr">${esc(c.addr)}</span>
+   <button class="ghost" onclick="document.getElementById('to').value='${esc(c.addr)}'">Gunakan</button></li>`).join("")
+  ||'<li class="muted">Belum ada kontak.</li>';
+ $("watchList").innerHTML=store("ct_watch").map(a=>{
+  const s=chain?balancesFromChain(chain,a):null;
+  return `<li><span class="addr">${esc(a)}</span><br>${s?fmt(s.spendable)+" dapat digunakan · "+fmt(s.total)+" total":"Node tidak dapat dihubungi"}</li>`;}).join("")
+  ||'<li class="muted">Belum ada alamat pantauan.</li>';}
+async function openWallet(privHex,password,save){
+ wallet=await walletFromPriv(BigInt("0x"+privHex));
+ if(save)localStorage.setItem("ct_vault",await encryptPriv(privHex,password));
+ $("authTitle").textContent="Dompet terbuka";
+ $("authNote").textContent="Kunci privat hanya berada di memori tab ini dan tersimpan terenkripsi di perangkat.";
+ $("authBtn").textContent="Kunci dompet";$("password").value="";render();}
+$("authBtn").onclick=async()=>{
+ if(wallet){wallet=null;state=null;$("bal").textContent="— CT";$("addr").textContent="";
+  $("recvAddr").textContent="Dompet belum dibuka.";$("authTitle").textContent="Buka dompet";
+  $("authBtn").textContent="Buka dompet";return;}
+ const pw=$("password").value;
+ try{
+  if(localStorage.getItem("ct_vault"))await openWallet(await decryptPriv(localStorage.getItem("ct_vault"),pw),pw,false);
+  else{if(pw.length<8)throw Error("Kata sandi minimal 8 karakter.");
+   const priv=newPriv();await openWallet(priv.toString(16).padStart(64,"0"),pw,true);}
+  $("authMsg").textContent="";
+ }catch(e){$("authMsg").textContent="Kata sandi salah atau data dompet tidak dapat dibuka.";}};
+$("importBtn").onclick=async()=>{
+ const pw=$("password").value;const priv=prompt("Tempel kunci privat 64 karakter heksadesimal. Kunci tidak dikirim ke server.");
+ if(!priv)return;
+ try{if(pw.length<8)throw Error("Kata sandi minimal 8 karakter.");
+  if(!/^[0-9a-fA-F]{64}$/.test(priv.trim()))throw Error("Kunci privat tidak valid.");
+  await openWallet(priv.trim().toLowerCase(),pw,true);$("authMsg").textContent="Dompet berhasil diimpor.";
+ }catch(e){$("authMsg").textContent=e.message;}};
+if(localStorage.getItem("ct_vault")){$("authTitle").textContent="Buka dompet";$("authBtn").textContent="Buka dompet";}
+$("copyAddr").onclick=()=>wallet&&navigator.clipboard.writeText(wallet.address);
+$("refresh").onclick=loadChain;
+$("sendBtn").onclick=async()=>{
+ try{if(!wallet)throw Error("Buka dompet terlebih dahulu.");
+  if(!chain)throw Error("Node tidak dapat dihubungi.");
+  const to=$("to").value.trim();if(!await validAddress(to))throw Error("Alamat penerima tidak valid.");
+  const amount=Math.round(parseFloat($("amount").value.replace(",","."))*1000);
+  if(!(amount>0))throw Error("Jumlah tidak valid.");
+  if(amount>state.spendable)throw Error("Saldo dapat digunakan tidak mencukupi.");
+  if(!confirm("Kirim "+fmt(amount)+" ke\n"+to+"?"))return;
+  const tx=await makeTx(wallet,to,amount,state.nonce);
+  const r=await fetch(NODE+"/tx",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(tx)});
+  const out=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error(out.error||"Node menolak transaksi.");
+  $("sendMsg").textContent="Transaksi diterima node dan masuk mempool. ID transaksi: "+tx.txid;
+ }catch(e){$("sendMsg").textContent=e.message;}};
+$("addContact").onclick=async()=>{
+ const name=$("contactName").value.trim(),addr=$("contactAddr").value.trim();
+ if(!name||!await validAddress(addr)){alert("Nama atau alamat kontak tidak valid.");return;}
+ const c=store("ct_contacts");c.push({name,addr});store("ct_contacts",c);render();};
+$("addWatch").onclick=async()=>{
+ const addr=$("watchAddr").value.trim();
+ if(!await validAddress(addr)){alert("Alamat pantauan tidak valid.");return;}
+ const w=store("ct_watch");if(!w.includes(addr))w.push(addr);store("ct_watch",w);render();};
+(async()=>{try{
+ const r=await fetch("https://cointelegraph.com/rss");if(!r.ok)throw 0;
+ const doc=new DOMParser().parseFromString(await r.text(),"text/xml");
+ $("news").innerHTML=[...doc.querySelectorAll("item")].slice(0,6).map(i=>
+  `<li><a class="gold" target="_blank" rel="noopener" href="${esc(i.querySelector("link").textContent)}">${esc(i.querySelector("title").textContent)}</a><br><span class="muted small">Cointelegraph · ${esc(i.querySelector("pubDate").textContent)}</span></li>`).join("");
+}catch(e){$("news").innerHTML='<li class="muted">Berita tidak dapat dimuat dari peramban ini.</li>';}})();
+loadChain();
+</script></body></html>
