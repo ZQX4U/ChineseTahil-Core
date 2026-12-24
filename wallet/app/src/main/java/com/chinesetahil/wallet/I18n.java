@@ -6,7 +6,7 @@
 package com.chinesetahil.wallet;
 import java.util.*;
 
-// Kamus antarmuka ZQWallet: Bahasa Indonesia, English, dan Mandarin
+// Kamus antarmuka CTWallet: Bahasa Indonesia, English, dan Mandarin
 // sederhana (简体中文). Kelas murni tanpa Android supaya bisa dites di
 // JVM; pilihan bahasa disimpan pemanggil di SharedPreferences dengan
 // kunci PREF_KEY, lalu diterapkan lewat setLang() saat aplikasi dibuka
@@ -48,7 +48,7 @@ public final class I18n {
         add("security", "Keamanan", "Security", "安全");
         add("language", "Bahasa", "Language", "语言");
         add("language_status", "%1$s · ketuk untuk mengganti", "%1$s · tap to change", "%1$s · 点击更改");
-        add("language_msg", "Pilih bahasa tampilan ZQWallet. Pilihan tersimpan di perangkat ini.", "Choose the display language for ZQWallet. Your choice is saved on this device.", "选择 ZQWallet 的显示语言。您的选择将保存在此设备上。");
+        add("language_msg", "Pilih bahasa tampilan CTWallet. Pilihan tersimpan di perangkat ini.", "Choose the display language for CTWallet. Your choice is saved on this device.", "选择 CTWallet 的显示语言。您的选择将保存在此设备上。");
         add("loading", "memuat…", "loading…", "加载中…");
         add("wait_wallet", "Tunggu hingga wallet selesai dimuat.", "Please wait for the wallet to finish loading.", "请等待钱包加载完成。");
         add("loading_wallet", "Memuat wallet…", "Loading wallet…", "正在加载钱包…");
@@ -88,11 +88,11 @@ public final class I18n {
         add("node_synced", "Node aktif, rantai tersinkron.", "Node is active and the chain is synced.", "节点已连接，链已同步。");
         add("node_offline_local", "Node tidak terhubung, mode lokal.", "Node is offline; local mode.", "节点未连接，本地模式。");
         add("crypto_news", "Berita kripto", "Crypto news", "加密货币新闻");
-        add("news_subtitle", "Cointelegraph · ketuk judul untuk membaca di dalam ZQWallet", "Cointelegraph · tap a headline to read it in ZQWallet", "Cointelegraph · 点击标题在 ZQWallet 内阅读");
+        add("news_subtitle", "Cointelegraph · ketuk judul untuk membaca di dalam CTWallet", "Cointelegraph · tap a headline to read it in CTWallet", "Cointelegraph · 点击标题在 CTWallet 内阅读");
         add("loading_news", "Memuat berita…", "Loading news…", "正在加载新闻…");
         add("news_load_failed", "Berita belum dapat dimuat. Periksa koneksi internet Anda, lalu ketuk di sini untuk mencoba lagi.", "News could not be loaded. Check your internet connection, then tap here to try again.", "新闻加载失败。请检查您的网络连接，然后点击此处重试。");
         add("loading_article", "Memuat artikel…", "Loading article…", "正在加载文章…");
-        add("article_source_note", "Dibaca di dalam ZQWallet · sumber Cointelegraph", "Read inside ZQWallet · source: Cointelegraph", "在 ZQWallet 内阅读 · 来源：Cointelegraph");
+        add("article_source_note", "Dibaca di dalam CTWallet · sumber Cointelegraph", "Read inside CTWallet · source: Cointelegraph", "在 CTWallet 内阅读 · 来源：Cointelegraph");
         add("article_summary_note", "\n\n(Isi lengkap artikel belum bisa dimuat, ini ringkasan dari Cointelegraph.)", "\n\n(The full article could not be loaded; this is the summary from Cointelegraph.)", "\n\n（完整文章未能加载，这是 Cointelegraph 的摘要。）");
         add("article_load_failed", "Artikel belum dapat dimuat. Periksa koneksi internet Anda, lalu coba lagi.", "The article could not be loaded. Check your internet connection, then try again.", "文章加载失败。请检查您的网络连接，然后重试。");
         add("send_ct", "Kirim CT", "Send CT", "发送 CT");
@@ -182,6 +182,16 @@ public final class I18n {
         add("strength_weak", "Lemah", "Weak", "弱");
         add("strength_medium", "Sedang", "Medium", "中");
         add("strength_strong", "Kuat", "Strong", "强");
+        add("new_password_label", "Kata sandi baru", "New password", "新密码");
+        add("password_strength", "Kekuatan kata sandi: %1$s", "Password strength: %1$s", "密码强度：%1$s");
+        add("show_secret", "Tampilkan kata sandi", "Show password", "显示密码");
+        add("hide_secret", "Sembunyikan kata sandi", "Hide password", "隐藏密码");
+        add("welcome_back", "Selamat datang kembali", "Welcome back", "欢迎回来");
+        add("ack_password", "Saya paham CTWallet tidak dapat memulihkan kata sandi ini untuk saya. Frasa pemulihan 12 kata adalah satu-satunya cara memulihkan wallet.", "I understand CTWallet cannot recover this password for me. The 12-word recovery phrase is the only way to recover the wallet.", "我理解 CTWallet 无法为我恢复此密码。12 词恢复短语是恢复钱包的唯一方式。");
+        add("reveal_seed", "Tampilkan frasa pemulihan", "Reveal recovery phrase", "显示恢复短语");
+        add("hide_seed", "Sembunyikan frasa pemulihan", "Hide recovery phrase", "隐藏恢复短语");
+        add("word_n", "Kata ke-%1$s", "Word %1$s", "第 %1$s 个词");
+        add("seed_confirm_wrong_retry", "Kata konfirmasi salah. Periksa catatan Anda lalu coba lagi.", "The confirmation words are incorrect. Check your note and try again.", "确认词不正确。请检查您的记录后重试。");
         add("watch_mode_item", "Mode pantauan · %1$s  ·  %2$s  ·  %3$s", "Watch-only · %1$s  ·  %2$s  ·  %3$s", "观察模式 · %1$s  ·  %2$s  ·  %3$s");
         add("add_watch_address", "+ Tambah alamat pantauan", "+ Add watch-only address", "+ 添加观察地址");
         add("add_watch_title", "Tambah alamat pantauan", "Add watch-only address", "添加观察地址");
@@ -228,7 +238,7 @@ public final class I18n {
         add("bio_reenable", "Biometrik perlu diaktifkan ulang dari menu Keamanan.", "Biometrics need to be enabled again from the Security menu.", "需要在安全菜单中重新启用生物识别。");
         add("bio_failed_password", "Biometrik gagal. Gunakan kata sandi.", "Biometric authentication failed. Use your password.", "生物识别失败。请使用密码。");
         add("bio_unlock_failed", "Biometrik gagal membuka wallet. Gunakan kata sandi.", "Biometrics could not open the wallet. Use your password.", "生物识别无法打开钱包。请使用密码。");
-        add("bio_prompt_title", "Buka ZQWallet", "Open ZQWallet", "打开 ZQWallet");
+        add("bio_prompt_title", "Buka CTWallet", "Open CTWallet", "打开 CTWallet");
         add("bio_prompt_subtitle", "Sentuh sensor sidik jari atau hadapkan wajah", "Touch the fingerprint sensor or look at the camera", "触摸指纹传感器或面向相机");
         add("bio_prompt_password", "Masukkan kata sandi", "Enter password", "输入密码");
         add("bio_fingerprint_msg", "Sentuh sensor sidik jari untuk membuka wallet.", "Touch the fingerprint sensor to open your wallet.", "触摸指纹传感器以打开钱包。");

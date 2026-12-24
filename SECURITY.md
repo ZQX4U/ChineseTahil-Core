@@ -30,7 +30,7 @@ imbalan separuh setiap 10.000 blok.
   Python dan C++.
 - Penyimpanan rantai dilakukan secara atomik melalui berkas sementara,
   fsync, dan penggantian nama, dengan izin berkas 600.
-- ZQWallet terpisah dari node. Frasa pemulihan BIP39 12 kata dengan
+- CTWallet terpisah dari node. Frasa pemulihan BIP39 12 kata dengan
   derivasi BIP32 `m/44'/8333'/0'/0/0`; kunci privat disimpan terenkripsi
   kata sandi pada perangkat, dengan penguncian otomatis dan autentikasi
   biometrik opsional pada Android.

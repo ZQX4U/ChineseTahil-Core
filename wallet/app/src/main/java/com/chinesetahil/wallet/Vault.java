@@ -96,7 +96,7 @@ public class Vault {
         return mac.doFinal(data);
     }
 
-    // ---------- Enkripsi / dekripsi (format sama persis v10.7) ----------
+    // ---------- Enkripsi / dekripsi (format yang sama persis dengan rilis sebelumnya) ----------
     public static String encrypt(String secret, String plainText) {
         try {
             byte[] salt = new byte[32]; new SecureRandom().nextBytes(salt);

@@ -2,18 +2,18 @@
 
 Dokumen ini menetapkan aturan konsensus yang wajib identik pada implementasi
 Python (`chinesetahil.py`), implementasi C++
-(`chinesetahil-cpp/src/main.cpp`), dan ZQWallet. Nilai uji yang mengikat
+(`chinesetahil-cpp/src/main.cpp`), dan CTWallet. Nilai uji yang mengikat
 tercantum dalam `tests/golden_vectors.json`. Perbedaan antara kode dan
 dokumen ini merupakan cacat yang harus diperbaiki sebelum migrasi node.
 
-Project: ChineseTahil Core. Pembuat: ZQ. Dompet: ZQWallet.
+Project: ChineseTahil Core. Pembuat: ZQ. Dompet: CTWallet.
 
 ## Jaringan dan satuan
 
 - Mekanisme konsensus Proof of Work dengan SHA-256 ganda (SHA256d), model
   akun, dan tanpa biaya transaksi.
 - Magic jaringan `CTAHIL`, versi protokol 1.
-- Port antar-node 8334; port API HTTP untuk ZQWallet dan penjelajah blok
+- Port antar-node 8334; port API HTTP untuk CTWallet dan penjelajah blok
   8333, diterbitkan melalui HTTPS oleh reverse proxy.
 - Satuan terkecil: 1 CT = 10 mace = 100 candareen = 1.000 li. Seluruh
   jumlah internal dinyatakan dalam li sebagai bilangan bulat.

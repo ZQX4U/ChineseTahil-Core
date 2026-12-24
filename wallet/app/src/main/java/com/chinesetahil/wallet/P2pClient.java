@@ -31,7 +31,7 @@ import java.util.Map;
  * angka non-bulat, dan sisa sampah sesudah objek ditolak, sama seperti node.
  */
 public class P2pClient implements AutoCloseable {
-    public static final String SEED_HOST = "103.55.38.131";
+    public static final String SEED_HOST = "node.zqx4u.biz.id";
     public static final int P2P_PORT = 8334;
     static final String MAGIC = "CTAHIL";
     static final int PROTOCOL_VERSION = 1;

@@ -67,7 +67,7 @@ data sementara atau rantai uji lokal, bukan jaringan yang sedang berjalan.
   mempool, sinkronisasi berdasarkan total kerja terbesar, pembatasan laju
   pesan, batas koneksi per alamat IP, dan pemblokiran sementara bagi peer
   yang berulang kali mengirim data tidak valid.
-- **8333 — API HTTP.** Layanan untuk ZQWallet dan penjelajah blok. API hanya
+- **8333 — API HTTP.** Layanan untuk CTWallet dan penjelajah blok. API hanya
   terikat pada `127.0.0.1` dan diterbitkan melalui HTTPS oleh reverse proxy.
 
 Kedua layanan berbagi berkas rantai yang sama dengan penguncian antar-proses,

@@ -80,7 +80,7 @@ class H(BaseHTTPRequestHandler):
                          "connect-src 'self'; object-src 'none'; "
                          "base-uri 'none'; frame-ancestors 'none'")
         origin = self.headers.get("Origin")
-        if origin and (origin in ("null", "https://node.zqx4u.biz.id") or (origin.split(":")[0] in ("http", "https") and origin.split("//")[-1].split(":")[0] in ("localhost", "127.0.0.1"))):
+        if origin and (origin in ("null", "https://node.zqx4u.biz.id", "https://zqx4u.biz.id", "https://www.zqx4u.biz.id") or (origin.split(":")[0] in ("http", "https") and origin.split("//")[-1].split(":")[0] in ("localhost", "127.0.0.1"))):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")

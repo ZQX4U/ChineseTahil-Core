@@ -48,7 +48,7 @@ wajib menghasilkan perilaku konsensus yang identik.
   `00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18`,
   nonce 31900, dan cap waktu 1735689600. Nilai tersebut identik dengan
   implementasi Python sehingga kedua implementasi dapat saling beroperasi
-  dan ZQWallet dapat terhubung ke jaringan yang sama.
+  dan CTWallet dapat terhubung ke jaringan yang sama.
 
 ## Pembangunan
 
@@ -88,7 +88,7 @@ merupakan cara yang dianjurkan.
   transaksi yang sah diteruskan ke peer. Blok yang induknya belum diterima
   disimpan dalam orphan pool. Peer yang berulang kali mengirim data tidak
   valid diblokir sementara selama 600 detik.
-- **Port 8333 — API HTTP.** Layanan untuk ZQWallet dan penjelajah blok,
+- **Port 8333 — API HTTP.** Layanan untuk CTWallet dan penjelajah blok,
   hanya terikat pada `127.0.0.1` dan diterbitkan melalui HTTPS oleh reverse
   proxy.
 

@@ -1,6 +1,8 @@
-# ZQWallet untuk Android
+# CTWallet untuk Android
 
-ZQWallet adalah dompet resmi jaringan ChineseTahil (CT) untuk Android,
+Versi 1.0.0.
+
+CTWallet adalah dompet resmi jaringan ChineseTahil (CT) untuk Android,
 dikembangkan oleh ZQ sebagai bagian dari project ChineseTahil Core.
 ChineseTahil dibuat pada tahun 2026 dan dibangun ulang menjadi ChineseTahil
 Core pada 24 Desember 2026. Hak cipta (c) 2026 ZQ dan para pengembang
@@ -25,7 +27,7 @@ ChineseTahil. Lisensi MIT; lihat berkas `LICENSE`.
   Bahasa Indonesia, Inggris, dan Mandarin.
 - Berita kripto ditampilkan di dalam aplikasi tanpa WebView.
 
-Penambangan tidak dilakukan di dalam ZQWallet. Penambangan merupakan program
+Penambangan tidak dilakukan di dalam CTWallet. Penambangan merupakan program
 terpisah yang dijalankan pada komputer atau server, dengan imbalan blok
 dikirim ke alamat CT pemilik dompet.
 
@@ -33,7 +35,7 @@ dikirim ke alamat CT pemilik dompet.
 
 Frasa pemulihan merupakan kunci utama dompet dan harus dicatat secara
 luring di tempat yang aman. Kehilangan kata sandi dan frasa pemulihan
-berarti kehilangan akses dompet secara permanen. ZQWallet tidak menyediakan
+berarti kehilangan akses dompet secara permanen. CTWallet tidak menyediakan
 cadangan awan dan tidak meminta frasa pemulihan melalui layanan apa pun.
 
 ## Ketahanan dan pemulihan

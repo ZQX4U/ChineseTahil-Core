@@ -1,12 +1,14 @@
-# ZQWallet untuk Komputer
+# CTWallet untuk Komputer
 
-ZQWallet adalah dompet resmi jaringan ChineseTahil (CT), dikembangkan oleh
+Versi 1.0.0.
+
+CTWallet adalah dompet resmi jaringan ChineseTahil (CT), dikembangkan oleh
 ZQ sebagai bagian dari project ChineseTahil Core. ChineseTahil dibuat pada
 tahun 2026 dan dibangun ulang menjadi ChineseTahil Core pada 24 Desember
 2026. Hak cipta (c) 2026 ZQ dan para pengembang ChineseTahil. Lisensi MIT;
 lihat berkas `LICENSE`.
 
-Dokumen ini menjelaskan ZQWallet versi komputer. Aplikasi dapat dibuka
+Dokumen ini menjelaskan CTWallet versi komputer. Aplikasi dapat dibuka
 melalui berkas `index.html` pada peramban komputer atau disajikan dari
 folder ini menggunakan server lokal, misalnya `python3 -m http.server`.
 Paket aplikasi Windows berbasis Electron tersedia dalam `windows-build/`.
@@ -14,7 +16,7 @@ Paket aplikasi Windows berbasis Electron tersedia dalam `windows-build/`.
 ## Fitur dan keamanan
 
 - Dompet dibuat dari frasa pemulihan BIP39 12 kata dengan derivasi BIP32
-  `m/44'/8333'/0'/0/0`, identik dengan ZQWallet untuk Android. Frasa
+  `m/44'/8333'/0'/0/0`, identik dengan CTWallet untuk Android. Frasa
   pemulihan yang sama memulihkan alamat yang sama pada kedua aplikasi.
   Frasa pemulihan ditampilkan satu kali saat pembuatan dan harus dicatat
   secara luring.
@@ -62,16 +64,16 @@ pada bagian awal berkas tersebut.
 
 ## Paket pemasangan
 
-- Windows: `ZQWallet-Desktop-Setup-1.0.0.exe` (installer NSIS per-pengguna,
+- Windows: `CTWallet-Desktop-Setup-1.0.0.exe` (installer NSIS per-pengguna,
   tanpa hak administrator; bahasa installer Indonesia, Inggris, dan Mandarin
   sederhana). Belum ditandatangani sertifikat code-signing, jadi SmartScreen
   dapat menampilkan peringatan "Windows protected your PC" — pilih
   "More info" lalu "Run anyway" hanya bila berkas berasal dari sumber resmi.
-- macOS: `ZQWallet-Desktop-1.0.0-mac-x64.zip` (Intel) dan
-  `ZQWallet-Desktop-1.0.0-mac-arm64.zip` (Apple Silicon); belum dinotarisasi
+- macOS: `CTWallet-Desktop-1.0.0-mac-x64.zip` (Intel) dan
+  `CTWallet-Desktop-1.0.0-mac-arm64.zip` (Apple Silicon); belum dinotarisasi
   Apple, jadi Gatekeeper dapat menolak
   pembukaan pertama — buka lewat klik kanan aplikasi lalu "Open").
-- Linux: `ZQWallet-Desktop-1.0.0-linux-x64.AppImage` (beri izin eksekusi
+- Linux: `CTWallet-Desktop-1.0.0-linux-x64.AppImage` (beri izin eksekusi
   `chmod +x` lalu jalankan), paket `.deb` untuk Debian/Ubuntu, atau arsip
   `.tar.gz`.
 

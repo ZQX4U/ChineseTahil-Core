@@ -1,4 +1,4 @@
-// ChineseTahil Core — ZQWallet Desktop
+// ChineseTahil Core — CTWallet Desktop
 // Copyright (c) 2026 The ChineseTahil developers
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/licenses/MIT.

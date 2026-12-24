@@ -807,7 +807,7 @@ public class MainActivity extends Activity {
                 new java.net.URL(current).openConnection();
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(8000); c.setReadTimeout(12000);
-            c.setRequestProperty("User-Agent", "ZQWallet");
+            c.setRequestProperty("User-Agent", "CTWallet");
             c.setRequestProperty("Accept", accept);
             int code = c.getResponseCode();
             if (code >= 300 && code < 400) {
@@ -1194,7 +1194,7 @@ public class MainActivity extends Activity {
         LinearLayout brandRow = row();
         LinearLayout brandText = new LinearLayout(this);
         brandText.setOrientation(LinearLayout.VERTICAL);
-        brandText.addView(text("ZQWallet", 17, INK, true));
+        brandText.addView(text("CTWallet", 17, INK, true));
         brandText.addView(text("ChineseTahil", 13, MUTED, false));
         brandRow.addView(brandText, new LinearLayout.LayoutParams(0, -2, 1f));
         networkDot = text("● " + I18n.t(nodeOnline ? "active" : "offline"), 12, Color.rgb(255, 160, 120), true);
@@ -1853,7 +1853,7 @@ public class MainActivity extends Activity {
                         statusView.setText(I18n.t("wrong_attempts", what, 5 - fails));
                     }
                     ed.commit();  // kunci percobaan tidak boleh hilang saat proses mati
-                    askUnlockDialog(enc);
+                    askUnlockDialog(enc, statusView.getText().toString());
                     return;
                 }
                 prefs.edit().putInt("pin_fails", 0).apply();
@@ -1869,9 +1869,328 @@ public class MainActivity extends Activity {
             });
         }).start();
     }
+
+    // ---------- Layar PIN / kata sandi ----------
+    // Kartu kaca charcoal-emas dengan logo tahil bulat, menggantikan
+    // dialog bawaan Android yang polos. Semua teks dari I18n (tiga
+    // bahasa), huruf tegak bawaan sistem, kesalahan tampil di dalam
+    // kartu tanpa menutup layar atau menghapus isian.
+    interface AuthAction { String run(); }  // null = berhasil, tutup kartu
+
+    GradientDrawable authFieldBg(boolean focused) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{Color.argb(52, 255, 255, 255), Color.argb(22, 255, 255, 255),
+                      Color.argb(40, 255, 255, 255)});
+        g.setCornerRadius(dp(20));
+        g.setStroke(focused ? 2 : 1, focused ? Color.argb(210, 212, 175, 55)
+                                             : Color.argb(72, 255, 255, 255));
+        return g;
+    }
+    GradientDrawable goldBtnBg() {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{Color.rgb(238, 205, 105), Color.rgb(212, 175, 55),
+                      Color.rgb(176, 138, 32)});
+        g.setCornerRadius(dp(28));
+        g.setStroke(1, Color.argb(200, 255, 240, 190));
+        return g;
+    }
+    AlertDialog authDialogRef;
+    void showAuthDialog(String title, String message, String[] labels,
+                        EditText[] inputs, boolean pinDots, EditText strengthInput,
+                        String primaryLabel, boolean cancelable,
+                        String initialError, AuthAction action) {
+        showAuthDialog(title, message, labels, inputs, pinDots, strengthInput,
+            primaryLabel, cancelable, initialError, null, false, action);
+    }
+    void showAuthDialog(String title, String message, String[] labels,
+                        EditText[] inputs, boolean pinDots, EditText strengthInput,
+                        String primaryLabel, boolean cancelable,
+                        String initialError, android.view.View extra,
+                        boolean ackRequired, AuthAction action) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(28), dp(30), dp(28), dp(26));
+        GradientDrawable cardBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{Color.rgb(40, 41, 47), Color.rgb(19, 20, 24), Color.rgb(31, 28, 20)});
+        cardBg.setCornerRadius(dp(32));
+        cardBg.setStroke(1, Color.argb(110, 212, 175, 55));
+        card.setBackground(cardBg);
+        card.setElevation(dp(12));
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_launcher);
+        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        logo.setContentDescription("CTWallet");
+        roundClip(logo, 52);
+        card.addView(logo, new LinearLayout.LayoutParams(dp(104), dp(104)));
+
+        TextView brand = text("CTWallet", 14, GOLD, true);
+        brand.setLetterSpacing(0.22f);
+        brand.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(-1, -2);
+        brandLp.setMargins(0, dp(16), 0, 0);
+        card.addView(brand, brandLp);
+
+        TextView head = text(title, 24, INK, true);
+        head.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams headLp = new LinearLayout.LayoutParams(-1, -2);
+        headLp.setMargins(0, dp(10), 0, dp(12));
+        card.addView(head, headLp);
+
+        TextView msg = text(message, 14, MUTED, false);
+        msg.setGravity(Gravity.CENTER);
+        msg.setLineSpacing(dp(3), 1.25f);
+        card.addView(msg, new LinearLayout.LayoutParams(-1, -2));
+
+        if (extra != null) {
+            LinearLayout.LayoutParams extraLp = new LinearLayout.LayoutParams(-1, -2);
+            extraLp.setMargins(0, dp(20), 0, 0);
+            card.addView(extra, extraLp);
+        }
+
+        // Titik PIN: terisi emas mengikuti jumlah angka yang diketik.
+        final android.view.View[] dots = new android.view.View[6];
+        if (pinDots) {
+            LinearLayout dotRow = new LinearLayout(this);
+            dotRow.setOrientation(LinearLayout.HORIZONTAL);
+            dotRow.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams dotRowLp = new LinearLayout.LayoutParams(-1, -2);
+            dotRowLp.setMargins(0, dp(22), 0, dp(2));
+            for (int i = 0; i < 6; i++) {
+                dots[i] = new android.view.View(this);
+                dots[i].setBackground(solid(Color.argb(70, 255, 255, 255), dp(6)));
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(12), dp(12));
+                dlp.setMargins(dp(7), 0, dp(7), 0);
+                dotRow.addView(dots[i], dlp);
+            }
+            card.addView(dotRow, dotRowLp);
+            inputs[0].addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+                public void onTextChanged(CharSequence c, int a, int b, int d) {
+                    for (int i = 0; i < 6; i++)
+                        dots[i].setBackground(solid(i < c.length() ? GOLD
+                            : Color.argb(70, 255, 255, 255), dp(6)));
+                }
+                public void afterTextChanged(android.text.Editable e) {}
+            });
+        }
+
+        for (int i = 0; i < inputs.length; i++) {
+            final EditText input = inputs[i];
+            TextView lab = text(labels[i], 13, MUTED, true);
+            LinearLayout.LayoutParams labLp = new LinearLayout.LayoutParams(-1, -2);
+            labLp.setMargins(dp(4), dp(20), 0, dp(8));
+            card.addView(lab, labLp);
+
+            android.widget.FrameLayout field = new android.widget.FrameLayout(this);
+            field.addView(input, new android.widget.FrameLayout.LayoutParams(-1, -2));
+            boolean numeric = (input.getInputType()
+                & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER;
+            if (!numeric) {
+                // Tombol mata: tampilkan/sembunyikan kata sandi.
+                final int hiddenType = input.getInputType();
+                final boolean[] shown = {false};
+                IconView eye = new IconView("eyeoff", GOLD);
+                eye.setPadding(dp(12), dp(12), dp(12), dp(12));
+                eye.setContentDescription(I18n.t("show_secret"));
+                eye.setOnClickListener(v -> {
+                    shown[0] = !shown[0];
+                    int sel = input.getSelectionStart();
+                    input.setInputType(shown[0]
+                        ? InputType.TYPE_CLASS_TEXT
+                            | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                        : hiddenType);
+                    eye.kind = shown[0] ? "eye" : "eyeoff";
+                    eye.setContentDescription(I18n.t(shown[0] ? "hide_secret" : "show_secret"));
+                    eye.invalidate();
+                    if (sel >= 0) input.setSelection(Math.min(sel, input.getText().length()));
+                });
+                android.widget.FrameLayout.LayoutParams eyeLp =
+                    new android.widget.FrameLayout.LayoutParams(dp(48), dp(48),
+                        Gravity.END | Gravity.CENTER_VERTICAL);
+                eyeLp.setMargins(0, 0, dp(6), 0);
+                field.addView(eye, eyeLp);
+            }
+            card.addView(field, new LinearLayout.LayoutParams(-1, -2));
+
+            if (input == strengthInput) {
+                LinearLayout meter = new LinearLayout(this);
+                meter.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams meterLp = new LinearLayout.LayoutParams(-1, -2);
+                meterLp.setMargins(dp(4), dp(12), dp(4), 0);
+                final android.view.View[] segs = new android.view.View[3];
+                for (int j = 0; j < 3; j++) {
+                    segs[j] = new android.view.View(this);
+                    segs[j].setBackground(solid(Color.argb(56, 255, 255, 255), dp(3)));
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(5), 1f);
+                    if (j > 0) slp.setMargins(dp(6), 0, 0, 0);
+                    meter.addView(segs[j], slp);
+                }
+                card.addView(meter, meterLp);
+                final TextView strengthText = text("", 13, MUTED, false);
+                LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(-1, -2);
+                stLp.setMargins(dp(4), dp(8), 0, 0);
+                card.addView(strengthText, stLp);
+                input.addTextChangedListener(new android.text.TextWatcher() {
+                    public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+                    public void onTextChanged(CharSequence c, int a, int b, int d) {
+                        String pw = c.toString();
+                        if (pw.isEmpty()) {
+                            strengthText.setText("");
+                            for (android.view.View seg : segs)
+                                seg.setBackground(solid(Color.argb(56, 255, 255, 255), dp(3)));
+                            return;
+                        }
+                        String label = Vault.strengthLabel(pw);
+                        int filled = label.equals(I18n.t("strength_strong")) ? 3
+                            : label.equals(I18n.t("strength_medium")) ? 2 : 1;
+                        int color = filled == 3 ? Color.rgb(126, 204, 144)
+                            : filled == 2 ? GOLD : Color.rgb(232, 150, 92);
+                        for (int j = 0; j < 3; j++)
+                            segs[j].setBackground(solid(j < filled ? color
+                                : Color.argb(56, 255, 255, 255), dp(3)));
+                        strengthText.setText(I18n.t("password_strength", label));
+                        strengthText.setTextColor(color);
+                    }
+                    public void afterTextChanged(android.text.Editable e) {}
+                });
+            }
+        }
+
+        final TextView error = text(initialError == null ? "" : initialError, 14,
+            Color.rgb(255, 150, 140), false);
+        error.setGravity(Gravity.CENTER);
+        error.setLineSpacing(dp(3), 1.2f);
+        error.setVisibility(initialError == null || initialError.isEmpty()
+            ? android.view.View.GONE : android.view.View.VISIBLE);
+        LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(-1, -2);
+        errLp.setMargins(0, dp(18), 0, 0);
+        card.addView(error, errLp);
+
+        final CheckBox ack = ackRequired ? new CheckBox(this) : null;
+        if (ack != null) {
+            ack.setText(I18n.t("ack_password"));
+            ack.setTextSize(14);
+            ack.setTextColor(MUTED);
+            ack.setTypeface(android.graphics.Typeface.DEFAULT);
+            ack.setLineSpacing(dp(3), 1.2f);
+            ack.setButtonTintList(android.content.res.ColorStateList.valueOf(GOLD));
+            ack.setPadding(dp(6), dp(10), 0, dp(10));
+            ack.setMinHeight(dp(52));
+            LinearLayout.LayoutParams ackLp = new LinearLayout.LayoutParams(-1, -2);
+            ackLp.setMargins(0, dp(18), 0, 0);
+            card.addView(ack, ackLp);
+        }
+
+        Button primary = new Button(this);
+        primary.setText(primaryLabel);
+        primary.setAllCaps(false);
+        primary.setTextSize(16);
+        primary.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        primary.setTextColor(Color.rgb(28, 22, 6));
+        primary.setBackground(goldBtnBg());
+        primary.setMinHeight(dp(56));
+        primary.setStateListAnimator(null);
+        primary.setElevation(dp(6));
+        LinearLayout.LayoutParams primLp = new LinearLayout.LayoutParams(-1, -2);
+        primLp.setMargins(0, dp(24), 0, 0);
+        card.addView(primary, primLp);
+        if (ack != null) {
+            primary.setEnabled(false);
+            primary.setAlpha(0.45f);
+            ack.setOnCheckedChangeListener((v, checked) -> {
+                primary.setEnabled(checked);
+                primary.setAlpha(checked ? 1f : 0.45f);
+            });
+        }
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(card, new ScrollView.LayoutParams(-1, -2));
+
+        AlertDialog dialog = dlg().setView(scroll).setCancelable(cancelable).create();
+        authDialogRef = dialog;
+        Runnable submit = () -> {
+            String err = action.run();
+            if (err == null) { dialog.dismiss(); return; }
+            error.setText(err);
+            error.setVisibility(android.view.View.VISIBLE);
+            android.animation.ObjectAnimator shake =
+                android.animation.ObjectAnimator.ofFloat(card, "translationX",
+                    0, dp(10), dp(-10), dp(6), dp(-6), 0);
+            shake.setDuration(320);
+            shake.start();
+        };
+        primary.setOnClickListener(v -> submit.run());
+        for (int i = 0; i < inputs.length; i++) {
+            final int idx = i;
+            inputs[i].setImeOptions(i + 1 < inputs.length
+                ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                : android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            inputs[i].setOnEditorActionListener((v, actionId, event) -> {
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                        && idx + 1 < inputs.length) {
+                    inputs[idx + 1].requestFocus();
+                    return true;
+                }
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                    submit.run();
+                    return true;
+                }
+                return false;
+            });
+        }
+        if (cancelable) {
+            Button cancel = new Button(this);
+            cancel.setText(I18n.t("cancel"));
+            cancel.setAllCaps(false);
+            cancel.setTextSize(15);
+            cancel.setTextColor(MUTED);
+            cancel.setBackground(solid(Color.TRANSPARENT, dp(24)));
+            cancel.setMinHeight(dp(52));
+            cancel.setStateListAnimator(null);
+            cancel.setOnClickListener(v -> dialog.dismiss());
+            LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(-1, -2);
+            cancelLp.setMargins(0, dp(6), 0, 0);
+            card.addView(cancel, cancelLp);
+        }
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+            dialog.getWindow().setLayout(width,
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT);
+            android.view.WindowManager.LayoutParams attrs =
+                dialog.getWindow().getAttributes();
+            attrs.dimAmount = 0.74f;
+            dialog.getWindow().setAttributes(attrs);
+            dialog.getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        if (inputs.length > 0) inputs[0].requestFocus();
+    }
     EditText secretInput(String hint, boolean numericPin) {
         EditText input = new EditText(this);
-        input.setPadding(dp(20), dp(16), dp(20), dp(16)); input.setMinHeight(dp(56));
+        input.setPadding(dp(20), dp(16), numericPin ? dp(20) : dp(60), dp(16));
+        input.setMinHeight(dp(58));
+        input.setSingleLine(true);
+        input.setTextSize(numericPin ? 22 : 17);
+        input.setTextColor(INK);
+        input.setHintTextColor(Color.argb(150, 182, 174, 159));
+        input.setTypeface(android.graphics.Typeface.DEFAULT);
+        if (numericPin) {
+            input.setGravity(Gravity.CENTER);
+            input.setLetterSpacing(0.35f);
+            input.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(6)});
+        }
+        input.setBackground(authFieldBg(false));
+        input.setOnFocusChangeListener((v, focused) ->
+            input.setBackground(authFieldBg(focused)));
         input.setInputType(numericPin
             ? InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD
             : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -1880,101 +2199,91 @@ public class MainActivity extends Activity {
             input.setImportantForAutofill(
                 android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         input.setHint(hint);
+        input.setContentDescription(hint);
         return input;
     }
-    void askUnlockDialog(String enc) {
+    void askUnlockDialog(String enc) { askUnlockDialog(enc, null); }
+    void askUnlockDialog(String enc, String initialError) {
         if (enc == null) { createPasswordDialog(); return; }
         boolean pwMode = passwordMode();
-        EditText input = secretInput(pwMode ? I18n.t("wallet_password") : I18n.t("old_pin_hint"), !pwMode);
-        AlertDialog.Builder b = dlg();
-        b.setTitle(I18n.t(pwMode ? "enter_password_title" : "enter_old_pin_title"));
-        b.setMessage(I18n.t(pwMode ? "unlock_password_msg" : "unlock_old_pin_msg"));
-        b.setView(input);
-        b.setCancelable(false);
-        b.setPositiveButton(I18n.t("unlock_btn"), (d, w) -> {
-            String secret = pwMode ? input.getText().toString()
-                                   : input.getText().toString().trim();
-            if (!pwMode && !Vault.isPin(secret)) {
-                statusView.setText(I18n.t("old_pin_must_6")); askUnlockDialog(enc); return;
-            }
-            if (pwMode && secret.isEmpty()) {
-                statusView.setText(I18n.t("enter_password_dot")); askUnlockDialog(enc); return;
-            }
-            long lockUntil = prefs.getLong("pin_lock_until", 0);
-            if (System.currentTimeMillis() < lockUntil) {
-                statusView.setText(I18n.t("too_many_attempts"));
-                askUnlockDialog(enc);
-                return;
-            }
-            unlockWithSecret(secret, enc);
-        });
-        b.show();
+        EditText input = secretInput(pwMode ? "••••••••" : "••••••", !pwMode);
+        showAuthDialog(
+            I18n.t("welcome_back"),
+            I18n.t(pwMode ? "unlock_password_msg" : "unlock_old_pin_msg"),
+            new String[]{I18n.t(pwMode ? "wallet_password" : "old_pin_hint")},
+            new EditText[]{input},
+            !pwMode, null, I18n.t("unlock_btn"), false, initialError, () -> {
+                String secret = pwMode ? input.getText().toString()
+                                       : input.getText().toString().trim();
+                if (!pwMode && !Vault.isPin(secret)) return I18n.t("old_pin_must_6");
+                if (pwMode && secret.isEmpty()) return I18n.t("enter_password_dot");
+                long lockUntil = prefs.getLong("pin_lock_until", 0);
+                if (System.currentTimeMillis() < lockUntil)
+                    return I18n.t("too_many_attempts");
+                unlockWithSecret(secret, enc);
+                return null;
+            });
     }
     // Wallet baru: langsung password panjang, tidak ada PIN 6 angka.
     void createPasswordDialog() {
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        EditText pw = secretInput(I18n.t("new_password_hint"), false);
-        EditText confirm = secretInput(I18n.t("repeat_password"), false);
-        formField(form, pw); formField(form, confirm);
-        dlg().setTitle(I18n.t("create_wallet_password"))
-            .setMessage(I18n.t("create_password_msg"))
-            .setView(form).setCancelable(false)
-            .setPositiveButton(I18n.t("create_wallet_btn"), (d, w) -> {
+        EditText pw = secretInput("••••••••", false);
+        EditText confirm = secretInput("••••••••", false);
+        showAuthDialog(I18n.t("create_wallet_password"), I18n.t("create_password_msg"),
+            new String[]{I18n.t("new_password_label"), I18n.t("repeat_password")},
+            new EditText[]{pw, confirm},
+            false, pw, I18n.t("create_wallet_btn"), false, null, null, true, () -> {
                 String secret = pw.getText().toString();
                 String err = Vault.passwordError(secret, confirm.getText().toString());
-                if (err != null) { statusView.setText(err); createPasswordDialog(); return; }
+                if (err != null) return err;
                 prefs.edit().putString("unlock_mode", "password").commit();
                 sessionPin = secret;
                 startWallet(null);
                 statusView.setText(I18n.t("password_saved", Vault.strengthLabel(secret)));
                 maybeOfferBiometric(secret);
-            }).show();
+                return null;
+            });
     }
     // Migrasi PIN lama -> password panjang. Tidak bisa dilewati: sesudah
     // ini PIN 6 angka tidak dipakai lagi. Data lama baru ditimpa sesudah
     // hasil enkripsi ulang terbukti bisa dibuka password baru (Vault).
-    void migrateToPasswordDialog(String oldPin) {
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        EditText pw = secretInput(I18n.t("new_password_hint"), false);
-        EditText confirm = secretInput(I18n.t("repeat_password"), false);
-        formField(form, pw); formField(form, confirm);
-        dlg().setTitle(I18n.t("pin_to_password_title"))
-            .setMessage(I18n.t("pin_to_password_msg"))
-            .setView(form).setCancelable(false)
-            .setPositiveButton(I18n.t("save_password_btn"), (d, w) -> {
+    void migrateToPasswordDialog(String oldPin) { migrateToPasswordDialog(oldPin, null); }
+    void migrateToPasswordDialog(String oldPin, String initialError) {
+        EditText pw = secretInput("••••••••", false);
+        EditText confirm = secretInput("••••••••", false);
+        showAuthDialog(I18n.t("pin_to_password_title"), I18n.t("pin_to_password_msg"),
+            new String[]{I18n.t("new_password_label"), I18n.t("repeat_password")},
+            new EditText[]{pw, confirm},
+            false, pw, I18n.t("save_password_btn"), false, initialError, () -> {
                 String secret = pw.getText().toString();
                 String err = Vault.passwordError(secret, confirm.getText().toString());
-                if (err != null) { statusView.setText(err); migrateToPasswordDialog(oldPin); return; }
+                if (err != null) return err;
                 applyNewPassword(oldPin, secret, true);
-            }).show();
+                return null;
+            });
     }
     void changePasswordDialog() {
         if (priv == null || sessionPin == null) {
             statusView.setText(I18n.t("wait_wallet")); return;
         }
         if (!passwordMode()) { migrateToPasswordDialog(sessionPin); return; }
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        EditText current = secretInput(I18n.t("current_password"), false);
-        EditText pw = secretInput(I18n.t("new_password_hint"), false);
-        EditText confirm = secretInput(I18n.t("repeat_new_password"), false);
-        formField(form, current); formField(form, pw); formField(form, confirm);
-        dlg().setTitle(I18n.t("change_wallet_password"))
-            .setMessage(I18n.t("change_password_msg"))
-            .setView(form)
-            .setPositiveButton(I18n.t("change"), (d, w) -> {
+        EditText current = secretInput("••••••••", false);
+        EditText pw = secretInput("••••••••", false);
+        EditText confirm = secretInput("••••••••", false);
+        showAuthDialog(I18n.t("change_wallet_password"), I18n.t("change_password_msg"),
+            new String[]{I18n.t("current_password"), I18n.t("new_password_label"),
+                         I18n.t("repeat_new_password")},
+            new EditText[]{current, pw, confirm},
+            false, pw, I18n.t("change"), true, null, () -> {
                 if (!java.security.MessageDigest.isEqual(
                         current.getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        sessionPin.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
-                    statusView.setText(I18n.t("current_password_wrong")); return;
-                }
+                        sessionPin.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                    return I18n.t("current_password_wrong");
                 String secret = pw.getText().toString();
                 String err = Vault.passwordError(secret, confirm.getText().toString());
-                if (err != null) { statusView.setText(err); return; }
+                if (err != null) return err;
                 applyNewPassword(sessionPin, secret, false);
-            }).setNegativeButton(I18n.t("cancel"), null).show();
+                return null;
+            });
     }
     // Enkripsi ulang private key + seed dari kunci lama ke password baru.
     // Keduanya diverifikasi dulu; prefs baru ditulis sekali sesudah
@@ -1994,7 +2303,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (!ok) {
                     statusView.setText(I18n.t("password_save_failed"));
-                    if (migration) migrateToPasswordDialog(oldSecret);
+                    if (migration) migrateToPasswordDialog(oldSecret, I18n.t("password_save_failed"));
                     return;
                 }
                 SharedPreferences.Editor ed = prefs.edit()
@@ -2016,7 +2325,7 @@ public class MainActivity extends Activity {
           } catch (Exception e) {
             runOnUiThread(() -> {
                 statusView.setText(I18n.t("password_save_failed"));
-                if (migration) migrateToPasswordDialog(oldSecret);
+                if (migration) migrateToPasswordDialog(oldSecret, I18n.t("password_save_failed"));
             });
           }
         }).start();
@@ -2294,23 +2603,126 @@ public class MainActivity extends Activity {
     int reauthFails = 0;
     void requirePassword(Runnable onOk) {
         if (sessionPin == null) { statusView.setText(I18n.t("wait_wallet")); return; }
-        EditText input = secretInput(I18n.t("wallet_password"), !passwordMode());
-        dlg().setTitle(I18n.t("confirm_password_title"))
-            .setMessage(I18n.t("confirm_password_msg"))
-            .setView(input)
-            .setPositiveButton(I18n.t("unlock_btn"), (d, w) -> {
-                String entered = passwordMode() ? input.getText().toString()
-                                                : input.getText().toString().trim();
+        boolean pwMode = passwordMode();
+        EditText input = secretInput(pwMode ? "••••••••" : "••••••", !pwMode);
+        showAuthDialog(I18n.t("confirm_password_title"), I18n.t("confirm_password_msg"),
+            new String[]{I18n.t(pwMode ? "wallet_password" : "old_pin_hint")},
+            new EditText[]{input},
+            !pwMode, null, I18n.t("unlock_btn"), true, null, () -> {
+                String entered = pwMode ? input.getText().toString()
+                                        : input.getText().toString().trim();
                 boolean ok = java.security.MessageDigest.isEqual(
                     entered.getBytes(java.nio.charset.StandardCharsets.UTF_8),
                     sessionPin.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                if (ok) { reauthFails = 0; onOk.run(); }
-                else if (++reauthFails >= 5) {
+                if (ok) { reauthFails = 0; onOk.run(); return null; }
+                if (++reauthFails >= 5) {
                     // Tebakan berulang di HP yang sedang terbuka:
                     // kunci wallet seperti auto-lock.
                     reauthFails = 0; priv = null; sessionPin = null; recreate();
-                } else statusView.setText(I18n.t("current_password_wrong"));
-            }).setNegativeButton(I18n.t("cancel"), null).show();
+                    return null;
+                }
+                input.setText("");
+                return I18n.t("current_password_wrong");
+            });
+    }
+
+    // Frasa pemulihan ala MetaMask: grid 12 kata bernomor yang awalnya
+    // tertutup, diketuk untuk menampilkan, kotak peringatan di atasnya.
+    // Logo dan warna tetap CTWallet (tahil bulat, charcoal-emas).
+    EditText plainInput(String hint, boolean multiline) {
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setTextSize(16);
+        input.setTextColor(INK);
+        input.setHintTextColor(Color.argb(150, 182, 174, 159));
+        input.setTypeface(android.graphics.Typeface.DEFAULT);
+        input.setPadding(dp(20), dp(16), dp(20), dp(16));
+        input.setMinHeight(multiline ? dp(118) : dp(58));
+        if (multiline) {
+            input.setGravity(Gravity.TOP | Gravity.START);
+            input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        } else {
+            input.setSingleLine(true);
+            input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        }
+        input.setBackground(authFieldBg(false));
+        input.setOnFocusChangeListener((v, focused) ->
+            input.setBackground(authFieldBg(focused)));
+        if (android.os.Build.VERSION.SDK_INT >= 26)
+            input.setImportantForAutofill(
+                android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        input.setContentDescription(hint);
+        return input;
+    }
+    android.view.View seedPhraseView(String seed, String note) {
+        String[] words = seed.split(" ");
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout warn = new LinearLayout(this);
+        warn.setOrientation(LinearLayout.HORIZONTAL);
+        warn.setGravity(Gravity.CENTER_VERTICAL);
+        warn.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable warnBg = new GradientDrawable();
+        warnBg.setColor(Color.argb(38, 212, 175, 55));
+        warnBg.setCornerRadius(dp(20));
+        warnBg.setStroke(1, Color.argb(120, 212, 175, 55));
+        warn.setBackground(warnBg);
+        IconView shield = new IconView("shield", GOLD);
+        warn.addView(shield, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        TextView noteText = text(note.trim(), 13, MUTED, false);
+        noteText.setLineSpacing(dp(3), 1.25f);
+        noteText.setPadding(dp(12), 0, 0, 0);
+        warn.addView(noteText, new LinearLayout.LayoutParams(0, -2, 1f));
+        box.addView(warn, new LinearLayout.LayoutParams(-1, -2));
+
+        final TextView[] wordViews = new TextView[words.length];
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(-1, -2);
+        gridLp.setMargins(0, dp(16), 0, 0);
+        for (int r = 0; r < 4; r++) {
+            LinearLayout rowLayout = new LinearLayout(this);
+            rowLayout.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 3; c++) {
+                int i = r * 3 + c;
+                LinearLayout chip = new LinearLayout(this);
+                chip.setOrientation(LinearLayout.HORIZONTAL);
+                chip.setGravity(Gravity.CENTER_VERTICAL);
+                chip.setPadding(dp(12), dp(12), dp(8), dp(12));
+                chip.setBackground(authFieldBg(false));
+                TextView num = text(String.valueOf(i + 1), 12, MUTED, false);
+                chip.addView(num);
+                wordViews[i] = text("••••••", 15, INK, true);
+                wordViews[i].setPadding(dp(8), 0, 0, 0);
+                chip.addView(wordViews[i]);
+                LinearLayout.LayoutParams chipLp =
+                    new LinearLayout.LayoutParams(0, -2, 1f);
+                chipLp.setMargins(c == 0 ? 0 : dp(8), r == 0 ? 0 : dp(8), 0, 0);
+                rowLayout.addView(chip, chipLp);
+            }
+            grid.addView(rowLayout, new LinearLayout.LayoutParams(-1, -2));
+        }
+        box.addView(grid, gridLp);
+
+        final boolean[] revealed = {false};
+        TextView toggle = text(I18n.t("reveal_seed"), 15, GOLD, true);
+        toggle.setGravity(Gravity.CENTER);
+        toggle.setPadding(0, dp(16), 0, dp(8));
+        toggle.setMinHeight(dp(52));
+        toggle.setOnClickListener(v -> {
+            revealed[0] = !revealed[0];
+            for (int i = 0; i < words.length; i++)
+                wordViews[i].setText(revealed[0] ? words[i] : "••••••");
+            toggle.setText(I18n.t(revealed[0] ? "hide_seed" : "reveal_seed"));
+        });
+        box.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+        return box;
     }
     void seedMenu() {
         // priv boleh null saat data rusak: menu ini justru jalur
@@ -2321,22 +2733,43 @@ public class MainActivity extends Activity {
             ? new String[]{I18n.t("view_seed"), I18n.t("restore_other_seed")}
             : new String[]{I18n.t("create_new_seed"), I18n.t("restore_seed"),
                            I18n.t("keep_old_wallet")};
-        dlg().setTitle(I18n.t("seed_phrase"))
-            .setMessage(I18n.t(hasSeed ? "has_seed_msg" : "old_wallet_seed_msg"))
-            .setItems(items, (d, w) -> {
-                if (hasSeed && w == 0) requirePassword(this::showSeed);
-                else if (w == 0 && !hasSeed) requirePassword(this::createSeed);
-                else if (w == 1) requirePassword(this::importSeed);
-            }).show();
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < items.length; i++) {
+            final int idx = i;
+            LinearLayout opt = new LinearLayout(this);
+            opt.setOrientation(LinearLayout.HORIZONTAL);
+            opt.setGravity(Gravity.CENTER_VERTICAL);
+            opt.setPadding(dp(20), dp(18), dp(20), dp(18));
+            opt.setMinimumHeight(dp(60));
+            opt.setBackground(authFieldBg(false));
+            TextView label = text(items[i], 16, INK, true);
+            opt.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+            opt.addView(text("›", 22, GOLD, true));
+            LinearLayout.LayoutParams optLp = new LinearLayout.LayoutParams(-1, -2);
+            if (i > 0) optLp.setMargins(0, dp(10), 0, 0);
+            opt.setOnClickListener(v -> {
+                if (authDialogRef != null) authDialogRef.dismiss();
+                if (hasSeed && idx == 0) requirePassword(this::showSeed);
+                else if (idx == 0 && !hasSeed) requirePassword(this::createSeed);
+                else if (idx == 1) requirePassword(this::importSeed);
+            });
+            options.addView(opt, optLp);
+        }
+        showAuthDialog(I18n.t("seed_phrase"),
+            I18n.t(hasSeed ? "has_seed_msg" : "old_wallet_seed_msg"),
+            new String[0], new EditText[0], false, null,
+            I18n.t("close"), true, null, options, false, () -> null);
     }
     void showSeed() {
         new Thread(() -> {
             String seed = decryptText(sessionPin, prefs.getString("enc_seed", ""));
             runOnUiThread(() -> {
                 if (seed == null) { statusView.setText(I18n.t("seed_cannot_open")); return; }
-                dlg().setTitle(I18n.t("your_seed_title"))
-                    .setMessage(numbered(seed) + I18n.t("seed_write_note"))
-                    .setPositiveButton(I18n.t("close"), null).show();
+                showAuthDialog(I18n.t("your_seed_title"), I18n.t("seed_subtitle"),
+                    new String[0], new EditText[0], false, null,
+                    I18n.t("close"), true, null,
+                    seedPhraseView(seed, I18n.t("seed_write_note")), false, () -> null);
             });
         }).start();
     }
@@ -2349,10 +2782,11 @@ public class MainActivity extends Activity {
     }
     void createSeed() {
         String seed = Bip39.generate();
-        dlg().setTitle(I18n.t("write_seed_title"))
-            .setMessage(numbered(seed) + I18n.t("write_seed_note"))
-            .setPositiveButton(I18n.t("recorded_btn"), (d, w) -> confirmSeed(seed))
-            .setNegativeButton(I18n.t("cancel"), null).show();
+        showAuthDialog(I18n.t("write_seed_title"), I18n.t("seed_subtitle"),
+            new String[0], new EditText[0], false, null,
+            I18n.t("recorded_btn"), true, null,
+            seedPhraseView(seed, I18n.t("write_seed_note")), false,
+            () -> { confirmSeed(seed); return null; });
     }
     EditText seedInput(String hint) {
         EditText input = dialogInput(hint);
@@ -2369,26 +2803,33 @@ public class MainActivity extends Activity {
         java.security.SecureRandom r = new java.security.SecureRandom();
         final int a = r.nextInt(12); int bTmp;
         do { bTmp = r.nextInt(12); } while (bTmp == a); final int b = bTmp;
-        EditText input = seedInput(I18n.t("seed_confirm_hint", a + 1, b + 1));
-        dlg().setTitle(I18n.t("confirm_note_title"))
-            .setMessage(I18n.t("seed_confirm_msg", a + 1, b + 1))
-            .setView(input)
-            .setPositiveButton(I18n.t("enable"), (d, x) -> {
-                String[] ans = input.getText().toString().trim().toLowerCase().split("\\s+");
-                if (ans.length == 2 && ans[0].equals(w[a]) && ans[1].equals(w[b])) activateSeed(seed);
-                else statusView.setText(I18n.t("seed_confirm_wrong"));
-            }).setNegativeButton(I18n.t("cancel"), null).show();
+        EditText first = plainInput(I18n.t("word_n", a + 1), false);
+        EditText second = plainInput(I18n.t("word_n", b + 1), false);
+        showAuthDialog(I18n.t("confirm_note_title"),
+            I18n.t("seed_confirm_msg", a + 1, b + 1),
+            new String[]{I18n.t("word_n", a + 1), I18n.t("word_n", b + 1)},
+            new EditText[]{first, second}, false, null,
+            I18n.t("enable"), true, null, null, false, () -> {
+                if (first.getText().toString().trim().toLowerCase().equals(w[a])
+                        && second.getText().toString().trim().toLowerCase().equals(w[b])) {
+                    activateSeed(seed);
+                    return null;
+                }
+                return I18n.t("seed_confirm_wrong_retry");
+            });
     }
     void importSeed() {
-        EditText input = seedInput(I18n.t("restore_seed_hint"));
-        dlg().setTitle(I18n.t("restore_wallet_title"))
-            .setMessage(I18n.t("restore_wallet_msg"))
-            .setView(input)
-            .setPositiveButton(I18n.t("restore_btn"), (d, x) -> {
-                String seed = input.getText().toString().trim().toLowerCase().replaceAll("\\s+", " ");
-                if (!Bip39.valid(seed)) { statusView.setText(I18n.t("seed_invalid")); return; }
+        EditText input = plainInput(I18n.t("restore_seed_hint"), true);
+        showAuthDialog(I18n.t("restore_wallet_title"), I18n.t("restore_wallet_msg"),
+            new String[]{I18n.t("seed_phrase_12")},
+            new EditText[]{input}, false, null,
+            I18n.t("restore_btn"), true, null, null, false, () -> {
+                String seed = input.getText().toString().trim().toLowerCase()
+                    .replaceAll("\\s+", " ");
+                if (!Bip39.valid(seed)) return I18n.t("seed_invalid");
                 activateSeed(seed);
-            }).setNegativeButton(I18n.t("cancel"), null).show();
+                return null;
+            });
     }
     void activateSeed(String seed) { activateSeed(seed, false); }
     void activateSeed(String seed, boolean confirmed) {
