@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChineseTahil Explorer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#100f0d;color:#e8ecf3;padding:20px}
+.wrap{max-width:900px;margin:auto}h1{font-size:28px;margin:8px 0}.sub{color:#9aa7ba}
+.card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:16px;margin:14px 0;backdrop-filter:blur(12px)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.big{font-size:26px;font-weight:700}
+.mono{font-family:ui-monospace,monospace;word-break:break-all;font-size:13px;color:#c7d2e3}
+input{width:100%;padding:12px;border-radius:12px;border:1px solid #334;background:#121826;color:#fff}
+button{margin-top:10px;padding:11px 18px;border:0;border-radius:12px;background:#f5b942;color:#111;font-weight:700}
+.tx{border-top:1px solid rgba(255,255,255,.1);padding:8px 0}.gold{color:#f5b942}
+</style></head><body><div class="wrap">
+<img src="/assets/ct-sycee.jpg" alt="Sycee perak tahil" style="width:100%;max-height:220px;object-fit:cover;border-radius:20px;border:1px solid rgba(255,255,255,.12)">
+<h1>ChineseTahil <span class="gold">Explorer</span></h1>
+<div class="sub">Proof of Work · suplai mentok 1.000.000 CT · reward 50 CT/blok, halving tiap 10.000 blok</div>
+<div class="grid">
+<div class="card"><div class="sub">Tinggi blok</div><div class="big" id="height">-</div></div>
+<div class="card"><div class="sub">Total blok</div><div class="big" id="count">-</div></div>
+<div class="card"><div class="sub">CT beredar</div><div class="big" id="supply">-</div></div>
+<div class="card"><div class="sub">Status node</div><div class="big" id="status">-</div></div>
+</div>
+<div class="card"><b>Cek saldo alamat</b><input id="addr" placeholder="CT..."><button onclick="cek()">Cek</button><div id="bal" style="margin-top:10px"></div></div>
+<div id="blocks"></div>
+</div><script>
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=n=>((Number(n)||0)/1000).toLocaleString('id-ID',{maximumFractionDigits:3})+' CT';
+async function load(){
+ try{
+  const d=await (await fetch('/chain')).json();
+  const b=d.blocks.slice().reverse();
+  document.getElementById('height').textContent=d.height;
+  document.getElementById('count').textContent=d.blocks.length;
+  let s=0; d.blocks.forEach(x=>x.txs.forEach(t=>{if(t.sender==='COINBASE'&&x.index>0)s+=t.amount}));
+  document.getElementById('supply').textContent=fmt(s);
+  document.getElementById('status').textContent='Online';
+  document.getElementById('blocks').innerHTML=b.map(x=>`<div class="card"><b>Blok #${esc(x.index)}</b> <span class="sub">${new Date((Number(x.timestamp)||0)*1000).toLocaleString('id-ID')}</span>
+  <div class="mono">hash ${esc(x.hash)}</div><div class="mono">prev ${esc(x.prev_hash)}</div>
+  <div class="sub">nonce ${esc(x.nonce)} · kesulitan ${esc(x.difficulty)} nol hex · ${x.txs.length} transaksi</div>
+  ${x.txs.map(t=>`<div class="tx"><span class="gold">${fmt(t.amount)}</span><div class="mono">${esc(t.sender)} → ${esc(t.recipient)}</div></div>`).join('')}</div>`).join('');
+ }catch(e){document.getElementById('status').textContent='Offline'}
+}
+async function cek(){
+ const a=document.getElementById('addr').value.trim(); if(!a)return;
+ const d=await (await fetch('/balance/'+encodeURIComponent(a))).json();
+ document.getElementById('bal').innerHTML='Saldo: <b class="gold">'+fmt(d.balance)+'</b>';
+}
+load(); setInterval(load,15000);
+</script></body></html>

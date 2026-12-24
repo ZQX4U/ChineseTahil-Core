@@ -27,6 +27,10 @@ seperti blockchain sungguhan dalam skala belajar.
     python3 -m unittest discover -s tests
 
 ## Batas jujur
-Ini blockchain belajar: model akun (bukan UTXO seperti Bitcoin), kesulitan tetap,
-tanpa penyesuaian kesulitan, tanpa fee, dan koinnya tidak punya nilai pasar.
+Ini blockchain belajar: model akun (bukan UTXO seperti Bitcoin),
+tanpa fee, dan koinnya tidak punya nilai pasar.
 Jangan pakai untuk uang sungguhan dan jangan mining di layanan gratis orang lain.
+
+## Keamanan node publik
+Node mendengarkan 0.0.0.0:8333 secara sengaja agar peer bisa menyambung.
+Di VPS, buka hanya port 8333 di firewall dan jangan jalankan node sebagai root.

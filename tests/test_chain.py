@@ -1,6 +1,6 @@
 import copy, os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from chinesetahil import Chain, Wallet, make_tx, valid_address
+from chinesetahil import Chain, Wallet, make_tx, valid_address, valid_address
 
 class TestChineseTahil(unittest.TestCase):
     def setUp(self):
@@ -42,3 +42,33 @@ class TestChineseTahil(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestSerangan(unittest.TestCase):
+    def setUp(self):
+        self.chain = Chain()
+        self.alice = Wallet()
+        self.bob = Wallet()
+        self.chain.mine(self.alice.address)
+    def test_timestamp_masa_depan_ditolak(self):
+        import copy, time
+        blocks = copy.deepcopy(self.chain.blocks)
+        blocks[-1]["timestamp"] = int(time.time()) + 999999
+        self.assertFalse(self.chain.validate(blocks))
+    def test_blok_raksasa_ditolak(self):
+        import copy
+        blocks = copy.deepcopy(self.chain.blocks)
+        blocks[-1]["txs"] = blocks[-1]["txs"] * 200
+        self.assertFalse(self.chain.validate(blocks))
+    def test_reward_digelembungkan_ditolak(self):
+        import copy
+        blocks = copy.deepcopy(self.chain.blocks)
+        blocks[-1]["txs"][0]["amount"] = 999999000
+        self.assertFalse(self.chain.validate(blocks))
+    def test_kesulitan_diturunkan_ditolak(self):
+        import copy
+        blocks = copy.deepcopy(self.chain.blocks)
+        blocks[-1]["difficulty"] = 1
+        self.assertFalse(self.chain.validate(blocks))
+    def test_alamat_format_lama_ditolak(self):
+        self.assertFalse(valid_address("Cbp1VQBZiKm2iutie7ajP6WZKV565YV7wr"))
+        self.assertTrue(self.alice.address.startswith("CT"))
