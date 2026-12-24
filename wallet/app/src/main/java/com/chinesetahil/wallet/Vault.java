@@ -19,7 +19,13 @@ import javax.crypto.spec.SecretKeySpec;
 // Base64 ditulis sendiri karena java.util.Base64 baru ada di API 26
 // sedangkan minSdk wallet 24.
 public class Vault {
-    public static final int ITERATIONS = 60000;
+    // 210.000 (naik dari 60.000, audit 2026-12-25): tetap di bawah cap
+    // dekripsi 250.000 pada APK lama, jadi vault baru tetap bisa dibuka
+    // APK lama dan sebaliknya. Desktop memakai 600.000 (OWASP) karena
+    // WebCrypto native; di sini PBKDF2 manual Java di HP lama, 600.000
+    // membuat buka wallet beberapa detik. Vault lama 60.000 tetap
+    // terbaca; iterasi naik saat enkripsi ulang (ganti kata sandi).
+    public static final int ITERATIONS = 210000;
     public static final int MIN_PASSWORD = 8;
     public static final int MAX_PASSWORD = 128;
 

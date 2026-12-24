@@ -250,7 +250,17 @@ MAX_CONN_PER_IP = 4
 BAN_STRIKES = 3
 BAN_SECONDS = 600
 P2P_RATE_PER_MIN = 60
-TX_KEYS = {"sender", "recipient", "amount", "nonce", "pubkey", "sig", "txid"}
+TX_KEYS = {"sender", "recipient", "amount", "fee", "nonce", "pubkey", "sig", "txid"}
+COINBASE_KEYS = {"sender", "recipient", "amount", "nonce", "pubkey", "sig", "txid"}
+MIN_FEE = 1  # li; fee minimum konsensus untuk tx biasa
+FEE_TIERS = ((100, 2), (300, 5), (600, 10))  # (isi mempool >=, fee rekomendasi li)
+def recommended_fee(mempool_size):
+    """Kebijakan mempool (bukan konsensus): fee rekomendasi menurut
+    keramaian mempool. Blok tertambang tetap sah dengan fee MIN_FEE."""
+    fee = MIN_FEE
+    for threshold, tier_fee in FEE_TIERS:
+        if mempool_size >= threshold: fee = tier_fee
+    return fee
 BLOCK_KEYS = {"index", "timestamp", "prev_hash", "txs", "merkle_root", "nonce", "difficulty", "hash"}
 RETARGET_INTERVAL = 10  # blok
 def next_difficulty(blocks):
@@ -271,16 +281,18 @@ def next_difficulty(blocks):
     return max(3, min(8, d))
 
 def tx_digest(tx) -> bytes:
-    return sha256d(canonical({k: tx[k] for k in ("sender", "recipient", "amount", "nonce", "pubkey")}))
-def make_tx(wallet: Wallet, recipient: str, amount: int, nonce: int):
+    return sha256d(canonical({k: tx[k] for k in ("sender", "recipient", "amount", "fee", "nonce", "pubkey")}))
+def make_tx(wallet: Wallet, recipient: str, amount: int, nonce: int, fee: int = MIN_FEE):
     tx = {"sender": wallet.address, "recipient": recipient, "amount": amount,
-          "nonce": nonce, "pubkey": wallet.pub.hex()}
+          "fee": fee, "nonce": nonce, "pubkey": wallet.pub.hex()}
     r, s = wallet.sign(tx_digest(tx))
     tx["sig"] = [format(r, "064x"), format(s, "064x")]
     tx["txid"] = tx_digest(tx).hex()
     return tx
-def coinbase(recipient: str, height: int):
-    tx = {"sender": "COINBASE", "recipient": recipient, "amount": block_reward(height),
+def coinbase(recipient: str, height: int, fees: int = 0):
+    # skema coinbase TIDAK berubah (tanpa fee) supaya genesis identik;
+    # amount = reward emisi + total fee tx biasa blok itu (daur ulang)
+    tx = {"sender": "COINBASE", "recipient": recipient, "amount": block_reward(height) + fees,
           "nonce": height, "pubkey": "", "sig": []}
     tx["txid"] = sha256d(canonical(tx)).hex()
     return tx
@@ -430,7 +442,7 @@ class Chain:
             for t in saved_mempool[:MAX_MEMPOOL]:
                 if isinstance(t, dict) and self.check_tx(t, balances, nonces):
                     keep.append(t)
-                    balances[t["sender"]] -= t["amount"]
+                    balances[t["sender"]] -= t["amount"] + t["fee"]
                     balances[t["recipient"]] = balances.get(t["recipient"], 0) + t["amount"]
                     nonces[t["sender"]] = t["nonce"] + 1
             # gabung mempool lokal yang belum ada di disk
@@ -438,7 +450,7 @@ class Chain:
             for t in self.mempool:
                 if t["txid"] not in known and self.check_tx(t, balances, nonces):
                     keep.append(t); known.add(t["txid"])
-                    balances[t["sender"]] -= t["amount"]
+                    balances[t["sender"]] -= t["amount"] + t["fee"]
                     balances[t["recipient"]] = balances.get(t["recipient"], 0) + t["amount"]
                     nonces[t["sender"]] = t["nonce"] + 1
             self.mempool = keep
@@ -456,7 +468,7 @@ class Chain:
         for b in (blocks or self.blocks):
             for tx in b["txs"]:
                 if tx["sender"] != "COINBASE":
-                    balances[tx["sender"]] = balances.get(tx["sender"], 0) - tx["amount"]
+                    balances[tx["sender"]] = balances.get(tx["sender"], 0) - tx["amount"] - tx["fee"]
                     nonces[tx["sender"]] = tx["nonce"] + 1
                     balances[tx["recipient"]] = balances.get(tx["recipient"], 0) + tx["amount"]
                 elif spendable_at is None or b["index"] + COINBASE_MATURITY <= spendable_at:
@@ -477,12 +489,12 @@ class Chain:
                             mature += tx["amount"]
                 else:
                     if tx["sender"] == addr:
-                        total -= tx["amount"]; mature -= tx["amount"]
+                        total -= tx["amount"] + tx["fee"]; mature -= tx["amount"] + tx["fee"]
                     if tx["recipient"] == addr:
                         total += tx["amount"]; mature += tx["amount"]
         spendable = mature
         for tx in self.mempool:
-            if tx["sender"] == addr: spendable -= tx["amount"]
+            if tx["sender"] == addr: spendable -= tx["amount"] + tx["fee"]
         return {"balance": total, "spendable": max(0, spendable),
                 "immature": max(0, total - mature),
                 "maturity_blocks": COINBASE_MATURITY, "height": self.tip["index"]}
@@ -504,6 +516,8 @@ class Chain:
         if tx["sender"] == "COINBASE": return "reject"
         if not valid_address(tx["sender"]) or not valid_address(tx["recipient"]): return "reject"
         if not _is_int(tx["amount"]) or tx["amount"] <= 0 or tx["amount"] > MAX_SUPPLY: return "reject"
+        if not _is_int(tx["fee"]) or not (MIN_FEE <= tx["fee"] <= MAX_SUPPLY): return "reject"
+        if tx["amount"] + tx["fee"] > MAX_SUPPLY: return "reject"
         if not _is_int(tx["nonce"]) or not (0 <= tx["nonce"] <= MAX_NONCE): return "reject"
         if not _is_hex(tx["pubkey"], 66): return "reject"
         if not isinstance(tx["sig"], list) or len(tx["sig"]) != 2 \
@@ -511,7 +525,7 @@ class Chain:
         if not _is_hex(tx["txid"], 64): return "reject"
         if pub_to_address(tx["pubkey"]) != tx["sender"]: return "reject"
         if tx["nonce"] != nonces.get(tx["sender"], 0): return "reject"
-        if balances.get(tx["sender"], 0) < tx["amount"]: return "reject"
+        if balances.get(tx["sender"], 0) < tx["amount"] + tx["fee"]: return "reject"
         digest = tx_digest(tx)
         if tx["txid"] != digest.hex(): return "sig"
         r, s = int(tx["sig"][0], 16), int(tx["sig"][1], 16)
@@ -523,7 +537,7 @@ class Chain:
         if getattr(self, "_cache_key", None) != key:
             balances, nonces = self.state(spendable_at=self.tip["index"] + 1)
             for pending in self.mempool:
-                balances[pending["sender"]] -= pending["amount"]
+                balances[pending["sender"]] -= pending["amount"] + pending["fee"]
                 balances[pending["recipient"]] = balances.get(pending["recipient"], 0) + pending["amount"]
                 nonces[pending["sender"]] = pending["nonce"] + 1
             self._cache = (balances, nonces)
@@ -551,10 +565,14 @@ class Chain:
             if any(t["txid"] == tx.get("txid") for t in self.mempool): return "reject"
             if sum(1 for t in self.mempool if t["sender"] == tx.get("sender")) >= MAX_MEMPOOL_PER_SENDER:
                 return "reject"
+            # kebijakan fee mempool: di bawah tier keramaian = penolakan
+            # biasa (bukan strike sig); cek murah sebelum ECDSA
+            if _is_int(tx.get("fee")) and MIN_FEE <= tx["fee"] < recommended_fee(len(self.mempool)):
+                return "reject"
             balances, nonces = self._pending_state()
             reason = self.check_tx_reason(tx, balances, nonces)
             if reason is not None: return reason
-            balances[tx["sender"]] -= tx["amount"]
+            balances[tx["sender"]] -= tx["amount"] + tx["fee"]
             balances[tx["recipient"]] = balances.get(tx["recipient"], 0) + tx["amount"]
             nonces[tx["sender"]] = tx["nonce"] + 1
             self.mempool.append(tx)
@@ -568,16 +586,30 @@ class Chain:
             # saring mempool basi/invalid (mis. sesudah reorg): miner tidak boleh
             # menciptakan blok invalid lalu menyimpannya sebagai rantai lokal
             balances, nonces = self.state(spendable_at=self.tip["index"] + 1)
-            chosen, seen = [], set()
-            for tx in self.mempool:
-                if len(chosen) >= MAX_TX_PER_BLOCK - 1: break
-                if isinstance(tx, dict) and tx.get("txid") in seen: continue
-                if self.check_tx(tx, balances, nonces):
-                    chosen.append(tx); seen.add(tx["txid"])
-                    balances[tx["sender"]] -= tx["amount"]
-                    balances[tx["recipient"]] = balances.get(tx["recipient"], 0) + tx["amount"]
-                    nonces[tx["sender"]] = tx["nonce"] + 1
-            txs = [coinbase(miner_address, self.tip["index"] + 1)] + chosen
+            # prioritas fee tertinggi dulu; tx hanya eligible bila nonce-nya
+            # urutan berikutnya bagi pengirim dan saldo cukup amount+fee
+            chosen, seen, bad = [], set(), set()
+            remaining = [tx for tx in self.mempool if isinstance(tx, dict)]
+            remaining.sort(key=lambda t: -(t["fee"] if _is_int(t.get("fee")) else 0))
+            while len(chosen) < MAX_TX_PER_BLOCK - 1:
+                picked = None
+                for tx in remaining:
+                    if tx.get("txid") in seen or tx.get("txid") in bad: continue
+                    # cek murah dulu supaya sig tx yang belum eligible
+                    # (nonce/saldo) tidak diverifikasi berulang
+                    if not _is_int(tx.get("fee")) or not _is_int(tx.get("amount")): continue
+                    if tx.get("nonce") != nonces.get(tx.get("sender"), 0): continue
+                    if balances.get(tx.get("sender"), 0) < tx["amount"] + tx["fee"]: continue
+                    if self.check_tx(tx, balances, nonces):
+                        picked = tx; break
+                    bad.add(tx.get("txid"))  # eligible tapi tidak sah: jangan coba lagi
+                if picked is None: break
+                chosen.append(picked); seen.add(picked["txid"])
+                balances[picked["sender"]] -= picked["amount"] + picked["fee"]
+                balances[picked["recipient"]] = balances.get(picked["recipient"], 0) + picked["amount"]
+                nonces[picked["sender"]] = picked["nonce"] + 1
+            total_fees = sum(tx["fee"] for tx in chosen)
+            txs = [coinbase(miner_address, self.tip["index"] + 1, total_fees)] + chosen
             # timestamp wajib > median-time-past: dua blok dalam detik yang
             # sama tidak boleh membuat miner menghasilkan blok invalid
             prev_ts = sorted(x["timestamp"] for x in self.blocks[-11:])
@@ -632,7 +664,7 @@ class Chain:
                     else: still.append((mature_at, recip, amt))
                 immature = still
                 for tx in b["txs"][1:]:
-                    balances[tx["sender"]] -= tx["amount"]
+                    balances[tx["sender"]] -= tx["amount"] + tx["fee"]
                     balances[tx["recipient"]] = balances.get(tx["recipient"], 0) + tx["amount"]
                     nonces[tx["sender"]] = tx["nonce"] + 1
                 seen_txids.update(t["txid"] for t in b["txs"])
@@ -648,8 +680,8 @@ class Chain:
             if b["index"] != i: return False
             if i and b["prev_hash"] != blocks[i - 1]["hash"]: return False
             # skema tx dulu sebelum merkle: tx rusak tidak boleh membuat validator crash
-            for t in b["txs"]:
-                if not isinstance(t, dict) or set(t.keys()) != TX_KEYS: return False
+            for pos, t in enumerate(b["txs"]):
+                if not isinstance(t, dict) or set(t.keys()) != (COINBASE_KEYS if pos == 0 else TX_KEYS): return False
                 if not _is_hex(t["txid"], 64): return False
             try:
                 if len(canonical(b)) > MAX_BLOCK_BYTES: return False
@@ -666,10 +698,14 @@ class Chain:
                 # median-time-past Bitcoin: timestamp wajib > median, bukan >=
                 if b["timestamp"] <= prev_ts[len(prev_ts) // 2]: return False
             cb = b["txs"][0]
-            if not isinstance(cb, dict) or set(cb.keys()) != TX_KEYS: return False
+            if not isinstance(cb, dict) or set(cb.keys()) != COINBASE_KEYS: return False
             if cb["sender"] != "COINBASE" or cb["pubkey"] != "" or cb["sig"] != []: return False
             if not _is_int(cb["amount"]) or not _is_int(cb["nonce"]): return False
-            if cb["amount"] != block_reward(i) or cb["nonce"] != i: return False
+            total_fees = 0
+            for t in b["txs"][1:]:
+                if not _is_int(t["fee"]) or not (MIN_FEE <= t["fee"] <= MAX_SUPPLY): return False
+                total_fees += t["fee"]
+            if cb["amount"] != block_reward(i) + total_fees or cb["nonce"] != i: return False
             if i and not valid_address(cb["recipient"]): return False
             if not _is_hex(cb["txid"], 64): return False
             txids = [t.get("txid") if isinstance(t, dict) else None for t in b["txs"]]
@@ -685,7 +721,7 @@ class Chain:
             immature = still
             for tx in b["txs"][1:]:
                 if not self.check_tx(tx, balances, nonces): return False
-                balances[tx["sender"]] -= tx["amount"]
+                balances[tx["sender"]] -= tx["amount"] + tx["fee"]
                 balances[tx["recipient"]] = balances.get(tx["recipient"], 0) + tx["amount"]
                 nonces[tx["sender"]] = tx["nonce"] + 1
             cb = b["txs"][0]
@@ -721,7 +757,7 @@ class Chain:
                 if isinstance(t, dict) and t.get("txid") in included: continue
                 if self.check_tx(t, balances, nonces):
                     keep.append(t)
-                    balances[t["sender"]] -= t["amount"]
+                    balances[t["sender"]] -= t["amount"] + t["fee"]
                     balances[t["recipient"]] = balances.get(t["recipient"], 0) + t["amount"]
                     nonces[t["sender"]] = t["nonce"] + 1
             self.mempool = keep
@@ -910,9 +946,15 @@ class Node:
     def _send_msg(conn, msg):
         conn.sendall((json.dumps(msg) + "\n").encode())
     @staticmethod
-    def _read_msg(conn, buf):
-        """Baca satu baris JSON; kembalikan (msg, sisa_buf) atau (None, buf) bila tutup."""
+    def _read_msg(conn, buf, idle=30, deadline=60):
+        """Baca satu baris JSON; kembalikan (msg, sisa_buf) atau (None, buf) bila tutup.
+        Deadline absolut per pesan: timeout socket per-recv saja bisa ditahan
+        selamanya dengan drip 1 byte di bawah batas idle (slowloris)."""
+        end = time.monotonic() + deadline
         while b"\n" not in buf:
+            remaining = end - time.monotonic()
+            if remaining <= 0: raise TimeoutError("deadline pesan peer terlampaui")
+            conn.settimeout(min(idle, remaining))
             chunk = conn.recv(65536)
             if not chunk: return None, buf
             buf += chunk
@@ -966,7 +1008,7 @@ class Node:
         try:
             conn.settimeout(10)  # handshake harus cepat
             buf = b""
-            msg, buf = self._read_msg(conn, buf)
+            msg, buf = self._read_msg(conn, buf, idle=10, deadline=10)
             if not self._valid_version(msg):
                 self._strike(ip); return
             self._add_peer(ip, msg.get("port"))
@@ -974,7 +1016,7 @@ class Node:
             self._send_msg(conn, {"type": "verack", "magic": NETWORK_MAGIC})
             conn.settimeout(30)  # idle timeout sesudah handshake
             while not self._stop.is_set():
-                msg, buf = self._read_msg(conn, buf)
+                msg, buf = self._read_msg(conn, buf, idle=30, deadline=60)
                 if msg is None: return
                 mtype = msg.get("type")
                 if mtype == "get_blocks":
@@ -1105,10 +1147,10 @@ class Node:
             conn.settimeout(max(timeout, 2))
             self._send_msg(conn, self._version_msg())
             buf = b""
-            msg, buf = self._read_msg(conn, buf)
+            msg, buf = self._read_msg(conn, buf, idle=max(timeout, 2), deadline=15)
             if not self._valid_version(msg):
                 raise ValueError("handshake peer tidak valid (magic/versi)")
-            msg2, buf = self._read_msg(conn, buf)
+            msg2, buf = self._read_msg(conn, buf, idle=max(timeout, 2), deadline=15)
             if not isinstance(msg2, dict) or msg2.get("type") != "verack" \
                     or msg2.get("magic") != NETWORK_MAGIC:
                 raise ValueError("verack peer tidak valid")
@@ -1119,7 +1161,7 @@ class Node:
         conn, buf, _ = self._connect(host, port)
         try:
             self._send_msg(conn, msg)
-            reply, _ = self._read_msg(conn, buf)
+            reply, _ = self._read_msg(conn, buf, idle=10, deadline=60)
             if not isinstance(reply, dict) or reply.get("type") != expect:
                 raise ValueError(f"balasan peer bukan {expect}")
             return reply
@@ -1163,7 +1205,7 @@ class Node:
                 while True:
                     self._send_msg(conn, {"type": "get_blocks", "from": start,
                                           "count": SYNC_BATCH_BLOCKS})
-                    reply, buf = self._read_msg(conn, buf)
+                    reply, buf = self._read_msg(conn, buf, idle=10, deadline=60)
                     if not isinstance(reply, dict) or reply.get("type") != "blocks" \
                             or not isinstance(reply.get("blocks"), list) \
                             or reply.get("from") != start \
@@ -1176,7 +1218,7 @@ class Node:
                 changed = self.chain.replace(blocks)
             else:
                 self._send_msg(conn, {"type": "get_chain"})
-                reply, buf = self._read_msg(conn, buf)
+                reply, buf = self._read_msg(conn, buf, idle=10, deadline=60)
                 if not isinstance(reply, dict) or reply.get("type") != "chain" \
                         or not isinstance(reply.get("blocks"), list) \
                         or len(reply["blocks"]) > MAX_CHAIN_BLOCKS:
