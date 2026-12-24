@@ -1,156 +1,283 @@
 <!DOCTYPE html>
 <html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://node.zqx4u.biz.id https://cointelegraph.com; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>ZQWallet Desktop — ChineseTahil</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#101114;color:#f2ead8;font-family:system-ui,Segoe UI,Arial,sans-serif}
-.wrap{max-width:980px;margin:0 auto;padding:28px 20px 60px}
-header{display:flex;align-items:center;gap:16px}header img{width:92px;height:auto}
-h1{font-size:26px;margin:0}h1 span{color:#e8b64c}.sub{color:#a9a294;margin-top:4px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:22px}
-@media(max-width:720px){.grid{grid-template-columns:1fr}}
-.card{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:20px;backdrop-filter:blur(8px)}
-.card h2{font-size:17px;margin:0 0 14px}.bal{font-size:34px;font-weight:700}
-.muted{color:#a9a294}.gold{color:#e8b64c}.addr{word-break:break-all;font-size:13px;color:#cfc7b4}
-input,select{width:100%;padding:12px;border-radius:12px;border:1px solid rgba(255,255,255,.18);background:#17181d;color:#f2ead8;margin:6px 0 12px;font-size:15px}
-button{background:linear-gradient(180deg,#f3cd72,#d99f2b);color:#1c1607;border:0;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer}
-button.ghost{background:rgba(255,255,255,.08);color:#f2ead8;border:1px solid rgba(255,255,255,.2)}
-.row{display:flex;gap:10px;flex-wrap:wrap}.msg{min-height:20px;margin-top:10px;font-size:14px}
-li{margin:8px 0}.small{font-size:13px}.status{font-weight:600}
-</style></head><body><div class="wrap">
-<header><img src="ct_sycee.png" alt="Tahil perak ChineseTahil">
-<div><h1>ZQWallet <span>Desktop</span></h1>
-<div class="sub">Dompet ChineseTahil untuk komputer. Kunci privat dibuat dan disimpan terenkripsi kata sandi di perangkat ini, tidak dikirim ke server.</div>
-<div class="status" id="status">Menghubungkan ke node…</div></div></header>
+*{box-sizing:border-box;font-style:normal}
+:root{--gold:#e8b64c;--gold2:#f3cd72;--ink:#f4eedd;--muted:#a9a294;--line:rgba(255,255,255,.13);
+--glass:linear-gradient(150deg,rgba(255,255,255,.09),rgba(255,255,255,.03) 55%,rgba(232,182,76,.05))}
+body{margin:0;color:var(--ink);font-family:system-ui,"Segoe UI",Arial,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;min-height:100vh;
+background:radial-gradient(900px 520px at 85% -10%,rgba(232,182,76,.16),transparent 60%),
+radial-gradient(760px 560px at -10% 110%,rgba(90,120,200,.14),transparent 60%),#0e0f13}
+a{color:var(--gold2)}
+.app{display:grid;grid-template-columns:264px 1fr;max-width:1440px;margin:0 auto;min-height:100vh}
+/* ---------- Sidebar Liquid Glass ---------- */
+aside{position:sticky;top:0;height:100vh;padding:22px 16px;display:flex;flex-direction:column;gap:18px;
+background:linear-gradient(170deg,rgba(255,255,255,.075),rgba(255,255,255,.02));
+border-right:1px solid var(--line);backdrop-filter:blur(18px) saturate(1.4)}
+.brand{display:flex;align-items:center;gap:12px;padding:4px 8px}
+.brand img{width:64px;height:auto;filter:drop-shadow(0 6px 14px rgba(0,0,0,.55))}
+.brand h1{font-size:19px;margin:0;letter-spacing:.2px}.brand h1 span{color:var(--gold)}
+.brand .sub{font-size:12px;color:var(--muted);margin-top:2px}
+nav{display:flex;flex-direction:column;gap:4px}
+nav button{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px 14px;
+border:1px solid transparent;border-radius:14px;background:transparent;color:#d8d0bd;
+font-size:15px;font-weight:600;cursor:pointer;transition:.18s}
+nav button svg{width:20px;height:20px;flex:none}
+nav button:hover{background:rgba(255,255,255,.06);color:var(--ink)}
+nav button.on{background:linear-gradient(150deg,rgba(243,205,114,.22),rgba(232,182,76,.08));
+border-color:rgba(243,205,114,.45);color:var(--gold2);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 8px 22px rgba(0,0,0,.35)}
+.sidefoot{margin-top:auto;padding:14px;border-radius:16px;background:var(--glass);
+border:1px solid var(--line);backdrop-filter:blur(12px)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#8a8574;margin-right:8px}
+.dot.ok{background:#57d977;box-shadow:0 0 10px #57d977}.dot.bad{background:#e05c4c;box-shadow:0 0 10px #e05c4c}
+.status{font-size:13.5px;font-weight:600}
+.sidefoot .small{margin-top:6px}
+/* ---------- Main ---------- */
+main{padding:30px 36px 64px;min-width:0}
+.topbar{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap}
+.topbar h2{font-size:27px;margin:0}.topbar p{margin:5px 0 0;color:var(--muted);max-width:640px}
+.chip{display:inline-flex;align-items:center;gap:9px;padding:9px 15px;border-radius:999px;
+background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(12px);font-size:13px}
+.chip b{color:var(--gold2)}
+.panel{display:none;margin-top:24px}.panel.on{display:block;animation:fade .22s ease}
+@keyframes fade{from{opacity:0;transform:translateY(5px)}to{opacity:1}}
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:18px}
+.card{background:var(--glass);border:1px solid var(--line);border-radius:22px;padding:22px;
+backdrop-filter:blur(16px) saturate(1.35);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 18px 40px rgba(0,0,0,.32)}
+.card h3{font-size:16px;margin:0 0 6px;display:flex;align-items:center;gap:10px}
+.card h3 svg{width:19px;height:19px;color:var(--gold)}
+.span7{grid-column:span 7}.span5{grid-column:span 5}.span4{grid-column:span 4}
+.span8{grid-column:span 8}.span12{grid-column:span 12}
+@media(max-width:1080px){.span7,.span5,.span8,.span4{grid-column:span 12}}
+@media(max-width:820px){.app{grid-template-columns:1fr}aside{position:static;height:auto}
+nav{flex-direction:row;flex-wrap:wrap}nav button{width:auto}main{padding:22px 16px 48px}}
+.balwrap{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.bal{font-size:44px;font-weight:800;letter-spacing:-.5px;margin:8px 0 2px}
+.balwrap img{width:118px;height:auto;filter:drop-shadow(0 10px 20px rgba(0,0,0,.5))}
+.muted{color:var(--muted)}.small{font-size:13px}.gold{color:var(--gold)}
+.addr{word-break:break-all;font-size:13px;color:#cfc7b4;font-family:ui-monospace,Consolas,monospace}
+.addrbox{margin-top:14px;padding:13px 15px;border-radius:14px;background:rgba(0,0,0,.28);
+border:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:18px}
+@media(max-width:720px){.stats{grid-template-columns:repeat(2,1fr)}}
+.stat{padding:16px;border-radius:17px;background:var(--glass);border:1px solid var(--line);
+backdrop-filter:blur(12px);box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
+.stat .k{font-size:12.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+.stat .v{font-size:23px;font-weight:750;margin-top:5px}
+.stat .v small{font-size:13px;color:var(--muted);font-weight:600}
+label{font-size:14px;color:#d8d0bd}
+input,textarea{width:100%;font:inherit;padding:13px 15px;border-radius:13px;border:1px solid rgba(255,255,255,.18);
+background:rgba(0,0,0,.3);color:var(--ink);margin:7px 0 14px;font-size:15px;outline:none}
+input:focus,textarea:focus{border-color:rgba(243,205,114,.65);box-shadow:0 0 0 3px rgba(232,182,76,.18)}
+button.act{background:linear-gradient(180deg,var(--gold2),#d99f2b);color:#1c1607;border:0;
+border-radius:999px;padding:13px 24px;font-weight:750;font-size:15px;cursor:pointer;
+box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 10px 24px rgba(217,159,43,.25);transition:.15s}
+button.act:hover{filter:brightness(1.06)}button.act:active{transform:scale(.98)}
+button.ghost{background:rgba(255,255,255,.07);color:var(--ink);border:1px solid rgba(255,255,255,.2);
+border-radius:999px;padding:11px 19px;font-weight:650;cursor:pointer;backdrop-filter:blur(8px)}
+button.ghost:hover{background:rgba(255,255,255,.12)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.msg{min-height:20px;margin-top:12px;font-size:14px}
+ul{list-style:none;margin:10px 0 0;padding:0}
+li{padding:12px 2px;border-bottom:1px solid rgba(255,255,255,.07)}
+li:last-child{border-bottom:0}
+li .row{justify-content:space-between}
+.pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;
+background:rgba(232,182,76,.16);color:var(--gold2);border:1px solid rgba(243,205,114,.35)}
+.langbox{padding:14px;border-radius:16px;background:var(--glass);
+border:1px solid var(--line);backdrop-filter:blur(12px)}
+.langbox .langlabel{font-size:12.5px;font-weight:700;letter-spacing:.6px;
+text-transform:uppercase;color:var(--muted);margin-bottom:10px}
+.langrow{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+.langrow button{padding:9px 4px;border-radius:11px;border:1px solid rgba(255,255,255,.16);
+background:rgba(0,0,0,.22);color:#d8d0bd;font-size:13.5px;font-weight:650;cursor:pointer;transition:.15s}
+.langrow button:hover{background:rgba(255,255,255,.1);color:var(--ink)}
+.langrow button.on{background:linear-gradient(150deg,rgba(243,205,114,.28),rgba(232,182,76,.12));
+border-color:rgba(243,205,114,.55);color:var(--gold2)}
+footer{margin-top:30px;color:var(--muted);font-size:13px}
+.eyebtn{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;
+border-radius:50%;border:1px solid var(--line);background:rgba(255,255,255,.06);
+color:var(--gold2);cursor:pointer;backdrop-filter:blur(8px);transition:.15s;flex:none}
+.eyebtn:hover{background:rgba(255,255,255,.12)}.eyebtn:active{transform:scale(.95)}
+.eyebtn svg{width:21px;height:21px}
+[hidden]{display:none!important}
+.seedwords{padding:16px;border-radius:14px;background:rgba(0,0,0,.32);border:1px solid rgba(243,205,114,.45);font-size:17px;line-height:1.9;word-spacing:6px}
+.balhead{display:flex;align-items:center;justify-content:space-between;gap:12px}
+</style></head><body>
+<div class="app">
+<aside>
+ <div class="brand"><img src="ct_sycee.png" data-i18n-alt="syceeAlt" alt="Tahil perak ChineseTahil">
+  <div><h1>ZQWallet <span>Desktop</span></h1>
+  <div class="sub" data-i18n="brandSub">Dompet ChineseTahil untuk komputer</div></div></div>
+ <nav id="nav">
+  <button data-p="beranda" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span data-i18n="navHome">Beranda</span></button>
+  <button data-p="kirim"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5"/><path d="M9 5h10v10"/></svg><span data-i18n="navSend">Kirim</span></button>
+  <button data-p="terima"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5 5 19"/><path d="M15 19H5V9"/></svg><span data-i18n="navReceive">Terima</span></button>
+  <button data-p="kontak"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><span data-i18n="navContacts">Kontak alamat</span></button>
+  <button data-p="pantauan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><span data-i18n="navWatch">Alamat pantauan</span></button>
+  <button data-p="keamanan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6Z"/><path d="m9 12 2 2 4-4"/></svg><span data-i18n="navSecurity">Keamanan</span></button>
+ </nav>
+ <div class="langbox" role="group" data-i18n-aria="langAria" aria-label="Pilihan bahasa">
+  <div class="langlabel" data-i18n="language">Bahasa</div>
+  <div class="langrow" id="langRow">
+   <button type="button" data-lang="id">Indonesia</button>
+   <button type="button" data-lang="en">English</button>
+   <button type="button" data-lang="zh">中文</button>
+  </div>
+ </div>
+ <div class="sidefoot">
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Menghubungkan ke node…</span></div>
+  <div class="muted small" data-i18n="keyNote">Kunci privat dibuat dan disimpan terenkripsi kata sandi di perangkat ini, tidak dikirim ke server.</div>
+ </div>
+</aside>
 
-<div class="grid">
-<section class="card"><h2>Saldo</h2>
-<div class="bal" id="bal">— CT</div>
-<div class="muted" id="balDetail">Saldo ditampilkan setelah dompet dibuka dan rantai dimuat.</div>
-<div class="addr" id="addr"></div>
-<div class="row" style="margin-top:12px"><button class="ghost" id="copyAddr">Salin alamat</button>
-<button class="ghost" id="refresh">Muat ulang rantai</button></div></section>
+<main>
+ <div class="topbar">
+  <div><h2 id="pageTitle">Beranda</h2>
+  <p id="pageSub">Saldo dan keadaan jaringan ChineseTahil, ditampilkan apa adanya dari node.</p></div>
+  <div class="chip" id="chip">Imbalan per blok <b>50 CT</b> · suplai maksimum <b>1.000.000 CT</b></div>
+ </div>
 
-<section class="card" id="authCard"><h2 id="authTitle">Buat dompet</h2>
-<div class="muted small" id="authNote">Tetapkan kata sandi panjang. Kunci privat dienkripsi PBKDF2 dan AES-GCM di peramban ini.</div>
-<input type="password" id="password" placeholder="Kata sandi" autocomplete="current-password">
-<div class="row"><button id="authBtn">Buat dompet</button>
-<button class="ghost" id="importBtn">Impor kunci privat</button></div>
-<div class="msg" id="authMsg"></div></section>
+ <!-- BERANDA -->
+ <section class="panel on" id="p-beranda">
+  <div class="grid">
+   <div class="card span7">
+    <div class="balhead"><h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18"/></svg><span data-i18n="spendableBalance">Saldo dapat digunakan</span></h3>
+    <button class="eyebtn" id="eyeBtn" type="button" aria-label="Sembunyikan saldo" title="Sembunyikan saldo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+    <div class="balwrap"><div>
+      <div class="bal" id="bal">— CT</div>
+      <div class="muted" id="balDetail">Saldo ditampilkan setelah dompet dibuka dan rantai dimuat.</div>
+    </div><img src="ct_sycee.png" data-i18n-alt="syceeAlt" alt="Tahil perak ChineseTahil"></div>
+    <div class="addrbox"><div class="muted small" data-i18n="walletAddress">Alamat dompet ini</div>
+     <div class="addr" id="addr">Dompet belum dibuka.</div></div>
+    <div class="row" style="margin-top:16px">
+     <button class="ghost" id="copyAddr" data-i18n="copyAddress">Salin alamat</button>
+     <button class="ghost" id="refresh" data-i18n="reloadChain">Muat ulang rantai</button>
+     <button class="ghost" id="gotoAuth">Buka dompet</button></div>
+   </div>
+   <div class="card span5">
+    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19V9M10 19V5M16 19v-8M22 19H2"/></svg><span data-i18n="networkState">Keadaan jaringan</span></h3>
+    <div class="muted small" data-i18n="networkNote">Angka berikut dihitung langsung dari rantai yang dimuat dari node. Apabila node tidak dapat dihubungi, angka tidak ditampilkan.</div>
+    <div class="stats" style="grid-template-columns:1fr 1fr">
+     <div class="stat"><div class="k" data-i18n="blockHeight">Tinggi blok</div><div class="v" id="stHeight">—</div></div>
+     <div class="stat"><div class="k" data-i18n="circulatingSupply">Suplai beredar</div><div class="v" id="stSupply">—</div></div>
+     <div class="stat"><div class="k" data-i18n="totalTransactions">Total transaksi</div><div class="v" id="stTxs">—</div></div>
+     <div class="stat"><div class="k" data-i18n="nextHalving">Halving berikutnya</div><div class="v" id="stHalving">—</div></div>
+    </div>
+   </div>
+   <div class="card span7">
+    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span data-i18n="history">Riwayat transaksi</span></h3>
+    <ul id="history"><li class="muted">Belum ada data.</li></ul>
+   </div>
+   <div class="card span5">
+    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 5h13v14H4z"/><path d="M17 8h3v11h-3M7 9h7M7 13h7"/></svg><span data-i18n="news">Berita kripto</span></h3>
+    <ul id="news"><li class="muted">Memuat berita…</li></ul>
+   </div>
+  </div>
+ </section>
 
-<section class="card"><h2>Kirim CT</h2>
-<label>Alamat penerima<input id="to" placeholder="CT…"></label>
-<label>Jumlah (CT)<input id="amount" inputmode="decimal" placeholder="0"></label>
-<button id="sendBtn">Tanda tangani dan kirim</button>
-<div class="msg muted small">Transaksi ditandatangani secara lokal, lalu dikirim melalui API HTTPS node. Peramban tidak dapat membuka koneksi P2P TCP mentah seperti aplikasi Android.</div>
-<div class="msg" id="sendMsg"></div></section>
+ <!-- KIRIM -->
+ <section class="panel" id="p-kirim"><div class="grid">
+  <div class="card span7">
+   <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 19 19 5"/><path d="M9 5h10v10"/></svg><span data-i18n="sendTitle">Kirim CT</span></h3>
+   <div class="muted small" style="margin-bottom:14px" data-i18n="sendNote">Transaksi ditandatangani secara lokal, lalu dikirim melalui API HTTPS node. Peramban tidak dapat membuka koneksi P2P TCP mentah seperti aplikasi Android.</div>
+   <label><span data-i18n="recipientAddress">Alamat penerima</span><input id="to" placeholder="CT…"></label>
+   <label><span data-i18n="amount">Jumlah (CT)</span><input id="amount" inputmode="decimal" placeholder="0"></label>
+   <div class="muted small" style="margin:-6px 0 14px" data-i18n="amountHint">Titik dan koma sama-sama pemisah desimal (1,5 = 1.5 CT). Pemisah ribuan tidak diterima.</div>
+   <button class="act" id="sendBtn" data-i18n="signAndSend">Tanda tangani dan kirim</button>
+   <div class="msg" id="sendMsg"></div>
+  </div>
+  <div class="card span5">
+   <div class="balhead"><h3 data-i18n="sendingBalance">Saldo pengiriman</h3>
+   <button class="eyebtn" id="eyeBtnSend" type="button" aria-label="Sembunyikan saldo" title="Sembunyikan saldo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+   <div class="bal" id="balSend" style="font-size:32px">— CT</div>
+   <div class="muted small" id="balSendDetail">Buka dompet untuk melihat saldo dapat digunakan.</div>
+  </div>
+ </div></section>
 
-<section class="card"><h2>Terima CT</h2>
-<div class="muted">Bagikan alamat berikut untuk menerima CT.</div>
-<div class="addr" id="recvAddr" style="margin-top:10px">Dompet belum dibuka.</div></section>
+ <!-- TERIMA -->
+ <section class="panel" id="p-terima"><div class="grid">
+  <div class="card span7">
+   <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 5 5 19"/><path d="M15 19H5V9"/></svg><span data-i18n="receiveTitle">Terima CT</span></h3>
+   <div class="muted" data-i18n="receiveNote">Bagikan alamat berikut untuk menerima CT. Periksa kembali alamat sebelum membagikannya.</div>
+   <div class="addrbox"><div class="addr" id="recvAddr">Dompet belum dibuka.</div></div>
+   <div class="row" style="margin-top:16px"><button class="ghost" id="copyRecv" data-i18n="copyAddress">Salin alamat</button></div>
+  </div>
+ </div></section>
 
-<section class="card"><h2>Kontak alamat</h2>
-<input id="contactName" placeholder="Nama kontak">
-<input id="contactAddr" placeholder="Alamat CT">
-<button class="ghost" id="addContact">Simpan kontak</button>
-<ul id="contacts"></ul></section>
+ <!-- KONTAK -->
+ <section class="panel" id="p-kontak"><div class="grid">
+  <div class="card span5">
+   <h3 data-i18n="addContact">Tambah kontak</h3>
+   <label><span data-i18n="contactName">Nama kontak</span><input id="contactName" data-i18n-ph="contactName" placeholder="Nama kontak"></label>
+   <label><span data-i18n="ctAddress">Alamat CT</span><input id="contactAddr" placeholder="CT…"></label>
+   <button class="act" id="addContact" data-i18n="saveContact">Simpan kontak</button>
+  </div>
+  <div class="card span7"><h3 data-i18n="contactList">Daftar kontak</h3><ul id="contacts"></ul></div>
+ </div></section>
 
-<section class="card"><h2>Alamat pantauan</h2>
-<div class="muted small">Alamat pantauan hanya dapat dilihat saldonya dan tidak dapat digunakan untuk mengirim.</div>
-<input id="watchAddr" placeholder="Alamat CT yang dipantau">
-<button class="ghost" id="addWatch">Tambah pantauan</button>
-<ul id="watchList"></ul></section>
+ <!-- PANTAUAN -->
+ <section class="panel" id="p-pantauan"><div class="grid">
+  <div class="card span5">
+   <h3 data-i18n="addWatchTitle">Tambah alamat pantauan</h3>
+   <div class="muted small" style="margin-bottom:12px" data-i18n="watchNote">Alamat pantauan hanya dapat dilihat saldonya dan tidak dapat digunakan untuk mengirim.</div>
+   <label><span data-i18n="ctAddress">Alamat CT</span><input id="watchAddr" data-i18n-ph="watchPlaceholder" placeholder="Alamat CT yang dipantau"></label>
+   <button class="act" id="addWatch" data-i18n="addWatchBtn">Tambah pantauan</button>
+  </div>
+  <div class="card span7"><h3 data-i18n="watchListTitle">Alamat yang dipantau</h3><ul id="watchList"></ul></div>
+ </div></section>
 
-<section class="card"><h2>Riwayat transaksi</h2><ul id="history"><li class="muted">Belum ada data.</li></ul></section>
+ <!-- KEAMANAN -->
+ <section class="panel" id="p-keamanan"><div class="grid">
+  <div class="card span7" id="authCard">
+   <h3 id="authTitle">Buat dompet</h3>
+   <div class="muted small" id="authNote" style="margin-bottom:12px">Tetapkan kata sandi panjang. Kunci privat dienkripsi PBKDF2 dan AES-GCM di peramban ini.</div>
+   <label><span data-i18n="password">Kata sandi</span><input type="password" id="password" data-i18n-ph="password" placeholder="Kata sandi" autocomplete="current-password"></label>
+   <label id="confirmWrap"><span data-i18n="confirmPassword">Ulangi kata sandi</span><input type="password" id="confirmPassword" data-i18n-ph="confirmPassword" placeholder="Ulangi kata sandi" autocomplete="new-password"></label>
+   <div class="row"><button class="act" id="authBtn">Buat dompet</button>
+   <button class="ghost" id="importBtn" data-i18n="importKey">Impor kunci privat</button>
+   <button class="ghost" id="seedBtn" data-i18n="restoreSeed">Pulihkan dari frasa pemulihan</button></div>
+   <div id="importWrap" hidden style="margin-top:16px">
+    <label><span data-i18n="importKey">Impor kunci privat</span><input type="password" id="importPriv" autocomplete="off" placeholder="64 karakter heksadesimal"></label>
+    <button class="act" id="doImportBtn" data-i18n="importKey">Impor kunci privat</button>
+   </div>
+   <div id="seedWrap" hidden style="margin-top:16px">
+    <label><span data-i18n="seedLabel">Frasa pemulihan 12 kata (sama dengan ZQWallet Android)</span>
+    <textarea id="seedInput" rows="3" autocomplete="off" autocapitalize="none" spellcheck="false" data-i18n-ph="seedPlaceholder" placeholder="dua belas kata bahasa Inggris dipisah spasi"></textarea></label>
+    <button class="act" id="doSeedBtn" data-i18n="restoreSeed">Pulihkan dari frasa pemulihan</button>
+   </div>
+   <div id="seedBox" hidden style="margin-top:16px">
+    <h3 data-i18n="seedTitle">Frasa pemulihan dompet ini</h3>
+    <div class="muted small" style="margin-bottom:10px" data-i18n="seedWarning">Catat 12 kata ini di kertas dan simpan di tempat aman. Siapa pun yang memilikinya dapat mengambil dana Anda. Frasa ini juga memulihkan dompet yang sama di ZQWallet Android.</div>
+    <div class="seedwords" id="seedWords"></div>
+    <div class="row" style="margin-top:14px"><button class="act" id="seedSavedBtn" data-i18n="seedSaved">Sudah saya catat, sembunyikan</button></div>
+   </div>
+   <div class="row" style="margin-top:16px">
+    <button class="ghost" id="showSeedBtn" data-i18n="showSeed">Lihat frasa pemulihan</button>
+    <button class="ghost" id="backupBtn" data-i18n="backupWallet">Cadangkan berkas dompet terenkripsi</button>
+    <button class="ghost" id="restoreBackupBtn" data-i18n="restoreBackup">Pulihkan dari berkas cadangan</button>
+    <input type="file" id="backupFile" accept=".json,application/json" hidden>
+   </div>
+   <div class="msg" id="authMsg"></div>
+  </div>
+  <div class="card span5">
+   <h3 data-i18n="securityRules">Ketentuan keamanan</h3>
+   <ul>
+    <li data-i18n="rule1">Kunci privat tidak pernah dikirim ke server.</li>
+    <li data-i18n="rule2">Kata sandi yang hilang tidak dapat dipulihkan.</li>
+    <li data-i18n="rule3">Alamat pantauan tidak dapat mengirim dana.</li>
+    <li data-i18n="rule4">Imbalan blok dapat digunakan setelah matang 100 blok.</li>
+    <li data-i18n="rule5">Cadangkan frasa pemulihan atau berkas dompet terenkripsi; tanpa itu dompet yang hilang tidak dapat dipulihkan.</li>
+   </ul>
+  </div>
+ </div></section>
 
-<section class="card"><h2>Berita kripto</h2><ul id="news"><li class="muted">Memuat berita…</li></ul></section>
-</div></div>
+ <footer data-i18n="footer">ChineseTahil Core · Proof of Work · Data ditampilkan langsung dari node jaringan.</footer>
+</main>
+</div>
 <script src="wallet-core.js"></script>
-<script>
-const NODE="https://node.zqx4u.biz.id";
-let wallet=null,chain=null,state=null;
-const $=id=>document.getElementById(id);
-const fmt=li=>(li/1000).toLocaleString("id-ID",{maximumFractionDigits:3})+" CT";
-const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const store=(k,v)=>v===undefined?JSON.parse(localStorage.getItem(k)||"[]"):localStorage.setItem(k,JSON.stringify(v));
-async function loadChain(){
- try{const r=await fetch(NODE+"/chain");if(!r.ok)throw 0;
-  chain=(await r.json()).blocks;
-  $("status").textContent="Node aktif · tinggi blok "+(chain.length-1);
- }catch(e){chain=null;$("status").textContent="Node tidak dapat dihubungi";}
- render();}
-function render(){
- if(wallet&&chain){state=balancesFromChain(chain,wallet.address);
-  $("bal").textContent=fmt(state.spendable);
-  $("balDetail").textContent="Saldo dapat digunakan. Total "+fmt(state.total)+
-   " · belum matang "+fmt(state.immature)+" (imbalan blok, 100 blok).";
-  $("history").innerHTML=state.history.length?state.history.slice(0,30).map(h=>
-   `<li>${esc(h.dir)} ${fmt(h.amount)} · blok #${h.height}<br><span class="muted small">${esc(h.party)}</span></li>`).join("")
-   :'<li class="muted">Belum ada transaksi.</li>';
- }else if(wallet){$("bal").textContent="— CT";$("balDetail").textContent="Node tidak dapat dihubungi; saldo tidak ditampilkan.";}
- if(wallet){$("addr").textContent=wallet.address;$("recvAddr").textContent=wallet.address;}
- $("contacts").innerHTML=store("ct_contacts").map(c=>
-  `<li><b>${esc(c.name)}</b><br><span class="addr">${esc(c.addr)}</span>
-   <button class="ghost" onclick="document.getElementById('to').value='${esc(c.addr)}'">Gunakan</button></li>`).join("")
-  ||'<li class="muted">Belum ada kontak.</li>';
- $("watchList").innerHTML=store("ct_watch").map(a=>{
-  const s=chain?balancesFromChain(chain,a):null;
-  return `<li><span class="addr">${esc(a)}</span><br>${s?fmt(s.spendable)+" dapat digunakan · "+fmt(s.total)+" total":"Node tidak dapat dihubungi"}</li>`;}).join("")
-  ||'<li class="muted">Belum ada alamat pantauan.</li>';}
-async function openWallet(privHex,password,save){
- wallet=await walletFromPriv(BigInt("0x"+privHex));
- if(save)localStorage.setItem("ct_vault",await encryptPriv(privHex,password));
- $("authTitle").textContent="Dompet terbuka";
- $("authNote").textContent="Kunci privat hanya berada di memori tab ini dan tersimpan terenkripsi di perangkat.";
- $("authBtn").textContent="Kunci dompet";$("password").value="";render();}
-$("authBtn").onclick=async()=>{
- if(wallet){wallet=null;state=null;$("bal").textContent="— CT";$("addr").textContent="";
-  $("recvAddr").textContent="Dompet belum dibuka.";$("authTitle").textContent="Buka dompet";
-  $("authBtn").textContent="Buka dompet";return;}
- const pw=$("password").value;
- try{
-  if(localStorage.getItem("ct_vault"))await openWallet(await decryptPriv(localStorage.getItem("ct_vault"),pw),pw,false);
-  else{if(pw.length<8)throw Error("Kata sandi minimal 8 karakter.");
-   const priv=newPriv();await openWallet(priv.toString(16).padStart(64,"0"),pw,true);}
-  $("authMsg").textContent="";
- }catch(e){$("authMsg").textContent="Kata sandi salah atau data dompet tidak dapat dibuka.";}};
-$("importBtn").onclick=async()=>{
- const pw=$("password").value;const priv=prompt("Tempel kunci privat 64 karakter heksadesimal. Kunci tidak dikirim ke server.");
- if(!priv)return;
- try{if(pw.length<8)throw Error("Kata sandi minimal 8 karakter.");
-  if(!/^[0-9a-fA-F]{64}$/.test(priv.trim()))throw Error("Kunci privat tidak valid.");
-  await openWallet(priv.trim().toLowerCase(),pw,true);$("authMsg").textContent="Dompet berhasil diimpor.";
- }catch(e){$("authMsg").textContent=e.message;}};
-if(localStorage.getItem("ct_vault")){$("authTitle").textContent="Buka dompet";$("authBtn").textContent="Buka dompet";}
-$("copyAddr").onclick=()=>wallet&&navigator.clipboard.writeText(wallet.address);
-$("refresh").onclick=loadChain;
-$("sendBtn").onclick=async()=>{
- try{if(!wallet)throw Error("Buka dompet terlebih dahulu.");
-  if(!chain)throw Error("Node tidak dapat dihubungi.");
-  const to=$("to").value.trim();if(!await validAddress(to))throw Error("Alamat penerima tidak valid.");
-  const amount=Math.round(parseFloat($("amount").value.replace(",","."))*1000);
-  if(!(amount>0))throw Error("Jumlah tidak valid.");
-  if(amount>state.spendable)throw Error("Saldo dapat digunakan tidak mencukupi.");
-  if(!confirm("Kirim "+fmt(amount)+" ke\n"+to+"?"))return;
-  const tx=await makeTx(wallet,to,amount,state.nonce);
-  const r=await fetch(NODE+"/tx",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(tx)});
-  const out=await r.json().catch(()=>({}));
-  if(!r.ok)throw Error(out.error||"Node menolak transaksi.");
-  $("sendMsg").textContent="Transaksi diterima node dan masuk mempool. ID transaksi: "+tx.txid;
- }catch(e){$("sendMsg").textContent=e.message;}};
-$("addContact").onclick=async()=>{
- const name=$("contactName").value.trim(),addr=$("contactAddr").value.trim();
- if(!name||!await validAddress(addr)){alert("Nama atau alamat kontak tidak valid.");return;}
- const c=store("ct_contacts");c.push({name,addr});store("ct_contacts",c);render();};
-$("addWatch").onclick=async()=>{
- const addr=$("watchAddr").value.trim();
- if(!await validAddress(addr)){alert("Alamat pantauan tidak valid.");return;}
- const w=store("ct_watch");if(!w.includes(addr))w.push(addr);store("ct_watch",w);render();};
-(async()=>{try{
- const r=await fetch("https://cointelegraph.com/rss");if(!r.ok)throw 0;
- const doc=new DOMParser().parseFromString(await r.text(),"text/xml");
- $("news").innerHTML=[...doc.querySelectorAll("item")].slice(0,6).map(i=>
-  `<li><a class="gold" target="_blank" rel="noopener" href="${esc(i.querySelector("link").textContent)}">${esc(i.querySelector("title").textContent)}</a><br><span class="muted small">Cointelegraph · ${esc(i.querySelector("pubDate").textContent)}</span></li>`).join("");
-}catch(e){$("news").innerHTML='<li class="muted">Berita tidak dapat dimuat dari peramban ini.</li>';}})();
-loadChain();
-</script></body></html>
+<script src="app.js"></script></body></html>

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # ChineseTahil Core - tes flood API lokal (bukan VPS hidup)
-import json, os, socket, subprocess, sys, time, urllib.request
-env = dict(os.environ, CT_API_PORT="18333", CT_API_BIND="127.0.0.1")
-# data dir api.py tetap folder proyek; rantai genesis lokal tidak diubah tx invalid
+import json, os, socket, subprocess, sys, tempfile, time, urllib.request
+_tmp = tempfile.mkdtemp(prefix="ct-api-flood-")
+env = dict(os.environ, CT_API_PORT="18333", CT_API_BIND="127.0.0.1",
+           CT_DATA_DIR=_tmp)  # data sementara: data/ proyek tidak disentuh
 proc = subprocess.Popen([sys.executable, "api.py"], cwd=os.path.expanduser("~/workspace/chinesetahil"),
                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.5)

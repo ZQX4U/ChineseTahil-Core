@@ -52,9 +52,16 @@ public class Bip39 {
             out.add(WORDS[Integer.parseInt(bits.substring(i*11, i*11+11), 2)]);
         return String.join(" ", out);
     }
+    // Satu normalisasi untuk semua jalur pemulihan: huruf besar/kecil,
+    // spasi ganda, tab, dan baris baru di antara kata tidak boleh
+    // menghasilkan alamat yang berbeda dari frasa yang sama.
+    static String normalize(String mnemonic) {
+        if (mnemonic == null) return "";
+        return mnemonic.trim().toLowerCase(Locale.US).replaceAll("\\s+", " ");
+    }
     public static boolean valid(String mnemonic) {
         try {
-            String[] w = mnemonic.trim().toLowerCase(Locale.US).split("\\s+");
+            String[] w = normalize(mnemonic).split(" ");
             if (w.length != 12) return false;
             StringBuilder bits = new StringBuilder();
             for (String word : w) {
@@ -76,7 +83,7 @@ public class Bip39 {
         } catch (Exception e) { throw new RuntimeException(e); }
     }
     public static byte[] seed(String mnemonic) {
-        String norm = Normalizer.normalize(mnemonic.trim().toLowerCase(Locale.US), Normalizer.Form.NFKD);
+        String norm = Normalizer.normalize(normalize(mnemonic), Normalizer.Form.NFKD);
         byte[] password = norm.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] salt = "mnemonic".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] block = Arrays.copyOf(salt, salt.length + 4);

@@ -42,17 +42,16 @@ public class WatchOnly {
     // mana yang bisa kirim dan mana yang cuma dipantau.
     public String add(String name, String address, String ownAddress) {
         String n = Contacts.cleanName(name);
-        if (n == null) return "Masukkan nama pantauan, maksimal " + MAX_NAME + " karakter.";
+        if (n == null) return I18n.t("watch_name_required", MAX_NAME);
         String a = address == null ? "" : address.trim();
-        if (!Crypto.validAddress(a)) return "Alamat CT tidak valid.";
+        if (!Crypto.validAddress(a)) return I18n.t("ct_address_invalid");
         if (ownAddress != null && ownAddress.equals(a))
-            return "Alamat tersebut adalah alamat wallet Anda sendiri, bukan alamat pantauan. "
-                + "Mode pantauan untuk alamat pihak lain yang hanya dipantau.";
+            return I18n.t("watch_own_address");
         for (Entry e : list) {
-            if (e.address.equals(a)) return "Alamat ini sudah dipantau sebagai " + e.name + ".";
-            if (e.name.equalsIgnoreCase(n)) return "Nama pantauan " + n + " sudah dipakai.";
+            if (e.address.equals(a)) return I18n.t("watch_already", e.name);
+            if (e.name.equalsIgnoreCase(n)) return I18n.t("watch_name_taken", n);
         }
-        if (list.size() >= MAX_WATCH) return "Pantauan sudah penuh (" + MAX_WATCH + ").";
+        if (list.size() >= MAX_WATCH) return I18n.t("watch_full", MAX_WATCH);
         list.add(new Entry(n, a));
         Collections.sort(list, (x, y) -> x.name.compareToIgnoreCase(y.name));
         return null;
@@ -89,6 +88,7 @@ public class WatchOnly {
             String line = nl < 0 ? stored.substring(start)
                                  : stored.substring(start, nl);
             scanned++;
+            if (line.length() > 512) { if (nl < 0) break; start = nl + 1; continue; }
             String[] f = line.split("\t", -1);
             if (f.length == 2) w.add(f[0], f[1], null);
             if (nl < 0) break;
@@ -122,11 +122,11 @@ public class WatchOnly {
                 long amt;
                 try { amt = Long.parseLong(f[2]); } catch (Exception e) { continue; }
                 if (coinbase)
-                    out.add(new History("Reward blok", "COINBASE", amt, i, true));
+                    out.add(new History(I18n.t("block_reward"), "COINBASE", amt, i, true));
                 else if (sent)
-                    out.add(new History("Kirim", f[1], amt, i, false));
+                    out.add(new History(I18n.t("send"), f[1], amt, i, false));
                 else
-                    out.add(new History("Terima", f[0], amt, i, true));
+                    out.add(new History(I18n.t("receive"), f[0], amt, i, true));
             }
         }
         return out;

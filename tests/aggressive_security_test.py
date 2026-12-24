@@ -205,14 +205,26 @@ s.sendall((json.dumps({"type":"block","block":junk_block})+"\n").encode()); time
 check("blok orphan sampah/raksasa tidak disimpan", len(node.orphans) == 0,
       f"orphans={len(node.orphans)}")
 s.close()
-s2 = handshake(); sent = 0; closed = False
+s2 = handshake(); sent = 0; pongs = 0; closed = False
 try:
     for i in range(200):
         s2.sendall(b'{"type":"ping"}\n'); sent += 1
-    s2.settimeout(2); closed = s2.recv(65536) == b""
-except (ConnectionResetError, BrokenPipeError, socket.timeout):
+    # kuras balasan: pong yang sudah terbuffer bukan berarti koneksi masih
+    # dibuka; yang dibuktikan adalah server memutus dan pong berhenti di
+    # sekitar batas rate 60/menit
+    s2.settimeout(3); data = b""
+    while True:
+        chunk = s2.recv(65536)
+        if not chunk:
+            closed = True; break
+        data += chunk
+    pongs = data.count(b'"pong"')
+except (ConnectionResetError, BrokenPipeError):
     closed = True
-check("flood ping kena rate limit/diputus", closed, f"terkirim={sent}")
+except socket.timeout:
+    closed = False
+check("flood ping kena rate limit/diputus", closed and pongs <= 65,
+      f"terkirim={sent} pong={pongs} putus={closed}")
 s2.close()
 s3 = handshake(); known = node_chain.blocks[-1]; t0 = time.time()
 for _ in range(20):

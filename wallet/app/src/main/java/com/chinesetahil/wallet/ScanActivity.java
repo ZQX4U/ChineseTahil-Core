@@ -43,6 +43,8 @@ public class ScanActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        I18n.setLang(getSharedPreferences("ctwallet", MODE_PRIVATE)
+            .getString(I18n.PREF_KEY, I18n.ID));
         // Yang dicari memang QR alamat CT: batasi format supaya decoder
         // tidak ikut mencoba barcode 1D dan format lain tiap frame.
         Map<DecodeHintType, Object> hints = new EnumMap<>(DecodeHintType.class);
@@ -85,7 +87,7 @@ public class ScanActivity extends Activity {
         };
         frame.addView(guide);
         android.widget.TextView hint = new android.widget.TextView(this);
-        hint.setText("Arahkan kamera ke QR alamat CT");
+        hint.setText(I18n.t("scan_hint"));
         hint.setTextColor(android.graphics.Color.WHITE);
         hint.setTextSize(15);
         hint.setGravity(android.view.Gravity.CENTER);
@@ -255,7 +257,7 @@ public class ScanActivity extends Activity {
         if (done || !failed.compareAndSet(false, true)) return;
         runOnUiThread(() -> {
             if (isFinishing()) return;
-            Toast.makeText(this, "Kamera tidak dapat dibuka.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, I18n.t("camera_failed"), Toast.LENGTH_LONG).show();
             finish();
         });
     }

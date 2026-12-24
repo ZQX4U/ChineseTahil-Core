@@ -30,20 +30,27 @@ def main():
     node = Node(chain, args.port, host=args.host)
     for peer in args.peer:
         host, _, port = peer.rpartition(":")
-        if host and port.isdigit():
-            node.peers.add((host, int(port)))
+        if host and port.isdigit() and node._add_peer(host, int(port)):
             try:
                 print("Sinkron dari peer", peer, ":", node.sync_from(host, int(port)), flush=True)
             except Exception as e:
                 print("Sinkron dari peer", peer, "gagal:", e, flush=True)
     # sinkron berkala dari peer dikenal (peer baru dari handshake ikut)
     def periodic():
+        cycle = 0
         while True:
             time.sleep(60)
             chain.reload_if_changed()
-            for host, port in list(node.peers):
-                try: node.sync_from(host, port)
-                except Exception: pass
+            # bergilir maks 8 peer/siklus: sinkron ke 256 peer tiap menit
+            # adalah beban sendiri + amplifikasi ke jaringan
+            peers = sorted(node.peers)
+            if peers:
+                start = (cycle * 8) % len(peers)
+                batch = (peers[start:] + peers[:start])[:8]
+                for host, port in batch:
+                    try: node.sync_from(host, port)
+                    except Exception: pass
+            cycle += 1
     import threading
     threading.Thread(target=periodic, daemon=True).start()
     node.serve()

@@ -3,7 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file LICENSE or https://opensource.org/licenses/MIT.
 
-import com.chinesetahil.wallet.*;
+package com.chinesetahil.wallet;
 import java.math.BigInteger;
 import java.util.*;
 

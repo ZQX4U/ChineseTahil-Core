@@ -12,7 +12,7 @@ mempool, validasi rantai penuh, penyimpanan persisten, dan node P2P
 dengan sinkronisasi rantai terpanjang yang valid.
 Tanpa dependensi eksternal. Untuk belajar, bukan untuk uang sungguhan.
 """
-import copy, hashlib, json, os, secrets, socket, threading, time
+import copy, hashlib, ipaddress, json, os, random, secrets, socket, sys, threading, time
 try:
     import fcntl
 except ImportError:  # non-Unix: lock file tidak tersedia
@@ -23,7 +23,23 @@ def sha256(b: bytes) -> bytes: return hashlib.sha256(b).digest()
 def sha256d(b: bytes) -> bytes: return sha256(sha256(b))
 def canonical(obj) -> bytes: return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
 def strict_json_loads(data):
-    """JSON ketat: tolak duplicate key (beda tafsir antar-implementasi) dan NaN/Infinity."""
+    """JSON ketat: tolak duplicate key (beda tafsir antar-implementasi),
+    NaN/Infinity, dan nesting >64 tingkat (rantai sah hanya ~5 tingkat;
+    nesting ribuan tingkat bisa membuat validator/serializer crash)."""
+    raw = data if isinstance(data, (bytes, bytearray)) else str(data).encode()
+    depth = 0; in_str = False; esc = False
+    for byte in raw:
+        c = chr(byte)
+        if in_str:
+            if esc: esc = False
+            elif c == "\\": esc = True
+            elif c == '"': in_str = False
+        elif c == '"': in_str = True
+        elif c in "[{":
+            depth += 1
+            if depth > 64: raise ValueError("JSON bersarang terlalu dalam")
+        elif c in "]}":
+            depth -= 1
     def no_dup(pairs):
         obj = {}
         for k, v in pairs:
@@ -69,11 +85,56 @@ def _add(a, b):
     x = (m * m - x1 - x2) % P
     return (x, (m * (x1 - x) - y1) % P)
 def _mul(k, point=G):
-    r = None
-    while k:
-        if k & 1: r = _add(r, point)
-        point = _add(point, point); k >>= 1
-    return r
+    """Perkalian skalar secp256k1 koordinat Jacobian: satu invers modular
+    di akhir, bukan satu per penjumlahan titik seperti affine murni
+    (~200 ms -> belasan ms; verify ECDSA adalah jalur panas validator).
+    Hasil identik dengan _add berulang; dibuktikan tes ekuivalensi."""
+    k %= N
+    if k == 0 or point is None: return None
+    # akumulator Jacobian (X, Y, Z), titik dasar affine (mixed addition)
+    ax, ay, az = 0, 1, 0  # tak-hingga
+    bx, by = point
+    for bit in bin(k)[2:]:
+        # gandakan akumulator
+        if az != 0 and ay != 0:
+            y2 = ay * ay % P
+            s_ = 4 * ax * y2 % P
+            m_ = 3 * ax * ax % P
+            ax, ay, az = (m_ * m_ - 2 * s_) % P, \
+                (m_ * (s_ - (m_ * m_ - 2 * s_) % P) - 8 * y2 * y2) % P, \
+                2 * ay * az % P
+        elif az != 0:
+            ax, ay, az = 0, 1, 0
+        if bit == "1":
+            if az == 0:
+                ax, ay, az = bx, by, 1
+            else:
+                z2 = az * az % P
+                u2 = bx * z2 % P
+                s2 = by * az % P * z2 % P
+                h = (u2 - ax) % P
+                r_ = (s2 - ay) % P
+                if h == 0:
+                    if r_ != 0:
+                        ax, ay, az = 0, 1, 0  # P + (-P) = tak-hingga
+                    else:  # P + P: gandakan titik dasar
+                        y2 = by * by % P
+                        s_ = 4 * bx * y2 % P
+                        m_ = 3 * bx * bx % P
+                        ax = (m_ * m_ - 2 * s_) % P
+                        ay = (m_ * (s_ - ax) - 8 * y2 * y2) % P
+                        az = 2 * by % P
+                else:
+                    hh = h * h % P
+                    hhh = h * hh % P
+                    v = ax * hh % P
+                    ax = (r_ * r_ - hhh - 2 * v) % P
+                    ay = (r_ * (v - ax) - ay * hhh) % P
+                    az = az * h % P
+    if az == 0: return None
+    zinv = pow(az, P - 2, P)
+    zinv2 = zinv * zinv % P
+    return (ax * zinv2 % P, ay * zinv2 % P * zinv % P)
 
 class Wallet:
     def __init__(self, priv=None):
@@ -157,9 +218,12 @@ def _scheduled(height):
     halvings = height // HALVING_INTERVAL
     return REWARD >> halvings if halvings < 16 else 0
 def _issued_before(height):
+    if height <= 0: return 0
     total = 0
-    for era in range(height // HALVING_INTERVAL):
-        total += (REWARD >> era if era < 16 else 0) * HALVING_INTERVAL
+    # era >= 16 reward-nya 0: batasi loop supaya tinggi raksasa tidak
+    # membuat perhitungan reward berputar tanpa akhir (DoS CPU)
+    for era in range(min(height // HALVING_INTERVAL, 16)):
+        total += (REWARD >> era) * HALVING_INTERVAL
     return total + _scheduled(height) * (height % HALVING_INTERVAL)
 def block_reward(height):
     return max(0, min(_scheduled(height), MAX_SUPPLY - _issued_before(height)))
@@ -229,6 +293,21 @@ def merkle_root(txs) -> str:
 def block_hash(block) -> str:
     head = {k: block[k] for k in ("index", "timestamp", "prev_hash", "merkle_root", "nonce", "difficulty")}
     return sha256d(canonical(head)).hex()
+def _find_nonce(block):
+    """Cari nonce PoW dengan template JSON kanonik langsung (identik byte
+    dengan canonical(head) di block_hash, dibuktikan tes), tanpa
+    json.dumps ulang tiap percobaan nonce."""
+    target = "0" * block["difficulty"]
+    template = ('{"difficulty":%d,"index":%d,"merkle_root":"%s","nonce":%%d,'
+                '"prev_hash":"%s","timestamp":%d}'
+                % (block["difficulty"], block["index"], block["merkle_root"],
+                   block["prev_hash"], block["timestamp"]))
+    nonce = 0
+    while True:
+        h = sha256d((template % nonce).encode()).hex()
+        if h.startswith(target):
+            return nonce, h
+        nonce += 1
 _GENESIS = None
 def genesis():
     # cache: menghitung ulang PoW genesis tiap validate() = amplifikasi DoS
@@ -237,8 +316,7 @@ def genesis():
         tx = coinbase("CTGENESISBURNADDRESS00000000000000", 0)
         b = {"index": 0, "timestamp": 1735689600, "prev_hash": "0" * 64,
              "txs": [tx], "merkle_root": merkle_root([tx]), "nonce": 0, "difficulty": DIFFICULTY}
-        while not block_hash(b).startswith("0" * DIFFICULTY): b["nonce"] += 1
-        b["hash"] = block_hash(b)
+        b["nonce"], b["hash"] = _find_nonce(b)
         _GENESIS = b
     return copy.deepcopy(_GENESIS)
 
@@ -250,6 +328,7 @@ class Chain:
         self.mempool = []
         self._mempool_seen = {}
         self._disk_stamp = None
+        self._disk_corrupt = False  # file rantai ada tapi rusak/tidak valid
         if path:
             self.reload_if_changed(force=True)
     # --- berbagi file rantai antar-proses (API 8333 dan P2P 8334) ---
@@ -289,6 +368,29 @@ class Chain:
             except Exception:
                 mempool = []
         return blocks, mempool if isinstance(mempool, list) else []
+    def _sync_mempool_seen(self):
+        # _mempool_seen hanya untuk tx yang masih di mempool: tanpa dibersihkan
+        # ia tumbuh tanpa batas selama node hidup (kebocoran memori)
+        now = time.time()
+        self._mempool_seen = {t["txid"]: self._mempool_seen.get(t["txid"], now)
+                              for t in self.mempool
+                              if isinstance(t, dict) and "txid" in t}
+    def _disk_chain_acceptable(self, saved):
+        """Rantai dari disk wajib memenuhi fork-choice yang sama seperti P2P:
+        work lebih besar (atau tip sama persis untuk gabung mempool) dan
+        reorg tidak lebih dalam dari 100 blok. Tanpa ini, proses basi yang
+        menimpa file bisa memaksa reorg dalam / flip fork equal-work yang
+        ditolak jalur P2P. Pengecualian: rantai lokal masih genesis saja
+        (baru start) selalu boleh memuat rantai disk yang valid."""
+        if not isinstance(saved, list) or not saved: return False
+        if len(self.blocks) <= 1: return True
+        common = self._common_prefix(saved)
+        if len(self.blocks) - common > 100: return False
+        saved_work, local_work = self.work(saved), self.work(self.blocks)
+        if saved_work < local_work: return False
+        if saved_work == local_work and saved[-1]["hash"] != self.tip["hash"]:
+            return False
+        return True
     def reload_if_changed(self, force=False):
         """Ambil rantai+mempool terbaru dari disk bila proses lain (API/P2P) mengubahnya."""
         if not self.path: return False
@@ -298,13 +400,27 @@ class Chain:
                 saved, saved_mempool = self._read_disk()
                 stamp = self._stamp()
         except Exception:
-            return False  # file rusak: pertahankan rantai di memori, jangan crash
-        if saved is None:
-            with self.lock: self._disk_stamp = stamp
+            # file rusak: pertahankan rantai di memori, tandai korup supaya
+            # save() menolak menimpanya (rantai asli tidak hilang diam-diam)
+            if not self._disk_corrupt:
+                print(f"[Chain] PERINGATAN: file rantai {self.path} rusak, "
+                      "tidak akan ditimpa; periksa/pulihkan manual", file=sys.stderr, flush=True)
+            self._disk_corrupt = True
             return False
-        if not self.validate(saved, _trusted=self._common_prefix(saved)): return False
+        if saved is None:
+            with self.lock:
+                self._disk_stamp = stamp
+                self._disk_corrupt = False
+            return False
+        if not self.validate(saved, _trusted=self._common_prefix(saved)):
+            if not self._disk_corrupt:
+                print(f"[Chain] PERINGATAN: file rantai {self.path} tidak valid, "
+                      "tidak akan ditimpa; periksa/pulihkan manual", file=sys.stderr, flush=True)
+            self._disk_corrupt = True
+            return False
+        self._disk_corrupt = False
         with self.lock:
-            if self.work(saved) < self.work(self.blocks):
+            if not self._disk_chain_acceptable(saved):
                 self._disk_stamp = stamp
                 return False
             changed = saved[-1]["hash"] != self.tip["hash"]
@@ -326,6 +442,7 @@ class Chain:
                     balances[t["recipient"]] = balances.get(t["recipient"], 0) + t["amount"]
                     nonces[t["sender"]] = t["nonce"] + 1
             self.mempool = keep
+            self._sync_mempool_seen()
             self._cache_key = None
             self._disk_stamp = stamp
             return changed
@@ -347,14 +464,27 @@ class Chain:
         return balances, nonces
     def balance(self, addr): return self.state()[0].get(addr, 0)
     def balance_detail(self, addr):
-        """Total, matang (bisa dibelanjakan di blok berikutnya), belum matang."""
-        total = self.balance(addr)
-        spendable = self.state(spendable_at=self.tip["index"] + 1)[0].get(addr, 0)
-        # saldo mempool keluar mengurangi yang bisa dibelanjakan
+        """Total, matang (bisa dibelanjakan di blok berikutnya), belum matang.
+        Satu lintasan rantai, bukan tiga kali state() penuh."""
+        total = mature = 0
+        spendable_at = self.tip["index"] + 1
+        for b in self.blocks:
+            for tx in b["txs"]:
+                if tx["sender"] == "COINBASE":
+                    if tx["recipient"] == addr:
+                        total += tx["amount"]
+                        if b["index"] + COINBASE_MATURITY <= spendable_at:
+                            mature += tx["amount"]
+                else:
+                    if tx["sender"] == addr:
+                        total -= tx["amount"]; mature -= tx["amount"]
+                    if tx["recipient"] == addr:
+                        total += tx["amount"]; mature += tx["amount"]
+        spendable = mature
         for tx in self.mempool:
             if tx["sender"] == addr: spendable -= tx["amount"]
         return {"balance": total, "spendable": max(0, spendable),
-                "immature": max(0, total - self.state(spendable_at=self.tip["index"] + 1)[0].get(addr, 0)),
+                "immature": max(0, total - mature),
                 "maturity_blocks": COINBASE_MATURITY, "height": self.tip["index"]}
     def next_nonce(self, addr):
         _, nonces = self.state()
@@ -414,6 +544,7 @@ class Chain:
         """'ok' diterima; 'sig' tanda tangan rusak (misbehavior peer);
         'reject' ditolak biasa (nonce/saldo/duplikat/batas)."""
         with self.lock:
+            if self._disk_corrupt: return "reject"
             self._prune_mempool()
             if not isinstance(tx, dict): return "reject"
             if len(self.mempool) >= MAX_MEMPOOL: return "reject"
@@ -447,26 +578,39 @@ class Chain:
                     balances[tx["recipient"]] = balances.get(tx["recipient"], 0) + tx["amount"]
                     nonces[tx["sender"]] = tx["nonce"] + 1
             txs = [coinbase(miner_address, self.tip["index"] + 1)] + chosen
-            b = {"index": self.tip["index"] + 1, "timestamp": int(time.time()),
+            # timestamp wajib > median-time-past: dua blok dalam detik yang
+            # sama tidak boleh membuat miner menghasilkan blok invalid
+            prev_ts = sorted(x["timestamp"] for x in self.blocks[-11:])
+            ts = max(int(time.time()), prev_ts[len(prev_ts) // 2] + 1)
+            b = {"index": self.tip["index"] + 1, "timestamp": ts,
                  "prev_hash": self.tip["hash"], "txs": txs,
                  "merkle_root": merkle_root(txs), "nonce": 0, "difficulty": next_difficulty(self.blocks)}
-            while not block_hash(b).startswith("0" * b["difficulty"]): b["nonce"] += 1
-            b["hash"] = block_hash(b)
+            b["nonce"], b["hash"] = _find_nonce(b)
             if not self.validate(self.blocks + [b], _trusted=len(self.blocks)):
                 raise ValueError("blok hasil mining tidak valid, tidak disimpan")
+            old_mempool = self.mempool
             self.blocks.append(b)
             included = {t["txid"] for t in chosen}
             self.mempool = [t for t in self.mempool
                             if not (isinstance(t, dict) and t.get("txid") in included)]
+            self._sync_mempool_seen()
             self._cache_key = None
-            self.save()
+            try:
+                self.save()
+            except Exception:
+                self.blocks.pop(); self.mempool = old_mempool
+                self._sync_mempool_seen(); self._cache_key = None
+                raise
             return b
     def _common_prefix(self, blocks):
         """Blok awal yang PERSIS sama (isi penuh, bukan cuma hash: hash tidak
         mencakup sig) dengan rantai lokal yang sudah tervalidasi."""
         n = 0
         for a, b in zip(self.blocks, blocks):
-            if a != b: break
+            try:
+                if a != b: break
+            except RecursionError:
+                break  # struktur bersarang jahat: anggap beda, validator menolak
             n += 1
         return n
     def validate(self, blocks, _trusted=0) -> bool:
@@ -474,7 +618,10 @@ class Chain:
         # lewati verify sig/PoW-nya (anti DoS validasi ulang O(n) tiap blok baru),
         # state saldo/nonce/maturity tetap dibangun ulang dari awal.
         if not isinstance(blocks, list) or not blocks or len(blocks) > MAX_CHAIN_BLOCKS: return False
-        if blocks[0] != genesis(): return False
+        try:
+            if blocks[0] != genesis(): return False
+        except RecursionError:
+            return False
         balances, nonces, seen_txids = {}, {}, set()
         immature = []  # (tinggi_matang, penerima, jumlah) coinbase belum matang
         for i, b in enumerate(blocks):
@@ -504,7 +651,10 @@ class Chain:
             for t in b["txs"]:
                 if not isinstance(t, dict) or set(t.keys()) != TX_KEYS: return False
                 if not _is_hex(t["txid"], 64): return False
-            if len(canonical(b)) > MAX_BLOCK_BYTES: return False
+            try:
+                if len(canonical(b)) > MAX_BLOCK_BYTES: return False
+            except (RecursionError, ValueError, TypeError):
+                return False  # nesting dalam / surrogate: tolak, jangan crash
             if b["merkle_root"] != merkle_root(b["txs"]): return False
             if block_hash(b) != b["hash"]: return False
             if not b["hash"].startswith("0" * b["difficulty"]): return False
@@ -513,7 +663,8 @@ class Chain:
             if b["timestamp"] > int(time.time()) + 7200: return False
             if i:
                 prev_ts = sorted(x["timestamp"] for x in blocks[max(0, i - 11):i])
-                if b["timestamp"] < prev_ts[len(prev_ts) // 2]: return False
+                # median-time-past Bitcoin: timestamp wajib > median, bukan >=
+                if b["timestamp"] <= prev_ts[len(prev_ts) // 2]: return False
             cb = b["txs"][0]
             if not isinstance(cb, dict) or set(cb.keys()) != TX_KEYS: return False
             if cb["sender"] != "COINBASE" or cb["pubkey"] != "" or cb["sig"] != []: return False
@@ -560,6 +711,7 @@ class Chain:
             except Exception:
                 return False
             if not self.validate(blocks, _trusted=common): return False
+            old_blocks, old_mempool = self.blocks, self.mempool
             self.blocks = blocks
             included = {t["txid"] for b in blocks for t in b["txs"]}
             # buang tx mempool yang jadi invalid sesudah reorg
@@ -573,12 +725,21 @@ class Chain:
                     balances[t["recipient"]] = balances.get(t["recipient"], 0) + t["amount"]
                     nonces[t["sender"]] = t["nonce"] + 1
             self.mempool = keep
+            self._sync_mempool_seen()
             self._cache_key = None
-            self.save()
+            try:
+                self.save()
+            except Exception:
+                self.blocks, self.mempool = old_blocks, old_mempool
+                self._sync_mempool_seen(); self._cache_key = None
+                raise
             return True
     def _atomic_write(self, path, obj):
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # tmp unik + O_EXCL|O_NOFOLLOW: symlink tmp jahat tidak boleh
+        # mengarahkan penulisan menimpa file lain (mis. wallet.json)
+        tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(obj, f); f.flush(); os.fsync(f.fileno())
         os.replace(tmp, path)  # atomik: crash tidak merusak file lama
@@ -591,21 +752,51 @@ class Chain:
     def _save_mempool(self):
         if self.path:
             with self._file_lock():
-                self._atomic_write(self._mempool_path, self.mempool)
+                # gabung dengan mempool proses lain, jangan timpa tx-nya;
+                # isi disk tetap divalidasi ulang saat reload sebelum dipakai
+                try:
+                    _, disk_mempool = self._read_disk()
+                except Exception:
+                    disk_mempool = []
+                merged, seen = [], set()
+                for t in list(self.mempool) + disk_mempool:
+                    if isinstance(t, dict) and t.get("txid") not in seen:
+                        seen.add(t.get("txid")); merged.append(t)
+                    if len(merged) >= MAX_MEMPOOL: break
+                self._atomic_write(self._mempool_path, merged)
     def save(self):
         if not self.path: return
         with self._file_lock():
-            # anti-timpa: bila proses lain sudah menyimpan rantai lebih berat, jangan clobber
-            try:
-                saved, _ = self._read_disk()
-            except Exception:
+            # file rantai yang ada tapi rusak/tidak valid TIDAK boleh ditimpa
+            # diam-diam: itu menghapus satu-satunya salinan rantai asli
+            if os.path.exists(self.path):
+                try:
+                    saved, _ = self._read_disk()
+                except Exception:
+                    self._disk_corrupt = True
+                    raise ValueError(
+                        f"file rantai {self.path} rusak; menolak menimpa, "
+                        "pulihkan manual dari cadangan")
+                if saved is not None and not (
+                        isinstance(saved, list) and saved
+                        and self.validate(saved, _trusted=self._common_prefix(saved))):
+                    self._disk_corrupt = True
+                    raise ValueError(
+                        f"file rantai {self.path} tidak valid; menolak "
+                        "menimpa, pulihkan manual dari cadangan")
+            else:
                 saved = None
-            if saved is not None and isinstance(saved, list) and saved and self.validate(saved, _trusted=self._common_prefix(saved)) \
-                    and self.work(saved) > self.work(self.blocks):
+            # anti-timpa: jangan clobber rantai disk yang lebih berat, fork
+            # equal-work berbeda, atau yang akan ter-reorg >100 blok oleh
+            # rantai lokal proses basi ini
+            if saved is not None and saved[-1]["hash"] != self.tip["hash"] \
+                    and (self.work(saved) >= self.work(self.blocks)
+                         or len(saved) - self._common_prefix(saved) > 100):
                 self._disk_stamp = None  # paksa reload pada akses berikutnya
                 return
             self._atomic_write(self.path, self.blocks)
             self._atomic_write(self._mempool_path, self.mempool)
+            self._disk_corrupt = False
             self._disk_stamp = self._stamp()
 
 def _tx_signature_valid(tx) -> bool:
@@ -649,13 +840,23 @@ class Node:
         self._bans = {}             # ip -> (strikes, ban_until)
         self._ban_lock = threading.Lock()
         self._conn_per_ip = {}
-        self._rate = {}             # ip -> (window_start, count)
+        self._rate = {}             # (ip, bucket) -> (window_start, count)
+        self._rejected = {}         # hash blok ditolak -> tip saat ditolak
         self._srv = None
         self._stop = threading.Event()
-    def _add_peer(self, host, port):
-        """Cap peer dikenal + diversitas /24 (anti eclipse lewat addr gossip)."""
+    def _add_peer(self, host, port, gossip=False):
+        """Cap peer dikenal + diversitas /24 (anti eclipse lewat addr gossip).
+        Peer dari gossip hanya boleh IP publik literal: hostname/IP privat
+        dari peer asing tidak boleh mengarahkan node menyambung layanan
+        internal (SSRF/port-scan). Peer eksplisit operator dan IP sumber
+        handshake langsung tetap boleh privat (LAN/tes lokal)."""
         if not isinstance(host, str) or not host or len(host) > 64: return False
         if not _is_int(port) or not (1 <= port <= 65535): return False
+        if gossip:
+            try:
+                if not ipaddress.ip_address(host).is_global: return False
+            except ValueError:
+                return False
         if (host, port) in self.peers: return True
         if len(self.peers) >= MAX_KNOWN_PEERS: return False
         prefix = host.rsplit(".", 1)[0] if host.count(".") == 3 else host
@@ -682,15 +883,16 @@ class Node:
                 strikes = 0
             self._bans[ip] = (strikes, until)
             if len(self._bans) > 10000: self._bans.clear()
-    def _rate_ok(self, ip, cost=1):
+    def _rate_ok(self, ip, cost=1, bucket="msg", limit=None):
         now = time.time()
+        key = (ip, bucket)
         with self._ban_lock:
-            start, count = self._rate.get(ip, (now, 0))
+            start, count = self._rate.get(key, (now, 0))
             if now - start >= 60: start, count = now, 0
             count += cost
-            self._rate[ip] = (start, count)
-            if len(self._rate) > 10000: self._rate.clear(); self._rate[ip] = (start, count)
-            return count <= P2P_RATE_PER_MIN
+            self._rate[key] = (start, count)
+            if len(self._rate) > 10000: self._rate.clear(); self._rate[key] = (start, count)
+            return count <= (P2P_RATE_PER_MIN if limit is None else limit)
     def _version_msg(self):
         self.chain.reload_if_changed()
         with self.chain.lock:
@@ -774,7 +976,22 @@ class Node:
             while not self._stop.is_set():
                 msg, buf = self._read_msg(conn, buf)
                 if msg is None: return
-                if not self._rate_ok(ip, cost=10 if msg.get("type") == "get_chain" else 1):
+                mtype = msg.get("type")
+                if mtype == "get_blocks":
+                    # bucket sinkron terpisah: rantai besar butuh banyak batch,
+                    # batas pesan umum 60/menit akan memutus sinkron >12 rb blok
+                    ok = self._rate_ok(ip, bucket="sync", limit=600)
+                elif mtype in ("get_chain", "chain"):
+                    ok = self._rate_ok(ip, cost=10)
+                elif mtype == "mempool":
+                    txs = msg.get("txs")
+                    ok = self._rate_ok(ip, cost=1 + (len(txs) // 100
+                                       if isinstance(txs, list) else 10))
+                elif mtype in ("get_mempool", "get_peers"):
+                    ok = self._rate_ok(ip, cost=5)
+                else:
+                    ok = self._rate_ok(ip)
+                if not ok:
                     self._strike(ip); return
                 if not self._dispatch(conn, msg, ip):
                     self._strike(ip); return
@@ -812,10 +1029,17 @@ class Node:
             blocks = msg.get("blocks")
             if not isinstance(blocks, list): return False
             before = self.chain.tip["hash"]
+            cand_tip = blocks[-1].get("hash") if blocks and isinstance(blocks[-1], dict) else None
+            cache_key = ("chain", cand_tip, len(blocks))
+            if self._rejected.get(cache_key) == before:
+                return True  # rantai sama sudah ditolak di tip ini: jangan validasi ulang
             if self.chain.replace(blocks):
                 print(f"[P2P] Rantai diperbarui ke tinggi {self.chain.tip['index']}", flush=True)
                 if self.chain.tip["hash"] != before:
                     self.broadcast_block(self.chain.tip, exclude_ip=ip)
+            elif cand_tip:
+                if len(self._rejected) >= 1024: self._rejected.clear()
+                self._rejected[cache_key] = before
             return True  # rantai lebih ringan/invalid bukan kejahatan, cukup diabaikan
         if t == "mempool":
             txs = msg.get("txs")
@@ -849,6 +1073,8 @@ class Node:
                 cand = self.chain.blocks + [block]
             if block["hash"] in known:
                 return True  # sudah punya: jangan validasi ulang rantai penuh
+            if self._rejected.get(block["hash"]) == tip_hash:
+                return True  # blok sama sudah ditolak di tip ini (anti bakar ECDSA berulang)
             if block["prev_hash"] != tip_hash:
                 # bukan penerus tip: kandidat tempel-di-ujung tidak akan pernah
                 # sah, jadi jangan bakar CPU validasi. Orphan hanya disimpan
@@ -865,24 +1091,30 @@ class Node:
                 self.orphans.pop(block["hash"], None)
                 self.broadcast_block(block, exclude_ip=ip)
                 self._try_orphans(exclude_ip=ip)
-            elif not _block_pow_valid(block):
-                return False  # PoW/hash rusak = misbehavior
+            else:
+                if len(self._rejected) >= 1024: self._rejected.clear()
+                self._rejected[block["hash"]] = tip_hash
+                if not _block_pow_valid(block):
+                    return False  # PoW/hash rusak = misbehavior
             return True
         return False  # tipe pesan asing
-    def _connect(self, host, port):
+    def _connect(self, host, port, timeout=5):
         """Sambung + handshake; kembalikan (conn, buf, version_peer)."""
-        conn = socket.create_connection((host, port), timeout=5)
-        conn.settimeout(10)
-        self._send_msg(conn, self._version_msg())
-        buf = b""
-        msg, buf = self._read_msg(conn, buf)
-        if not self._valid_version(msg):
-            conn.close(); raise ValueError("handshake peer tidak valid (magic/versi)")
-        msg2, buf = self._read_msg(conn, buf)
-        if not isinstance(msg2, dict) or msg2.get("type") != "verack" \
-                or msg2.get("magic") != NETWORK_MAGIC:
-            conn.close(); raise ValueError("verack peer tidak valid")
-        return conn, buf, msg
+        conn = socket.create_connection((host, port), timeout=timeout)
+        try:
+            conn.settimeout(max(timeout, 2))
+            self._send_msg(conn, self._version_msg())
+            buf = b""
+            msg, buf = self._read_msg(conn, buf)
+            if not self._valid_version(msg):
+                raise ValueError("handshake peer tidak valid (magic/versi)")
+            msg2, buf = self._read_msg(conn, buf)
+            if not isinstance(msg2, dict) or msg2.get("type") != "verack" \
+                    or msg2.get("magic") != NETWORK_MAGIC:
+                raise ValueError("verack peer tidak valid")
+            return conn, buf, msg
+        except Exception:
+            conn.close(); raise
     def _request(self, host, port, msg, expect):
         conn, buf, _ = self._connect(host, port)
         try:
@@ -909,65 +1141,87 @@ class Node:
     def sync_from(self, host, port):
         """Sinkron rantai + mempool dari peer; True bila rantai lokal berubah/maju.
         Peer berkemampuan 'range' disinkron per-batch 200 blok (rantai besar
-        tidak mentok batas pesan); peer lama/C++ lewat get_chain utuh."""
+        tidak mentok batas pesan); peer lama/C++ lewat get_chain utuh.
+        Balasan peer dibatasi ketat (batch, total, tinggi yang diklaim di
+        handshake) supaya peer jahat tidak menelan memori klien, dan rantai
+        tidak diunduh ulang bila tip peer persis sama dengan tip lokal."""
         self._add_peer(host, port)
         conn, buf, ver = self._connect(host, port)
         caps = ver.get("caps") if isinstance(ver.get("caps"), list) else []
+        changed = False
         try:
-            if "range" in caps:
+            with self.chain.lock:
+                same_tip = ver["tip"] == self.chain.tip["hash"] \
+                    and ver["height"] == self.chain.tip["index"]
+            if same_tip:
+                pass  # sudah sinkron: hemat bandwidth + validasi ulang
+            elif "range" in caps:
                 blocks, start = [], 0
+                claimed = ver["height"] + 1
+                if claimed > MAX_CHAIN_BLOCKS:
+                    raise ValueError("tinggi rantai peer melebihi batas")
                 while True:
                     self._send_msg(conn, {"type": "get_blocks", "from": start,
                                           "count": SYNC_BATCH_BLOCKS})
                     reply, buf = self._read_msg(conn, buf)
                     if not isinstance(reply, dict) or reply.get("type") != "blocks" \
-                            or not isinstance(reply.get("blocks"), list):
-                        raise ValueError("balasan get_blocks tidak valid")
+                            or not isinstance(reply.get("blocks"), list) \
+                            or reply.get("from") != start \
+                            or len(reply["blocks"]) > SYNC_BATCH_BLOCKS \
+                            or len(blocks) + len(reply["blocks"]) > claimed:
+                        raise ValueError("balasan get_blocks tidak valid/melebihi batas")
                     blocks.extend(reply["blocks"])
                     if len(reply["blocks"]) < SYNC_BATCH_BLOCKS: break
                     start += len(reply["blocks"])
-                    if start > MAX_CHAIN_BLOCKS: raise ValueError("rantai peer terlalu panjang")
                 changed = self.chain.replace(blocks)
             else:
                 self._send_msg(conn, {"type": "get_chain"})
                 reply, buf = self._read_msg(conn, buf)
-                if not isinstance(reply, dict) or reply.get("type") != "chain":
+                if not isinstance(reply, dict) or reply.get("type") != "chain" \
+                        or not isinstance(reply.get("blocks"), list) \
+                        or len(reply["blocks"]) > MAX_CHAIN_BLOCKS:
                     raise ValueError("balasan get_chain tidak valid")
-                changed = self.chain.replace(reply.get("blocks"))
+                changed = self.chain.replace(reply["blocks"])
         finally:
             conn.close()
         self._try_orphans()
-        try:  # addr gossip terbatas: pelajari peer dari peer, dengan cap+diversitas
+        try:  # addr gossip terbatas: hanya IP publik literal (anti SSRF)
             pr = self._request(host, port, {"type": "get_peers"}, "peers")
-            for entry in (pr.get("peers") or [])[:MAX_KNOWN_PEERS]:
+            entries = pr.get("peers")
+            for entry in (entries if isinstance(entries, list) else [])[:MAX_KNOWN_PEERS]:
                 if isinstance(entry, str):
                     h, _, pp = entry.rpartition(":")
-                    if pp.isdigit(): self._add_peer(h, int(pp))
+                    if pp.isdigit(): self._add_peer(h, int(pp), gossip=True)
         except Exception:
             pass
         try:
             mp = self._request(host, port, {"type": "get_mempool"}, "mempool")
-            for tx in (mp.get("txs") or [])[:MAX_MEMPOOL]:
+            txs = mp.get("txs")
+            for tx in (txs if isinstance(txs, list) else [])[:MAX_MEMPOOL]:
                 self.chain.add_tx(tx)
         except Exception:
             pass
         return changed
+    def _relay_peers(self, exclude_ip=None):
+        # fanout terbatas + acak: menyambung 256 peer berurutan per tx/blok
+        # adalah amplifikasi + stall handler oleh peer blackhole
+        peers = [(h, p) for h, p in self.peers if h != exclude_ip]
+        random.shuffle(peers)
+        return peers[:8]
     def broadcast_tx(self, tx, exclude_ip=None):
         if self._seen_relay("tx:" + str(tx.get("txid"))): return
-        for host, port in list(self.peers):
-            if host == exclude_ip: continue
+        for host, port in self._relay_peers(exclude_ip):
             try:
-                conn, _, _ = self._connect(host, port)
+                conn, _, _ = self._connect(host, port, timeout=2)
                 try: self._send_msg(conn, {"type": "tx", "tx": tx})
                 finally: conn.close()
             except Exception:
                 pass
     def broadcast_block(self, block, exclude_ip=None):
         if self._seen_relay("block:" + str(block.get("hash"))): return
-        for host, port in list(self.peers):
-            if host == exclude_ip: continue
+        for host, port in self._relay_peers(exclude_ip):
             try:
-                conn, _, _ = self._connect(host, port)
+                conn, _, _ = self._connect(host, port, timeout=2)
                 try: self._send_msg(conn, {"type": "block", "block": block})
                 finally: conn.close()
             except Exception:

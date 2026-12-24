@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tes otomatis ChineseTahil C++: genesis, mining, kirim+mempool+konfirmasi,
 # penolakan blok rusak/reward digelembungkan/tanda tangan palsu,
-# API HTTP, dan sinkronisasi dua node lokal.
+# API HTTP, sinkronisasi dua node lokal, unit inti, dan paritas Python/C++
+# 520 blok + reorg + payload P2P rusak (tests/parity_tests.py).
 set -u
 cd "$(dirname "$0")/.."
 BIN="$PWD/chinesetahild"
@@ -12,6 +13,12 @@ check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 echo "== build =="
 make >/dev/null 2>&1 && ok "build" || { bad "build"; exit 1; }
+
+echo "== unit inti (halving/suplai/difficulty/maturity/reorg/overflow) =="
+UNITDIR=$(mktemp -d)
+if g++ -O1 -std=c++17 -o "$UNITDIR/unit" tests/unit_tests.cpp -lcrypto -pthread 2>"$UNITDIR/build.log" \
+   && (cd "$UNITDIR" && ./unit); then ok "unit inti C++"; else bad "unit inti C++"; cat "$UNITDIR/build.log"; fi
+rm -rf "$UNITDIR"
 
 WORK=$(mktemp -d)
 PIDS=""
@@ -74,9 +81,17 @@ mkdir -p "$WORK/a" && gen_chain 100 "$WORK/a" && cd "$WORK/a"
 BAL=$("$BIN" balance "$ADDR")
 check "saldo miner 50 CT matang ($BAL)" 'echo "$BAL" | grep -q "= 50 CT (matang 50 CT"'
 "$BIN" send "$PRIV" "$RECV" 5 >/dev/null && ok "send coinbase matang masuk mempool (blok 101)" || bad "send coinbase matang masuk mempool (blok 101)"
-timeout 25 "$BIN" miner "$ADDR" >/dev/null 2>&1
-RBAL=$("$BIN" balance "$RECV")
-check "penerima dapat 5 CT ($RBAL)" 'echo "$RBAL" | grep -q "= 5 CT"'
+"$BIN" send "$PRIV" "$RECV" 1 >/dev/null && ok "send kedua nonce sesudah pending" || bad "send kedua nonce sesudah pending"
+BAL=$("$BIN" balance "$ADDR")
+check "saldo matang dikurangi pending 44 ($BAL)" 'echo "$BAL" | grep -q "matang 44 CT"'
+"$BIN" miner "$ADDR" >/dev/null 2>&1 & MINERPID=$!
+for i in $(seq 1 60); do
+  RBAL=$("$BIN" balance "$RECV" 2>/dev/null)
+  echo "$RBAL" | grep -q "= 6 CT" && break
+  sleep 0.5
+done
+kill $MINERPID 2>/dev/null; wait $MINERPID 2>/dev/null
+check "penerima dapat 6 CT dari 2 tx ($RBAL)" 'echo "$RBAL" | grep -q "= 6 CT"'
 EXP=$("$BIN" explorer | tail -1)
 check "rantai valid ($EXP)" 'echo "$EXP" | grep -q "Valid: ya"'
 cp -r data "$WORK/chain-a"
@@ -101,7 +116,7 @@ assert root["service"] == "ChineseTahil", root
 chain = get("/chain")
 assert chain["height"] >= 1 and chain["blocks"][0]["hash"].startswith("00008232"), chain["height"]
 bal = get("/balance/" + recv)
-assert bal["balance"] == 5000, bal
+assert bal["balance"] == 6000, bal
 print("API GET /, /chain, /balance ok, tinggi", chain["height"])
 
 # blok rusak: hash diacak
@@ -207,6 +222,50 @@ check "mine alamat invalid ditolak" '! "$BIN" mine "bukanalamat" 1 >/dev/null 2>
 # putaran 2: alamat non-kanonik (leading 1 berlebih) harus ditolak seperti Python/wallet
 check "mine alamat non-kanonik ditolak" '! "$BIN" mine "CT1${ADDR#CT}" 1 >/dev/null 2>&1'
 check "send alamat non-kanonik ditolak" '! "$BIN" send "$PRIV" "CT1${RECV#CT}" 1 >/dev/null 2>&1'
+
+echo "== wallet persisten + mine persisten + file korup =="
+mkdir -p "$WORK/w" && cd "$WORK/w"
+W1=$("$BIN" wallet | head -1); W2=$("$BIN" wallet | head -1)
+check "wallet persisten alamat sama ($W1)" '[ "$W1" = "$W2" ]'
+check "wallet file 0600" '[ "$(stat -c %a data/wallet.txt)" = "600" ]'
+timeout 60 "$BIN" mine >/dev/null 2>&1 && timeout 60 "$BIN" mine >/dev/null 2>&1
+EXP=$("$BIN" explorer | tail -1)
+check "mine persisten lanjut tinggi 2 ($EXP)" 'echo "$EXP" | grep -q "Total blok: 3 | Valid: ya"'
+echo rusak > data/chain.txt
+check "file rantai korup ditolak" '! "$BIN" balance >/dev/null 2>&1'
+check "file korup dipertahankan tidak di-reset" '[ "$(cat data/chain.txt)" = "rusak" ]'
+
+echo "== CLI edge: argumen, jumlah, wallet rusak =="
+check "help exit 0" '"$BIN" help >/dev/null 2>&1'
+check "perintah asing ditolak" '! "$BIN" perintah-asing >/dev/null 2>&1'
+check "node port abc ditolak" '! "$BIN" node --port abc >/dev/null 2>&1'
+check "node port 0 ditolak" '! "$BIN" node --port 0 >/dev/null 2>&1'
+check "node port 65536 ditolak" '! "$BIN" node --port 65536 >/dev/null 2>&1'
+check "node argumen asing ditolak" '! "$BIN" node --admin >/dev/null 2>&1'
+check "node port P2P=API ditolak" '! "$BIN" node --port 19001 --api-port 19001 >/dev/null 2>&1'
+check "balance alamat invalid ditolak" '! "$BIN" balance bukanalamat >/dev/null 2>&1'
+mkdir -p "$WORK/cli" && gen_chain 100 "$WORK/cli" && cd "$WORK/cli"
+check "send jumlah 0 ditolak" '! "$BIN" send "$PRIV" "$RECV" 0 >/dev/null 2>&1'
+check "send jumlah negatif ditolak" '! "$BIN" send "$PRIV" "$RECV" -1 >/dev/null 2>&1'
+check "send jumlah 4 desimal ditolak" '! "$BIN" send "$PRIV" "$RECV" 1.0001 >/dev/null 2>&1'
+check "send jumlah eksponen ditolak" '! "$BIN" send "$PRIV" "$RECV" 1e3 >/dev/null 2>&1'
+check "send jumlah di atas suplai ditolak" '! "$BIN" send "$PRIV" "$RECV" 1000000.001 >/dev/null 2>&1'
+check "send wallet belum ada ditolak" '! "$BIN" send wallet "$RECV" 1 >/dev/null 2>&1'
+"$BIN" send "$PRIV" "$RECV" .5 >/dev/null 2>&1 && ok "send .5 CT sah" || bad "send .5 CT sah"
+"$BIN" send "$PRIV" "$RECV" 5. >/dev/null 2>&1 && ok "send 5. CT sah" || bad "send 5. CT sah"
+BAL=$("$BIN" balance "$ADDR")
+check "saldo pending pecahan persis 44.5 ($BAL)" 'echo "$BAL" | grep -q "matang 44.5 CT"'
+mkdir -p "$WORK/badwallet/data" && cd "$WORK/badwallet"
+echo rusak > data/wallet.txt
+check "wallet file rusak ditolak" '! "$BIN" wallet >/dev/null 2>&1'
+check "send wallet rusak ditolak" '! "$BIN" send wallet "$RECV" 1 >/dev/null 2>&1'
+
+echo "== paritas Python/C++ 520 blok + reorg + payload rusak =="
+cd "$(dirname "$BIN")"
+if python3 tests/parity_tests.py; then ok "paritas Python/C++"; else bad "paritas Python/C++"; fi
+
+echo "== ketahanan: 51%/selfish/fuzz/eclipse/slowloris/relay/crash/stress =="
+if python3 tests/resilience_tests.py; then ok "ketahanan DeepSeek lokal"; else bad "ketahanan DeepSeek lokal"; fi
 
 echo "== hasil: $PASS lolos, $FAIL gagal =="
 [ "$FAIL" -eq 0 ]

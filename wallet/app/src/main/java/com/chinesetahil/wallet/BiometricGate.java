@@ -27,6 +27,11 @@ public class BiometricGate {
         void onPin(String pin);
         void onFallback(String reason);
     }
+    public interface EnrollCallback { void onDone(boolean ok); }
+    interface PromptCallback {
+        void onSuccess(Cipher cipher);
+        void onFallback(String reason);
+    }
 
     static final String ALIAS = "zq_bio_pin";
     static final String PREFS = "ctwallet";
@@ -64,9 +69,20 @@ public class BiometricGate {
         } catch (Throwable t) { return false; }
     }
 
-    // Dipanggil sesudah password benar dimasukkan dan pengguna menyetujui.
-    public static boolean enrollPin(Context c, String pin) {
+    // Dipanggil sesudah password benar dimasukkan dan pengguna
+    // menyetujui. Kunci KeyStore mensyaratkan autentikasi biometrik
+    // untuk SETIAP pemakaian, jadi enkripsi password saat pendaftaran
+    // pun wajib lewat prompt biometrik dengan CryptoObject; mengenkripsi
+    // tanpa prompt akan ditolak Android (UserNotAuthenticatedException)
+    // dan biometrik tidak pernah benar-benar aktif.
+    public static void enroll(Activity act, String secret, EnrollCallback cb) {
+        I18n.setLang(prefs(act).getString(I18n.PREF_KEY, I18n.ID));
+        final Cipher cipher;
         try {
+            if (!available(act) || secret == null || secret.isEmpty()
+                    || secret.length() > Vault.MAX_PASSWORD) {
+                cb.onDone(false); return;
+            }
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
             if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS);
@@ -84,18 +100,44 @@ public class BiometricGate {
                 android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
             kg.init(spec.build());
             SecretKey key = kg.generateKey();
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key);
-            byte[] ct = cipher.doFinal(pin.getBytes("UTF-8"));
-            prefs(c).edit()
+        } catch (Throwable t) {
+            disable(act);
+            cb.onDone(false);
+            return;
+        }
+        PromptCallback pc = new PromptCallback() {
+            @Override public void onSuccess(Cipher c) { finishEnroll(act, c, secret, cb); }
+            @Override public void onFallback(String reason) {
+                disable(act);  // batal/gagal: jangan tinggalkan kunci setengah jadi
+                cb.onDone(false);
+            }
+        };
+        try {
+            if (Build.VERSION.SDK_INT >= 28)
+                prompt28(act, cipher, I18n.t("cancel"), pc);
+            else
+                promptFingerprint(act, cipher, pc);
+        } catch (Throwable t) {
+            disable(act);
+            cb.onDone(false);
+        }
+    }
+
+    static void finishEnroll(Activity act, Cipher cipher, String secret,
+                             EnrollCallback cb) {
+        try {
+            byte[] ct = cipher.doFinal(secret.getBytes("UTF-8"));
+            prefs(act).edit()
                 .putString("bio_iv", Base64.encodeToString(cipher.getIV(), 2))
                 .putString("bio_ct", Base64.encodeToString(ct, 2))
                 .putBoolean("bio_on", true)
                 .apply();
-            return true;
+            cb.onDone(true);
         } catch (Throwable t) {
-            disable(c);
-            return false;
+            disable(act);
+            cb.onDone(false);
         }
     }
 
@@ -123,24 +165,31 @@ public class BiometricGate {
     }
 
     public static void unlock(Activity act, Callback cb) {
+        I18n.setLang(prefs(act).getString(I18n.PREF_KEY, I18n.ID));
         final Cipher cipher;
         try {
             if (!enabled(act) || !available(act)) {
-                cb.onFallback("Biometrik tidak tersedia.");
+                cb.onFallback(I18n.t("bio_unavailable"));
                 return;
             }
             cipher = decryptCipher(act);
         } catch (Throwable t) {
             // Kunci batal (sidik jari baru didaftarkan dll): matikan, pakai password.
             disable(act);
-            cb.onFallback("Biometrik perlu diaktifkan ulang dari menu Keamanan.");
+            cb.onFallback(I18n.t("bio_reenable"));
             return;
         }
+        PromptCallback pc = new PromptCallback() {
+            @Override public void onSuccess(Cipher c) { finishDecrypt(act, c, cb); }
+            @Override public void onFallback(String reason) { cb.onFallback(reason); }
+        };
         try {
-            if (Build.VERSION.SDK_INT >= 28) prompt28(act, cipher, cb);
-            else promptFingerprint(act, cipher, cb);
+            if (Build.VERSION.SDK_INT >= 28)
+                prompt28(act, cipher, I18n.t("bio_prompt_password"), pc);
+            else
+                promptFingerprint(act, cipher, pc);
         } catch (Throwable t) {
-            cb.onFallback("Biometrik gagal. Gunakan kata sandi.");
+            cb.onFallback(I18n.t("bio_failed_password"));
         }
     }
 
@@ -156,17 +205,18 @@ public class BiometricGate {
             cb.onPin(secret);
         } catch (Throwable t) {
             disable(act);
-            cb.onFallback("Biometrik gagal membuka wallet. Gunakan kata sandi.");
+            cb.onFallback(I18n.t("bio_unlock_failed"));
         }
     }
 
     // Android 9+: prompt sistem (sidik jari / wajah).
-    static void prompt28(final Activity act, final Cipher cipher, final Callback cb) {
+    static void prompt28(final Activity act, final Cipher cipher,
+                         String negativeText, final PromptCallback cb) {
         android.hardware.biometrics.BiometricPrompt prompt =
             new android.hardware.biometrics.BiometricPrompt.Builder(act)
-                .setTitle("Buka ZQWallet")
-                .setSubtitle("Sentuh sensor sidik jari atau hadapkan wajah")
-                .setNegativeButton("Masukkan kata sandi", act.getMainExecutor(),
+                .setTitle(I18n.t("bio_prompt_title"))
+                .setSubtitle(I18n.t("bio_prompt_subtitle"))
+                .setNegativeButton(negativeText, act.getMainExecutor(),
                     (d, w) -> cb.onFallback(null))
                 .build();
         prompt.authenticate(
@@ -178,7 +228,7 @@ public class BiometricGate {
                         android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
                     Cipher c = r.getCryptoObject() != null
                         ? r.getCryptoObject().getCipher() : cipher;
-                    finishDecrypt(act, c, cb);
+                    cb.onSuccess(c);
                 }
                 @Override public void onAuthenticationError(int code, CharSequence msg) {
                     cb.onFallback(null);  // batal / terlalu banyak gagal: password saja
@@ -191,20 +241,24 @@ public class BiometricGate {
 
     // Android 6-8: FingerprintManager + dialog petunjuk sendiri.
     @SuppressWarnings("deprecation")
-    static void promptFingerprint(final Activity act, final Cipher cipher, final Callback cb) {
+    static void promptFingerprint(final Activity act, final Cipher cipher, final PromptCallback cb) {
         android.hardware.fingerprint.FingerprintManager fm =
             (android.hardware.fingerprint.FingerprintManager)
                 act.getSystemService(Context.FINGERPRINT_SERVICE);
-        if (fm == null) { cb.onFallback("Biometrik tidak tersedia."); return; }
+        if (fm == null) { cb.onFallback(I18n.t("bio_unavailable")); return; }
         final android.os.CancellationSignal cancel = new android.os.CancellationSignal();
         final AlertDialog dlg = new AlertDialog.Builder(act,
                 android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Buka ZQWallet")
-            .setMessage("Sentuh sensor sidik jari untuk membuka wallet.")
-            .setNegativeButton("Masukkan kata sandi", (d, w) -> { cancel.cancel(); cb.onFallback(null); })
+            .setTitle(I18n.t("bio_prompt_title"))
+            .setMessage(I18n.t("bio_fingerprint_msg"))
+            .setNegativeButton(I18n.t("bio_prompt_password"), (d, w) -> { cancel.cancel(); cb.onFallback(null); })
             .setCancelable(false)
             .create();
         dlg.show();
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                android.view.WindowManager.LayoutParams.FLAG_SECURE);
         fm.authenticate(
             new android.hardware.fingerprint.FingerprintManager.CryptoObject(cipher),
             cancel, 0,
@@ -214,14 +268,14 @@ public class BiometricGate {
                     dlg.dismiss();
                     Cipher c = r.getCryptoObject() != null
                         ? r.getCryptoObject().getCipher() : cipher;
-                    finishDecrypt(act, c, cb);
+                    cb.onSuccess(c);
                 }
                 @Override public void onAuthenticationError(int code, CharSequence msg) {
                     dlg.dismiss();
                     cb.onFallback(null);
                 }
                 @Override public void onAuthenticationFailed() {
-                    dlg.setMessage("Sidik jari tidak dikenali. Coba lagi atau masukkan kata sandi.");
+                    dlg.setMessage(I18n.t("bio_fingerprint_retry"));
                 }
             }, null);
     }

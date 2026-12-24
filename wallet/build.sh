@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build CTWallet.apk manual (aapt2 + javac + d8 + zipalign + apksigner), tanpa Android Studio/Gradle daemon.
+# Build ZQWallet.apk manual (aapt2 + javac + d8 + zipalign + apksigner), tanpa Android Studio/Gradle daemon.
 set -e
 cd "$(dirname "$0")"
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/android/jdk-17.0.21.1+2}"
@@ -10,7 +10,7 @@ rm -rf build-manual && mkdir -p build-manual/classes build-manual/dex
 "$BT/aapt2" compile --dir app/src/main/res -o build-manual/res.zip
 "$BT/aapt2" link -o build-manual/base.apk -I "$AJ" --manifest app/src/main/AndroidManifest.xml \
   --java build-manual/gen --min-sdk-version 24 --target-sdk-version 34 \
-  --version-code 50 --version-name 10.10 build-manual/res.zip
+  --version-code 54 --version-name 10.14 build-manual/res.zip
 find app/src/main/java build-manual/gen -name "*.java" > build-manual/sources.txt
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$AJ:libs/core.jar" -d build-manual/classes @build-manual/sources.txt
 (cd build-manual/classes && zip -qr ../classes.jar .)
@@ -28,5 +28,5 @@ fi
 "$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
   --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
   --out CTWallet.apk build-manual/aligned.apk
-"$BT/apksigner" verify CTWallet.apk && echo "BUILD OK: CTWallet.apk"
-ls -lh CTWallet.apk
+"$BT/apksigner" verify CTWallet.apk && cp CTWallet.apk ZQWallet.apk && echo "BUILD OK: ZQWallet.apk"
+ls -lh ZQWallet.apk

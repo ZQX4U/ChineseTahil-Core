@@ -27,23 +27,21 @@ public class Vault {
     // null bila password diterima, pesan kesalahan bila ditolak.
     public static String passwordError(String pw, String confirm) {
         if (pw == null || pw.length() < MIN_PASSWORD)
-            return "Kata sandi minimal " + MIN_PASSWORD + " karakter. Lebih panjang lebih aman, "
-                + "misalnya gabungan beberapa kata yang hanya Anda ketahui.";
+            return I18n.t("password_too_short", MIN_PASSWORD);
         if (pw.length() > MAX_PASSWORD)
-            return "Kata sandi terlalu panjang, maksimal " + MAX_PASSWORD + " karakter.";
+            return I18n.t("password_too_long", MAX_PASSWORD);
         if (pw.trim().isEmpty())
-            return "Kata sandi tidak boleh hanya terdiri atas spasi.";
+            return I18n.t("password_spaces_only");
         if (pw.matches("[0-9]+"))
-            return "Kata sandi tidak boleh hanya terdiri atas angka karena sama lemahnya dengan PIN. "
-                + "Gabungkan huruf dan angka atau gunakan beberapa kata.";
+            return I18n.t("password_digits_only");
         if (confirm != null && !pw.equals(confirm))
-            return "Kata sandi dan konfirmasinya tidak sama. Masukkan kembali dengan cermat.";
+            return I18n.t("password_mismatch");
         return null;
     }
 
     // Perkiraan kekuatan sederhana buat ditampilkan ke pengguna.
     public static String strengthLabel(String pw) {
-        if (pw == null) return "Lemah";
+        if (pw == null) return I18n.t("strength_weak");
         int score = 0;
         if (pw.length() >= 8) score++;
         if (pw.length() >= 12) score++;
@@ -52,9 +50,9 @@ public class Vault {
         if (pw.matches(".*[0-9].*")) score++;
         if (pw.matches(".*[^A-Za-z0-9].*")) score++;
         if (pw.contains(" ")) score++;  // frasa beberapa kata
-        if (score >= 5) return "Kuat";
-        if (score >= 3) return "Sedang";
-        return "Lemah";
+        if (score >= 5) return I18n.t("strength_strong");
+        if (score >= 3) return I18n.t("strength_medium");
+        return I18n.t("strength_weak");
     }
 
     public static boolean isPin(String secret) {
@@ -118,14 +116,19 @@ public class Vault {
             return "v2:" + ITERATIONS + ":" + b64(salt) + ":" + b64(iv) + ":"
                 + b64(ct) + ":" + b64(tag);
         } catch (Exception e) {
-            // fallback format lama bila AES tidak tersedia di HP lama
-            return encryptFallback(secret, plainText);
+            // Jangan pernah turun diam-diam ke format lama yang lebih
+            // lemah: AES/CBC tersedia sejak API 1, jadi kegagalan di
+            // sini berarti ada yang rusak dan pemanggil harus tahu.
+            // Format lama hanya tetap bisa DIBUKA oleh decrypt().
+            throw new RuntimeException(e);
         }
     }
 
     // Format lama 4 bagian; hanya dipakai bila AES tidak tersedia, dan
     // tetap bisa dibuka decrypt() supaya wallet lama tidak terkunci.
-    public static String encryptFallback(String secret, String plainText) {
+    // Package-private: format lemah ini tidak boleh jadi API publik;
+    // hanya untuk tes kompatibilitas buka data lama.
+    static String encryptFallback(String secret, String plainText) {
         try {
             byte[] salt = new byte[16]; new SecureRandom().nextBytes(salt);
             byte[] iv = new byte[16]; new SecureRandom().nextBytes(iv);
@@ -146,10 +149,14 @@ public class Vault {
             String[] parts = stored.split(":");
             if (parts.length == 6 && parts[0].equals("v2")) {
                 int iterations = Integer.parseInt(parts[1]);
+                // Bentuk kanonik saja: "060000"/"+60000" yang menunjuk
+                // angka sama tidak boleh diterima sebagai data sah.
+                if (!parts[1].equals(Integer.toString(iterations))) return null;
                 if (iterations < 10000 || iterations > 250000) return null; // cap anti-DoS file tamper
                 byte[] salt = unb64(parts[2]), iv = unb64(parts[3]),
                        ct = unb64(parts[4]), tag = unb64(parts[5]);
-                if (salt.length != 32 || iv.length != 16 || tag.length != 32 || ct.length > 4096) return null;
+                if (salt.length != 32 || iv.length != 16 || tag.length != 32
+                        || ct.length == 0 || ct.length % 16 != 0 || ct.length > 4096) return null;
                 byte[] macKey = derive(secret, Crypto.cat(salt, "mac".getBytes("UTF-8")), iterations);
                 byte[] head = ("v2:" + iterations + ":").getBytes("UTF-8");
                 byte[] expect = hmac(macKey, Crypto.cat(head, salt, iv, ct));
@@ -168,7 +175,8 @@ public class Vault {
             if (parts.length != 4) return null;
             byte[] salt = unb64(parts[0]), iv = unb64(parts[1]),
                    ct = unb64(parts[2]), tag = unb64(parts[3]);
-            if (salt.length != 16 || iv.length != 16 || tag.length != 32 || ct.length > 4096) return null;
+            if (salt.length != 16 || iv.length != 16 || tag.length != 32
+                    || ct.length == 0 || ct.length > 4096) return null;
             byte[] key = derive(secret, salt, 20000);
             byte[] expect = Crypto.sha256((Crypto.hex(key) + Crypto.hex(ct)).getBytes("UTF-8"));
             java.util.Arrays.fill(key, (byte) 0);
@@ -230,6 +238,11 @@ public class Vault {
             if (pos < out.length) out[pos++] = (byte) (v >> 8);
             if (pos < out.length) out[pos++] = (byte) v;
         }
+        // Kanonik saja: bit padding tak terpakai harus nol dan '='
+        // hanya di akhir. Tanpa ini, mengubah bit padding pada data
+        // tersimpan tetap membuka plaintext yang sama (malleability
+        // format, lolos dari deteksi tamper).
+        if (!b64(out).equals(s)) throw new IllegalArgumentException("base64");
         return out;
     }
 }

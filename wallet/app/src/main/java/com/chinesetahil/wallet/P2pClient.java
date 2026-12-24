@@ -220,8 +220,13 @@ public class P2pClient implements AutoCloseable {
 
     /** Parser JSON ketat: objek/array/string/integer/true/false/null saja. */
     static final class Json {
+        // Anggaran simpul total: pesan 10 MB berisi jutaan angka
+        // kecil tidak boleh meledakkan memori HP lama. Rantai sah
+        // dalam batas 10 MB jauh di bawah anggaran ini.
+        static final int MAX_NODES = 2000000;
         private final String s;
         private int pos;
+        private int nodes;
 
         Json(String s) { this.s = s; }
 
@@ -248,6 +253,7 @@ public class P2pClient implements AutoCloseable {
 
         private Object value(int depth) throws IOException {
             if (depth > 64) throw new IOException("JSON terlalu dalam");
+            if (++nodes > MAX_NODES) throw new IOException("JSON terlalu banyak simpul");
             char c = peek();
             if (c == '{') return object(depth);
             if (c == '[') return array(depth);
@@ -329,24 +335,52 @@ public class P2pClient implements AutoCloseable {
                     case 'n': sb.append('\n'); break;
                     case 'r': sb.append('\r'); break;
                     case 't': sb.append('\t'); break;
-                    case 'u':
-                        if (pos + 4 > s.length()) throw new IOException("escape unicode rusak");
-                        try {
-                            sb.append((char) Integer.parseInt(s.substring(pos, pos + 4), 16));
-                        } catch (NumberFormatException ex) {
-                            throw new IOException("escape unicode rusak");
+                    case 'u': {
+                        int cp = hex4();
+                        if (cp >= 0xD800 && cp <= 0xDBFF) {
+                            // Surrogate tinggi wajib berpasangan.
+                            if (pos + 6 > s.length() || s.charAt(pos) != '\\'
+                                    || s.charAt(pos + 1) != 'u')
+                                throw new IOException("surrogate JSON tidak berpasangan");
+                            pos += 2;
+                            int lo = hex4();
+                            if (lo < 0xDC00 || lo > 0xDFFF)
+                                throw new IOException("surrogate JSON tidak berpasangan");
+                            sb.append((char) cp).append((char) lo);
+                        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                            throw new IOException("surrogate JSON tidak berpasangan");
+                        } else {
+                            sb.append((char) cp);
                         }
-                        pos += 4;
                         break;
+                    }
                     default: throw new IOException("escape JSON tidak dikenal");
                 }
+            }
+        }
+
+        private int hex4() throws IOException {
+            if (pos + 4 > s.length()) throw new IOException("escape unicode rusak");
+            try {
+                int v = Integer.parseInt(s.substring(pos, pos + 4), 16);
+                pos += 4;
+                return v;
+            } catch (NumberFormatException ex) {
+                throw new IOException("escape unicode rusak");
             }
         }
 
         private Long number() throws IOException {
             int start = pos;
             if (pos < s.length() && s.charAt(pos) == '-') pos++;
-            while (pos < s.length() && Character.isDigit(s.charAt(pos))) pos++;
+            // Tata bahasa JSON ketat: tanpa nol di depan ("01").
+            if (pos < s.length() && s.charAt(pos) == '0') {
+                pos++;
+                if (pos < s.length() && Character.isDigit(s.charAt(pos)))
+                    throw new IOException("angka JSON tidak valid");
+            } else {
+                while (pos < s.length() && Character.isDigit(s.charAt(pos))) pos++;
+            }
             if (pos == start || (pos == start + 1 && s.charAt(start) == '-'))
                 throw new IOException("angka JSON tidak valid");
             if (pos < s.length() && (s.charAt(pos) == '.' || s.charAt(pos) == 'e' || s.charAt(pos) == 'E'))

@@ -67,10 +67,74 @@ public class Crypto {
         }
         return r;
     }
+    // Perkalian skalar rahasia (kunci privat, nonce RFC6979): pola
+    // operasi dibuat tetap, 257 bit selalu diproses dengan
+    // double-and-add-always, supaya waktu eksekusi tidak membocorkan
+    // panjang bit / bobot Hamming skalar seperti mul() biasa
+    // (kunci kecil selesai jauh lebih cepat). k digeser +N (N*G =
+    // titik tak hingga, hasil sama) agar bit teratas selalu di
+    // posisi yang sama. Ini BUKAN constant-time penuh: BigInteger
+    // Java tetap variable-time terhadap ukuran operand, jadi risiko
+    // timing lokal yang sangat presisi masih tersisa (lihat README).
+    // verify() tetap memakai mul() cepat karena datanya publik.
+    // Koordinat Jacobian: tanpa modInverse per penjumlahan (dulu
+    // tiap add() affine membayar satu inversi modular mahal),
+    // satu inversi saja di akhir. Hasil identik dengan mul().
+    private static BigInteger mod(BigInteger v) { return v.mod(P); }
+    private static BigInteger[] jacDouble(BigInteger[] a) {
+        if (a[2].signum() == 0 || a[1].signum() == 0)
+            return new BigInteger[]{BigInteger.ZERO, BigInteger.ONE, BigInteger.ZERO};
+        BigInteger y2 = mod(a[1].multiply(a[1]));
+        BigInteger s = mod(a[0].multiply(y2).shiftLeft(2));
+        BigInteger m = mod(a[0].multiply(a[0]).multiply(BigInteger.valueOf(3)));
+        BigInteger x = mod(m.multiply(m).subtract(s.shiftLeft(1)));
+        BigInteger y = mod(m.multiply(s.subtract(x))
+            .subtract(y2.multiply(y2).shiftLeft(3)));
+        BigInteger z = mod(a[1].multiply(a[2]).shiftLeft(1));
+        return new BigInteger[]{x, y, z};
+    }
+    private static BigInteger[] jacAddAffine(BigInteger[] a, BigInteger[] b) {
+        if (a[2].signum() == 0)
+            return new BigInteger[]{b[0], b[1], BigInteger.ONE};
+        BigInteger z1z1 = mod(a[2].multiply(a[2]));
+        BigInteger u2 = mod(b[0].multiply(z1z1));
+        BigInteger s2 = mod(b[1].multiply(a[2]).multiply(z1z1));
+        BigInteger h = mod(u2.subtract(a[0]));
+        if (h.signum() == 0) {
+            if (!s2.equals(a[1]))
+                return new BigInteger[]{BigInteger.ZERO, BigInteger.ONE, BigInteger.ZERO};
+            return jacDouble(a);
+        }
+        BigInteger hh = mod(h.multiply(h));
+        BigInteger i = mod(hh.shiftLeft(2));
+        BigInteger j = mod(h.multiply(i));
+        BigInteger r = mod(s2.subtract(a[1]).shiftLeft(1));
+        BigInteger v = mod(a[0].multiply(i));
+        BigInteger x = mod(r.multiply(r).subtract(j).subtract(v.shiftLeft(1)));
+        BigInteger y = mod(r.multiply(v.subtract(x))
+            .subtract(a[1].multiply(j).shiftLeft(1)));
+        BigInteger z = mod(a[2].add(h).multiply(a[2].add(h))
+            .subtract(z1z1).subtract(hh));
+        return new BigInteger[]{x, y, z};
+    }
+    static BigInteger[] mulSecret(BigInteger k, BigInteger[] point) {
+        BigInteger kk = k.add(N);
+        BigInteger[] r = {BigInteger.ZERO, BigInteger.ONE, BigInteger.ZERO};
+        for (int i = 256; i >= 0; i--) {
+            r = jacDouble(r);
+            BigInteger[] candidate = jacAddAffine(r, point);
+            if (kk.testBit(i)) r = candidate;
+        }
+        if (r[2].signum() == 0) return null;
+        BigInteger zInv = r[2].modInverse(P);
+        BigInteger zInv2 = mod(zInv.multiply(zInv));
+        return new BigInteger[]{mod(r[0].multiply(zInv2)),
+                                mod(r[1].multiply(zInv2).multiply(zInv))};
+    }
     public static String pubHex(BigInteger priv) {
         if (priv == null || priv.signum() <= 0 || priv.compareTo(N) >= 0)
             throw new IllegalArgumentException("kunci privat di luar rentang");
-        BigInteger[] pt = mul(priv, new BigInteger[]{GX, GY});
+        BigInteger[] pt = mulSecret(priv, new BigInteger[]{GX, GY});
         byte[] x = pt[0].toByteArray();
         byte[] out = new byte[33];
         out[0] = (byte) (pt[1].testBit(0) ? 3 : 2);
@@ -166,7 +230,7 @@ public class Crypto {
                 v = hmac(kk, v);
                 continue;
             }
-            BigInteger r = mul(k, new BigInteger[]{GX, GY})[0].mod(N);
+            BigInteger r = mulSecret(k, new BigInteger[]{GX, GY})[0].mod(N);
             if (r.signum() == 0) continue;
             BigInteger s = k.modInverse(N).multiply(z.add(r.multiply(priv))).mod(N);
             if (s.signum() == 0) continue;
@@ -178,6 +242,15 @@ public class Crypto {
         try {
             if (pubHex == null || pubHex.length() != 66 || rHex == null || rHex.length() != 64
                     || sHex == null || sHex.length() != 64 || digest == null || digest.length != 32) return false;
+            // Hex kanonik huruf kecil saja, sama seperti yang
+            // dihasilkan sign()/pubHex() dan diterima node: bentuk
+            // huruf besar tidak boleh jadi varian tx yang berbeda.
+            for (String h : new String[]{pubHex, rHex, sHex})
+                for (int i = 0; i < h.length(); i++) {
+                    char c = h.charAt(i);
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                        return false;
+                }
             BigInteger r = new BigInteger(rHex, 16), s = new BigInteger(sHex, 16);
             if (r.signum() <= 0 || r.compareTo(N) >= 0 || s.signum() <= 0
                     || s.compareTo(N.shiftRight(1)) > 0) return false;  // low-S

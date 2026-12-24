@@ -19,12 +19,17 @@ _cache = {}
 def _sha256d(b):
     return hashlib.sha256(hashlib.sha256(b).digest()).digest()
 
-def build_blocks(miner_addr, sink_addr, height=101, extra_txs=None):
-    """Blok 0..height. extra_txs: dict tinggi -> daftar tx sesudah coinbase."""
+def build_blocks(miner_addr, sink_addr, height=101, extra_txs=None, coinbase_to=None,
+                 prefix=None):
+    """Blok 0..height. extra_txs: dict tinggi -> daftar tx sesudah coinbase.
+    coinbase_to: dict tinggi -> penerima coinbase (menimpa miner/sink).
+    prefix: blok awal yang dipakai apa adanya (untuk fork dari titik bersama)."""
     extra_txs = extra_txs or {}
-    blocks = [genesis()]
-    for i in range(1, height + 1):
-        txs = [coinbase(miner_addr if i == 1 else sink_addr, i)] + list(extra_txs.get(i, []))
+    coinbase_to = coinbase_to or {}
+    blocks = copy.deepcopy(prefix) if prefix else [genesis()]
+    for i in range(len(blocks), height + 1):
+        recipient = coinbase_to.get(i, miner_addr if i == 1 else sink_addr)
+        txs = [coinbase(recipient, i)] + list(extra_txs.get(i, []))
         merkle = merkle_root(txs)
         ts = 1735689600 + 200 * i  # lambat: difficulty turun ke 3, tes cepat
         diff = next_difficulty(blocks)

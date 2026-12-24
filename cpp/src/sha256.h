@@ -55,11 +55,11 @@ struct Sha256 {
         uint8_t zero = 0;
         while (buflen != 56) { update(&zero, 1); len--; }
         uint8_t lb[8];
-        for (int i = 0; i < 8; i++) lb[i] = bits >> (56 - i*8);
+        for (int i = 0; i < 8; i++) lb[i] = (uint8_t)(bits >> (56 - i*8));
         // tulis panjang tanpa mengubah len
         memcpy(buf + 56, lb, 8); block(buf);
         std::vector<uint8_t> out(32);
-        for (int i = 0; i < 8; i++) for (int j = 0; j < 4; j++) out[i*4+j] = h[i] >> (24 - j*8);
+        for (int i = 0; i < 8; i++) for (int j = 0; j < 4; j++) out[i*4+j] = (uint8_t)(h[i] >> (24 - j*8));
         return out;
     }
 };

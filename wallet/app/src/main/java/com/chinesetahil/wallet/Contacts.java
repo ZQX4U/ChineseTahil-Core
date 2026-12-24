@@ -29,7 +29,7 @@ public class Contacts {
         java.util.regex.Pattern.compile("\\s+");
 
     static String cleanName(String name) {
-        if (name == null) return null;
+        if (name == null || name.length() > 1000) return null;
         String n = WHITESPACE.matcher(TAB_NL.matcher(name).replaceAll(" "))
             .replaceAll(" ").trim();
         if (n.isEmpty() || n.length() > MAX_NAME) return null;
@@ -39,14 +39,14 @@ public class Contacts {
     // null bila berhasil, pesan kesalahan bila ditolak.
     public String add(String name, String address) {
         String n = cleanName(name);
-        if (n == null) return "Masukkan nama kontak, maksimal " + MAX_NAME + " karakter.";
+        if (n == null) return I18n.t("contact_name_required", MAX_NAME);
         String a = address == null ? "" : address.trim();
-        if (!Crypto.validAddress(a)) return "Alamat CT kontak tidak valid.";
+        if (!Crypto.validAddress(a)) return I18n.t("contact_address_invalid");
         for (Entry e : list) {
-            if (e.address.equals(a)) return "Alamat ini sudah ada di kontak sebagai " + e.name + ".";
-            if (e.name.equalsIgnoreCase(n)) return "Nama kontak " + n + " sudah dipakai.";
+            if (e.address.equals(a)) return I18n.t("contact_already", e.name);
+            if (e.name.equalsIgnoreCase(n)) return I18n.t("contact_name_taken", n);
         }
-        if (list.size() >= MAX_CONTACTS) return "Kontak sudah penuh (" + MAX_CONTACTS + ").";
+        if (list.size() >= MAX_CONTACTS) return I18n.t("contacts_full", MAX_CONTACTS);
         list.add(new Entry(n, a));
         sort();
         return null;
@@ -89,6 +89,7 @@ public class Contacts {
             String line = nl < 0 ? stored.substring(start)
                                  : stored.substring(start, nl);
             scanned++;
+            if (line.length() > 512) { if (nl < 0) break; start = nl + 1; continue; }
             String[] f = line.split("\t", -1);
             if (f.length == 2) c.add(f[0], f[1]);
             if (nl < 0) break;

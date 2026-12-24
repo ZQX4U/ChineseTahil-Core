@@ -2,17 +2,22 @@
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Penjelajah Blok ChineseTahil</title>
 <style>
-*{box-sizing:border-box}
+*{box-sizing:border-box;font-style:normal}
 body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(900px 420px at 85% -80px,rgba(245,185,66,.13),transparent 60%),#100f0d;color:#f3efe6;padding:28px 18px 48px;line-height:1.5}
 .wrap{max-width:920px;margin:auto}
-header{display:flex;align-items:center;gap:16px;margin:6px 2px 22px}
+header{display:flex;align-items:center;gap:16px;margin:6px 2px 22px;flex-wrap:wrap}
 header img{width:84px;height:auto;flex:none;filter:drop-shadow(0 10px 22px rgba(0,0,0,.55))}
+.head-main{flex:1 1 260px;min-width:0}
 h1{font-size:30px;line-height:1.15;margin:0;font-weight:800;letter-spacing:-.02em}
 .gold{color:#f5b942}.sub{color:#a89f8d;font-size:15px}
 header .sub{margin-top:6px;max-width:36em}
 .live{display:inline-flex;align-items:center;gap:7px;margin-top:10px;padding:5px 12px;border:1px solid rgba(125,216,125,.35);border-radius:999px;font-size:13px;color:#a9e5a9}
 .live i{width:8px;height:8px;border-radius:50%;background:#7dd87d;animation:pulse 2s infinite}
 @keyframes pulse{50%{opacity:.35}}
+.langbar{display:flex;gap:4px;flex:none;align-self:flex-start;padding:4px;border:1px solid rgba(255,255,255,.12);border-radius:999px;background:rgba(255,255,255,.04)}
+.langbar button{padding:7px 14px;border-radius:999px;background:transparent;color:#a89f8d;font-size:14px;font-weight:700}
+.langbar button:hover{color:#f3efe6}
+.langbar button.active{background:#f5b942;color:#171207}
 .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-bottom:14px}
 @media(min-width:720px){.grid{grid-template-columns:repeat(4,1fr)}}
 .card{background:linear-gradient(160deg,rgba(255,255,255,.06),rgba(255,255,255,.025));border:1px solid rgba(255,255,255,.09);border-radius:22px;padding:20px;margin:0 0 14px}
@@ -23,9 +28,9 @@ header .sub{margin-top:6px;max-width:36em}
 h2{font-size:19px;margin:0 0 6px}
 .hint{color:#a89f8d;font-size:14px;margin:0 0 14px}
 .row{display:flex;gap:10px;flex-wrap:wrap}
-input{flex:1 1 240px;min-width:0;padding:14px 16px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:#171410;color:#fff;font-size:16px}
+input{flex:1 1 240px;min-width:0;padding:14px 16px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:#171410;color:#fff;font-size:16px;font-family:inherit}
 input::placeholder{color:#7c7462}
-button{padding:14px 22px;border:0;border-radius:14px;background:#f5b942;color:#171207;font-weight:750;font-size:16px;cursor:pointer}
+button{padding:14px 22px;border:0;border-radius:14px;background:#f5b942;color:#171207;font-weight:750;font-size:16px;cursor:pointer;font-family:inherit}
 button:active{transform:scale(.98)}
 #result{margin-top:14px}#result:empty{display:none}
 .chain{display:flex;align-items:stretch;gap:0;overflow-x:auto;padding:8px 2px 14px;scrollbar-width:thin}
@@ -43,121 +48,378 @@ button:active{transform:scale(.98)}
 .tx{border-top:1px solid rgba(255,255,255,.08);padding:12px 0 2px;margin-top:12px}
 .tx .amt{font-weight:750;color:#f5b942;font-size:17px}
 .tx .mono{margin-top:4px}
+.tx .note{color:#a89f8d;font-size:13px;margin-top:4px}
 .bar{height:10px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:10px}
 .bar i{display:block;height:100%;background:linear-gradient(90deg,#b97f1e,#f5b942);border-radius:99px}
 footer{color:#7c7462;font-size:13px;text-align:center;margin-top:28px}
 </style></head><body><div class="wrap">
 <header>
-<img src="/assets/ct-sycee.png" alt="Logo ChineseTahil">
-<div>
-<h1>ChineseTahil <span class="gold">Penjelajah Blok</span></h1>
-<div class="sub">Penjelajah blok jaringan ChineseTahil. Telusuri blok, transaksi, dan saldo alamat. ChineseTahil menggunakan mekanisme Proof of Work dengan suplai maksimum 1.000.000 CT.</div>
+<img id="logo" src="/assets/ct-sycee.png" alt="Logo ChineseTahil">
+<div class="head-main">
+<h1>ChineseTahil <span class="gold" data-i18n="explorerName">Penjelajah Blok</span></h1>
+<div class="sub" data-i18n="subtitle">Penjelajah blok jaringan ChineseTahil. Telusuri blok, transaksi, dan saldo alamat. ChineseTahil menggunakan mekanisme Proof of Work dengan suplai maksimum 1.000.000 CT.</div>
 <span class="live" id="live"><i></i><span id="livetxt">Menghubungkan ke node…</span></span>
+</div>
+<div class="langbar" role="group" data-i18n-aria="languageLabel" aria-label="Pilihan bahasa">
+<button type="button" data-lang="id" onclick="setLang('id')">ID</button>
+<button type="button" data-lang="en" onclick="setLang('en')">EN</button>
+<button type="button" data-lang="zh" onclick="setLang('zh')">中文</button>
 </div>
 </header>
 <div class="grid">
-<div class="card"><div class="label">Tinggi blok terakhir</div><div class="big" id="height">-</div><div class="small" id="lastwhen"></div></div>
-<div class="card"><div class="label">Suplai beredar</div><div class="big" id="supply">-</div><div class="small">dari suplai maksimum 1.000.000 CT</div></div>
-<div class="card"><div class="label">Total transaksi</div><div class="big" id="txcount">-</div><div class="small" id="txnote"></div></div>
-<div class="card"><div class="label">Imbalan per blok</div><div class="small" id="reward" style="font-size:17px;color:#d8d2c4">-</div><div class="small" id="halving"></div></div>
+<div class="card"><div class="label" data-i18n="heightLabel">Tinggi blok terakhir</div><div class="big" id="height">-</div><div class="small" id="lastwhen"></div></div>
+<div class="card"><div class="label" data-i18n="supplyLabel">Suplai beredar</div><div class="big" id="supply">-</div><div class="small" data-i18n="supplyMax">dari suplai maksimum 1.000.000 CT</div></div>
+<div class="card"><div class="label" data-i18n="txTotalLabel">Total transaksi</div><div class="big" id="txcount">-</div><div class="small" id="txnote"></div></div>
+<div class="card"><div class="label" data-i18n="rewardLabel">Imbalan per blok</div><div class="small" id="reward" style="font-size:17px;color:#d8d2c4">-</div><div class="small" id="halving"></div></div>
 </div>
 <div class="card">
-<h2>Pencarian</h2>
-<p class="hint">Masukkan nomor blok, hash blok, ID transaksi, atau alamat CT untuk melihat detailnya.</p>
-<div class="row"><input id="q" placeholder="Nomor blok, hash, ID transaksi, atau alamat CT" autocomplete="off"><button onclick="cari()">Cari</button></div>
+<h2 data-i18n="searchTitle">Pencarian</h2>
+<p class="hint" data-i18n="searchHint">Masukkan nomor blok, hash blok, ID transaksi, atau alamat CT untuk melihat detailnya.</p>
+<div class="row"><input id="q" data-i18n-placeholder="searchPlaceholder" placeholder="Nomor blok, hash, ID transaksi, atau alamat CT" autocomplete="off"><button onclick="cari()" data-i18n="searchBtn">Cari</button></div>
 <div id="result"></div>
 </div>
 <div class="card">
-<h2>Rantai blok</h2>
-<p class="hint">Blok terbaru ditampilkan di sisi kanan. Pilih blok untuk melihat detailnya.</p>
+<h2 data-i18n="chainTitle">Rantai blok</h2>
+<p class="hint" data-i18n="chainHint">Blok terbaru ditampilkan di sisi kanan. Pilih blok untuk melihat detailnya.</p>
 <div class="chain" id="chainviz"><div class="empty">Memuat data rantai blok…</div></div>
 <div class="small" id="diffnote"></div>
 </div>
 <div id="detail"></div>
 <div id="blocks"></div>
-<footer>ChineseTahil · Halving imbalan blok terjadi setiap 10.000 blok · Data ditampilkan langsung dari node jaringan</footer>
+<footer data-i18n="footer">ChineseTahil · Halving imbalan blok terjadi setiap 10.000 blok · Data ditampilkan langsung dari node jaringan</footer>
 </div><script>
+const I18N={
+ id:{
+  title:'Penjelajah Blok ChineseTahil',
+  logoAlt:'Logo ChineseTahil',
+  explorerName:'Penjelajah Blok',
+  subtitle:'Penjelajah blok jaringan ChineseTahil. Telusuri blok, transaksi, dan saldo alamat. ChineseTahil menggunakan mekanisme Proof of Work dengan suplai maksimum 1.000.000 CT.',
+  languageLabel:'Pilihan bahasa',
+  connecting:'Menghubungkan ke node…',
+  heightLabel:'Tinggi blok terakhir',
+  supplyLabel:'Suplai beredar',
+  supplyMax:'dari suplai maksimum 1.000.000 CT',
+  txTotalLabel:'Total transaksi',
+  rewardLabel:'Imbalan per blok',
+  searchTitle:'Pencarian',
+  searchHint:'Masukkan nomor blok, hash blok, ID transaksi, atau alamat CT untuk melihat detailnya.',
+  searchPlaceholder:'Nomor blok, hash, ID transaksi, atau alamat CT',
+  searchBtn:'Cari',
+  chainTitle:'Rantai blok',
+  chainHint:'Blok terbaru ditampilkan di sisi kanan. Pilih blok untuk melihat detailnya.',
+  loadingChain:'Memuat data rantai blok…',
+  footer:'ChineseTahil · Halving imbalan blok terjadi setiap 10.000 blok · Data ditampilkan langsung dari node jaringan',
+  genesisBlock:'Blok genesis',
+  txNoteCoinbase:'Termasuk transaksi coinbase',
+  txNoteGenesis:'Transaksi genesis',
+  halvingNext:'Halving berikutnya dalam {n} blok',
+  nodeActive:'Node aktif · Blok #{n}',
+  txCountOne:'{n} transaksi',
+  txCountMany:'{n} transaksi',
+  noBlocks:'Belum ada blok yang tersedia.',
+  difficultyNote:'Tingkat kesulitan saat ini: {d}. Target waktu blok adalah 60 detik.',
+  nodeUnreachable:'Node tidak dapat dihubungi',
+  chainLoadError:'Data rantai blok belum dapat dimuat. Silakan coba kembali beberapa saat lagi.',
+  blockTitle:'Blok #{n}',
+  blockHash:'Hash blok',
+  prevHash:'Hash blok sebelumnya',
+  merkleRoot:'Merkle root',
+  blockMeta:'Tingkat kesulitan {difficulty} · Nonce {nonce} · {txs}',
+  txId:'ID transaksi: {id}',
+  genesisBurnNote:'Imbalan genesis dibakar dan tidak termasuk dalam suplai beredar.',
+  enterQuery:'Masukkan kata kunci pencarian terlebih dahulu.',
+  blockNotFound:'Blok #{q} tidak ditemukan. Tinggi blok terakhir adalah #{height}.',
+  txInBlock:'Transaksi di blok #{n}',
+  checkingAddress:'Memeriksa alamat…',
+  notFound:'Data tidak ditemukan. Periksa kembali nomor blok, hash, ID transaksi, atau alamat yang dimasukkan.',
+  addressBalance:'Saldo alamat:',
+  spendable:'Saldo dapat digunakan: {amount}',
+  immature:'Saldo belum matang: {amount}',
+  balanceError:'Alamat belum dapat diperiksa saat ini. Silakan coba kembali beberapa saat lagi.',
+  balanceStale:'Saldo berubah karena blok baru atau reorg. Cari alamatnya lagi untuk saldo terbaru.'
+ },
+ en:{
+  title:'ChineseTahil Block Explorer',
+  logoAlt:'ChineseTahil logo',
+  explorerName:'Block Explorer',
+  subtitle:'The block explorer for the ChineseTahil network. Look up blocks, transactions, and address balances. ChineseTahil uses a Proof of Work mechanism with a maximum supply of 1,000,000 CT.',
+  languageLabel:'Language selection',
+  connecting:'Connecting to the node…',
+  heightLabel:'Latest block height',
+  supplyLabel:'Circulating supply',
+  supplyMax:'of a maximum supply of 1,000,000 CT',
+  txTotalLabel:'Total transactions',
+  rewardLabel:'Block reward',
+  searchTitle:'Search',
+  searchHint:'Enter a block number, block hash, transaction ID, or CT address to view its details.',
+  searchPlaceholder:'Block number, hash, transaction ID, or CT address',
+  searchBtn:'Search',
+  chainTitle:'Block chain',
+  chainHint:'The latest block is shown on the right. Select a block to view its details.',
+  loadingChain:'Loading block chain data…',
+  footer:'ChineseTahil · The block reward halving occurs every 10,000 blocks · Data is displayed directly from the network node',
+  genesisBlock:'Genesis block',
+  txNoteCoinbase:'Including coinbase transactions',
+  txNoteGenesis:'Genesis transaction',
+  halvingNext:'Next halving in {n} blocks',
+  nodeActive:'Node online · Block #{n}',
+  txCountOne:'{n} transaction',
+  txCountMany:'{n} transactions',
+  noBlocks:'No blocks are available yet.',
+  difficultyNote:'Current difficulty: {d}. The target block time is 60 seconds.',
+  nodeUnreachable:'The node cannot be reached',
+  chainLoadError:'Block chain data could not be loaded. Please try again shortly.',
+  blockTitle:'Block #{n}',
+  blockHash:'Block hash',
+  prevHash:'Previous block hash',
+  merkleRoot:'Merkle root',
+  blockMeta:'Difficulty {difficulty} · Nonce {nonce} · {txs}',
+  txId:'Transaction ID: {id}',
+  genesisBurnNote:'The genesis reward is burned and is not included in the circulating supply.',
+  enterQuery:'Please enter a search term first.',
+  blockNotFound:'Block #{q} was not found. The latest block height is #{height}.',
+  txInBlock:'Transaction in block #{n}',
+  checkingAddress:'Checking the address…',
+  notFound:'No matching data was found. Please check the block number, hash, transaction ID, or address you entered.',
+  addressBalance:'Address balance:',
+  spendable:'Spendable balance: {amount}',
+  immature:'Immature balance: {amount}',
+  balanceError:'The address could not be checked at this time. Please try again shortly.',
+  balanceStale:'The balance changed because of a new block or reorg. Search the address again for the latest balance.'
+ },
+ zh:{
+  title:'ChineseTahil 区块浏览器',
+  logoAlt:'ChineseTahil 标志',
+  explorerName:'区块浏览器',
+  subtitle:'ChineseTahil 网络的区块浏览器。查询区块、交易和地址余额。ChineseTahil 采用工作量证明（Proof of Work）机制，最大供应量为 1,000,000 CT。',
+  languageLabel:'语言选择',
+  connecting:'正在连接节点…',
+  heightLabel:'最新区块高度',
+  supplyLabel:'流通供应量',
+  supplyMax:'最大供应量为 1,000,000 CT',
+  txTotalLabel:'交易总数',
+  rewardLabel:'区块奖励',
+  searchTitle:'搜索',
+  searchHint:'输入区块编号、区块哈希、交易 ID 或 CT 地址以查看详情。',
+  searchPlaceholder:'区块编号、哈希、交易 ID 或 CT 地址',
+  searchBtn:'搜索',
+  chainTitle:'区块链',
+  chainHint:'最新区块显示在右侧。选择一个区块以查看其详情。',
+  loadingChain:'正在加载区块链数据…',
+  footer:'ChineseTahil · 区块奖励每 10,000 个区块减半 · 数据直接来自网络节点',
+  genesisBlock:'创世区块',
+  txNoteCoinbase:'包括 coinbase 交易',
+  txNoteGenesis:'创世交易',
+  halvingNext:'距离下一次减半还有 {n} 个区块',
+  nodeActive:'节点在线 · 区块 #{n}',
+  txCountOne:'{n} 笔交易',
+  txCountMany:'{n} 笔交易',
+  noBlocks:'暂无可用区块。',
+  difficultyNote:'当前难度：{d}。目标出块时间为 60 秒。',
+  nodeUnreachable:'无法连接节点',
+  chainLoadError:'无法加载区块链数据，请稍后重试。',
+  blockTitle:'区块 #{n}',
+  blockHash:'区块哈希',
+  prevHash:'前一区块哈希',
+  merkleRoot:'Merkle 根',
+  blockMeta:'难度 {difficulty} · Nonce {nonce} · {txs}',
+  txId:'交易 ID：{id}',
+  genesisBurnNote:'创世奖励已被销毁，不计入流通供应量。',
+  enterQuery:'请先输入搜索内容。',
+  blockNotFound:'未找到区块 #{q}。最新区块高度为 #{height}。',
+  txInBlock:'区块 #{n} 中的交易',
+  checkingAddress:'正在查询地址…',
+  notFound:'未找到相关数据，请检查您输入的区块编号、哈希、交易 ID 或地址。',
+  addressBalance:'地址余额：',
+  spendable:'可用余额：{amount}',
+  immature:'未成熟余额：{amount}',
+  balanceError:'目前无法查询该地址，请稍后重试。',
+  balanceStale:'余额已因新区块或重组而变化，请重新搜索该地址以查看最新余额。'
+ }
+};
+const LOCALES={id:'id-ID',en:'en-US',zh:'zh-CN'};
+const LANG_KEY='ct-explorer-lang';
+let LANG='id';
+try{const saved=localStorage.getItem(LANG_KEY);if(saved&&I18N[saved])LANG=saved}catch(e){}
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const t=(key,vars)=>{let s=(I18N[LANG]&&I18N[LANG][key])||I18N.id[key]||key;if(vars)for(const k in vars)s=s.split('{'+k+'}').join(esc(vars[k]));return s};
 const num=n=>Number.isFinite(Number(n))?Number(n):0;
-const fmt=n=>(num(n)/1000).toLocaleString('id-ID',{maximumFractionDigits:3})+' CT';
+const fmt=n=>(num(n)/1000).toLocaleString(LOCALES[LANG],{maximumFractionDigits:3})+' CT';
+const fmtInt=n=>num(n).toLocaleString(LOCALES[LANG]);
+const fmtDate=ts=>new Date(num(ts)*1000).toLocaleString(LOCALES[LANG]);
 const short=h=>{h=String(h||'');return h.length>18?h.slice(0,10)+'…'+h.slice(-6):h};
+const txCountText=n=>t(num(n)===1?'txCountOne':'txCountMany',{n:fmtInt(n)});
 let BLOCKS=[];
-function txHtml(t){
- return `<div class="tx"><span class="amt">${fmt(t.amount)}</span>
- <div class="mono">${esc(t.sender)} → ${esc(t.recipient)}</div>
- <div class="mono">ID transaksi: ${esc(short(t.txid))}</div></div>`;
+let CHAIN_STATE='loading';
+let DETAIL_INDEX=null;
+let DETAIL_HASH=null;
+let RESULT=null;
+function txHtml(tx,blockIndex){
+ const genesisBurn=num(blockIndex)===0&&tx.sender==='COINBASE';
+ return `<div class="tx"><span class="amt">${genesisBurn?fmt(0):fmt(tx.amount)}</span>
+ <div class="mono">${esc(tx.sender)} → ${esc(tx.recipient)}</div>
+ <div class="mono">${t('txId',{id:short(tx.txid)})}</div>${genesisBurn?`<div class="note">${t('genesisBurnNote')}</div>`:''}</div>`;
 }
 function blockHtml(x,title){
  return `<div class="card">
- <div class="block-head"><b>${esc(title||('Blok #'+num(x.index)))}</b><span class="when">${new Date(num(x.timestamp)*1000).toLocaleString('id-ID')}</span></div>
- <div class="kv"><div class="label">Hash blok</div><div class="mono">${esc(x.hash)}</div></div>
- <div class="kv"><div class="label">Hash blok sebelumnya</div><div class="mono">${esc(x.prev_hash)}</div></div>
- <div class="kv"><div class="label">Merkle root</div><div class="mono">${esc(x.merkle_root||'-')}</div></div>
- <div class="meta">Tingkat kesulitan ${num(x.difficulty)} · Nonce ${num(x.nonce).toLocaleString('id-ID')} · ${x.txs.length} transaksi</div>
- ${x.txs.map(txHtml).join('')}</div>`;
+ <div class="block-head"><b>${esc(title||t('blockTitle',{n:fmtInt(x.index)}))}</b><span class="when">${esc(fmtDate(x.timestamp))}</span></div>
+ <div class="kv"><div class="label">${t('blockHash')}</div><div class="mono">${esc(x.hash)}</div></div>
+ <div class="kv"><div class="label">${t('prevHash')}</div><div class="mono">${esc(x.prev_hash)}</div></div>
+ <div class="kv"><div class="label">${t('merkleRoot')}</div><div class="mono">${esc(x.merkle_root||'-')}</div></div>
+ <div class="meta">${t('blockMeta',{difficulty:fmtInt(x.difficulty),nonce:fmtInt(x.nonce),txs:txCountText(x.txs.length)})}</div>
+ ${x.txs.map(tx=>txHtml(tx,x.index)).join('')}</div>`;
+}
+const isHex64=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+function validChainShape(blocks){
+ // node jahat/rusak tidak boleh membuat explorer crash atau menampilkan
+ // angka palsu: bentuk, urutan index, dan tautan prev_hash wajib persis
+ if(!Array.isArray(blocks)||!blocks.length)return false;
+ return blocks.every((b,i)=>b&&typeof b==='object'
+  &&Number.isInteger(b.index)&&b.index===i
+  &&Number.isInteger(b.timestamp)&&b.timestamp>=0
+  &&Number.isInteger(b.nonce)&&b.nonce>=0
+  &&Number.isInteger(b.difficulty)&&b.difficulty>=3&&b.difficulty<=8
+  &&isHex64(b.hash)&&isHex64(b.prev_hash)&&isHex64(b.merkle_root)
+  &&(i===0||b.prev_hash===blocks[i-1].hash)
+  &&Array.isArray(b.txs)&&b.txs.length>=1&&b.txs.length<=100
+  &&b.txs.every(tx=>tx&&typeof tx==='object'
+   &&typeof tx.sender==='string'&&tx.sender.length<=128
+   &&typeof tx.recipient==='string'&&tx.recipient.length<=128
+   &&Number.isInteger(tx.amount)&&tx.amount>=0&&isHex64(tx.txid)));
+}
+function renderDetail(){
+ const el=document.getElementById('detail');
+ // terikat hash: sesudah reorg, blok pengganti di index sama bukan detail lama
+ const x=DETAIL_INDEX===null?null:BLOCKS.find(b=>num(b.index)===DETAIL_INDEX&&b.hash===DETAIL_HASH);
+ el.innerHTML=x?blockHtml(x):'';
+}
+function renderResult(){
+ const r=document.getElementById('result');
+ if(!RESULT){r.innerHTML='';return}
+ if(RESULT.type==='message'){r.textContent=t(RESULT.key);return}
+ if(RESULT.type==='block'){const x=BLOCKS.find(b=>num(b.index)===RESULT.index&&b.hash===RESULT.hash);
+  if(x){r.innerHTML=blockHtml(x)}else{r.textContent=t('notFound')}return}
+ if(RESULT.type==='blockNotFound'){r.textContent=t('blockNotFound',{q:RESULT.q,height:fmtInt(RESULT.height)});return}
+ if(RESULT.type==='tx'){
+  // cari ulang txid di rantai terkini: tx yatim sesudah reorg tidak tampil lagi
+  for(const b of BLOCKS){const tx=b.txs.find(x=>x.txid===RESULT.txid);
+   if(tx){r.innerHTML='<div class="card"><h2>'+t('txInBlock',{n:fmtInt(b.index)})+'</h2>'+txHtml(tx,b.index)+'</div>';return}}
+  r.textContent=t('notFound');return}
+ if(RESULT.type==='balance'){
+  const tip=BLOCKS[BLOCKS.length-1];
+  if(!tip||RESULT.tipHash!==tip.hash){r.textContent=t('balanceStale');return}
+  r.innerHTML=esc(t('addressBalance'))+' <b class="gold">'+fmt(RESULT.balance)+'</b><br><span class="sub">'
+   +t('spendable',{amount:fmt(RESULT.spendable)})+' · '+t('immature',{amount:fmt(RESULT.immature)})+'</span>';
+  return;
+ }
+ r.innerHTML='';
+}
+function renderDynamic(){
+ if(CHAIN_STATE==='loading'){
+  document.getElementById('livetxt').textContent=t('connecting');
+  document.getElementById('chainviz').innerHTML='<div class="empty">'+t('loadingChain')+'</div>';
+  return;
+ }
+ if(CHAIN_STATE==='error'){
+  document.getElementById('livetxt').textContent=t('nodeUnreachable');
+  ['height','supply','txcount','reward'].forEach(id=>document.getElementById(id).textContent='-');
+  ['lastwhen','txnote','halving','diffnote'].forEach(id=>document.getElementById(id).textContent='');
+  document.getElementById('chainviz').innerHTML='<div class="empty">'+t('chainLoadError')+'</div>';
+  document.getElementById('detail').innerHTML='';
+  document.getElementById('blocks').innerHTML='';
+  renderResult();
+  return;
+ }
+ const tip=BLOCKS[BLOCKS.length-1]||{index:0,txs:[],timestamp:0,difficulty:0};
+ let supply=0,txs=0;
+ BLOCKS.forEach(x=>x.txs.forEach(tx=>{txs++;if(tx.sender==='COINBASE'&&num(x.index)>0)supply+=num(tx.amount)}));
+ document.getElementById('height').textContent='#'+fmtInt(tip.index);
+ document.getElementById('lastwhen').textContent=BLOCKS.length>1?fmtDate(tip.timestamp):t('genesisBlock');
+ document.getElementById('supply').textContent=fmt(supply);
+ document.getElementById('txcount').textContent=fmtInt(txs);
+ document.getElementById('txnote').textContent=BLOCKS.length>1?t('txNoteCoinbase'):t('txNoteGenesis');
+ const era=Math.floor(num(tip.index)/10000);
+ const reward=era>=16?0:Math.floor(50000/Math.pow(2,era)); // sama seperti core: geser kanan integer
+ document.getElementById('reward').textContent=fmt(reward);
+ const left=10000-(num(tip.index)%10000);
+ document.getElementById('halving').textContent=t('halvingNext',{n:fmtInt(left)});
+ document.getElementById('livetxt').textContent=t('nodeActive',{n:fmtInt(tip.index)});
+ const viz=BLOCKS.slice(-12);
+ document.getElementById('chainviz').innerHTML=viz.map((x,i)=>
+  (i?'<div class="link">⛓</div>':'')+
+  `<button class="blk" onclick="showBlock(${num(x.index)})"><b>#${fmtInt(x.index)}</b><div class="h">${esc(short(x.hash))}</div><div class="n">${txCountText(x.txs.length)}</div></button>`
+ ).join('')||'<div class="empty">'+t('noBlocks')+'</div>';
+ document.getElementById('diffnote').textContent=t('difficultyNote',{d:fmtInt(tip.difficulty)});
+ document.getElementById('blocks').innerHTML=BLOCKS.slice().reverse().slice(0,20).map(x=>blockHtml(x)).join('');
+ renderDetail();
+ renderResult();
+}
+function applyLang(){
+ document.documentElement.lang=LANG==='zh'?'zh-CN':LANG;
+ document.title=t('title');
+ document.getElementById('logo').alt=t('logoAlt');
+ document.querySelectorAll('[data-i18n]').forEach(el=>{el.textContent=t(el.getAttribute('data-i18n'))});
+ document.querySelectorAll('[data-i18n-placeholder]').forEach(el=>{el.placeholder=t(el.getAttribute('data-i18n-placeholder'))});
+ document.querySelectorAll('[data-i18n-aria]').forEach(el=>{el.setAttribute('aria-label',t(el.getAttribute('data-i18n-aria')))});
+ document.querySelectorAll('.langbar button').forEach(btn=>{
+  const active=btn.getAttribute('data-lang')===LANG;
+  btn.classList.toggle('active',active);
+  btn.setAttribute('aria-pressed',active?'true':'false');
+ });
+ renderDynamic();
+}
+function setLang(lang){
+ if(!I18N[lang])return;
+ LANG=lang;
+ try{localStorage.setItem(LANG_KEY,lang)}catch(e){}
+ applyLang();
 }
 function showBlock(i){
+ DETAIL_INDEX=i;
  const x=BLOCKS.find(b=>num(b.index)===i);
- if(x)document.getElementById('detail').innerHTML=blockHtml(x);
+ DETAIL_HASH=x?x.hash:null;
+ renderDetail();
  document.getElementById('detail').scrollIntoView({behavior:'smooth',block:'start'});
 }
 async function load(){
  try{
   const d=await (await fetch('/chain')).json();
-  BLOCKS=Array.isArray(d.blocks)?d.blocks:[];
-  const tip=BLOCKS[BLOCKS.length-1]||{index:0,txs:[],timestamp:0};
-  let supply=0,txs=0;
-  BLOCKS.forEach(x=>x.txs.forEach(t=>{txs++;if(t.sender==='COINBASE'&&num(x.index)>0)supply+=num(t.amount)}));
-  document.getElementById('height').textContent='#'+num(tip.index);
-  document.getElementById('lastwhen').textContent=BLOCKS.length>1?new Date(num(tip.timestamp)*1000).toLocaleString('id-ID'):'Blok genesis';
-  document.getElementById('supply').textContent=fmt(supply);
-  document.getElementById('txcount').textContent=txs.toLocaleString('id-ID');
-  document.getElementById('txnote').textContent=BLOCKS.length>1?'Termasuk transaksi coinbase':'Transaksi genesis';
-  const era=Math.floor(num(tip.index)/10000);
-  const reward=50000/Math.pow(2,era);
-  document.getElementById('reward').textContent=fmt(reward);
-  const left=10000-(num(tip.index)%10000);
-  document.getElementById('halving').textContent='Halving berikutnya dalam '+left.toLocaleString('id-ID')+' blok';
-  document.getElementById('livetxt').textContent='Node aktif · Blok #'+num(tip.index);
-  const viz=BLOCKS.slice(-12);
-  document.getElementById('chainviz').innerHTML=viz.map((x,i)=>
-   (i?'<div class="link">⛓</div>':'')+
-   `<button class="blk" onclick="showBlock(${num(x.index)})"><b>#${num(x.index)}</b><div class="h">${esc(short(x.hash))}</div><div class="n">${x.txs.length} transaksi</div></button>`
-  ).join('')||'<div class="empty">Belum ada blok yang tersedia.</div>';
-  document.getElementById('diffnote').textContent='Tingkat kesulitan saat ini: '+num(tip.difficulty)+'. Target waktu blok adalah 60 detik.';
-  document.getElementById('blocks').innerHTML=BLOCKS.slice().reverse().slice(0,20).map(x=>blockHtml(x)).join('');
+  if(!d||!validChainShape(d.blocks))throw new Error('bentuk rantai tidak valid');
+  BLOCKS=d.blocks;
+  CHAIN_STATE='ok';
  }catch(e){
   BLOCKS=[];
-  document.getElementById('livetxt').textContent='Node tidak dapat dihubungi';
-  ['height','supply','txcount','reward'].forEach(id=>document.getElementById(id).textContent='-');
-  ['lastwhen','txnote','halving','diffnote'].forEach(id=>document.getElementById(id).textContent='');
-  document.getElementById('chainviz').innerHTML='<div class="empty">Data rantai blok belum dapat dimuat. Silakan coba kembali beberapa saat lagi.</div>';
-  document.getElementById('detail').innerHTML='';
-  document.getElementById('blocks').innerHTML='';
+  CHAIN_STATE='error';
+  DETAIL_INDEX=null;DETAIL_HASH=null;
+  if(RESULT&&['block','tx','balance'].includes(RESULT.type))RESULT=null;
  }
+ renderDynamic();
 }
 async function cari(){
  const q=document.getElementById('q').value.trim();
- const r=document.getElementById('result');
- if(!q){r.textContent='Masukkan kata kunci pencarian terlebih dahulu.';return}
- if(/^\d+$/.test(q)){
+ if(!q){RESULT={type:'message',key:'enterQuery'};renderResult();return}
+ const numeric=/^\d+$/.test(q);
+ if(numeric){
   const x=BLOCKS.find(b=>num(b.index)===Number(q));
-  r.innerHTML=x?blockHtml(x):'Blok #'+esc(q)+' tidak ditemukan. Tinggi blok terakhir adalah #'+num((BLOCKS[BLOCKS.length-1]||{}).index)+'.';
-  return;
+  if(x){RESULT={type:'block',index:num(x.index),hash:x.hash};renderResult();return}
+  // nomor blok tidak ada: lanjutkan ke hash/txid, awalan hash bisa
+  // kebetulan semua digit dan bukan nomor blok
  }
  const byHash=BLOCKS.find(b=>String(b.hash).startsWith(q.toLowerCase()));
- if(byHash){r.innerHTML=blockHtml(byHash);return}
+ if(byHash){RESULT={type:'block',index:num(byHash.index),hash:byHash.hash};renderResult();return}
  for(const b of BLOCKS){
-  const t=b.txs.find(t=>String(t.txid||'').startsWith(q.toLowerCase()));
-  if(t){r.innerHTML='<div class="card"><h2>Transaksi di blok #'+num(b.index)+'</h2>'+txHtml(t)+'</div>';return}
+  const tx=b.txs.find(tx=>String(tx.txid||'').startsWith(q.toLowerCase()));
+  if(tx){RESULT={type:'tx',index:num(b.index),txid:tx.txid};renderResult();return}
  }
- r.textContent='Memeriksa alamat…';
+ RESULT={type:'message',key:'checkingAddress'};renderResult();
  try{
   const d=await (await fetch('/balance/'+encodeURIComponent(q))).json();
-  if(d.error){r.textContent='Data tidak ditemukan. Periksa kembali nomor blok, hash, ID transaksi, atau alamat yang dimasukkan.';return}
-  r.innerHTML='Saldo alamat: <b class="gold">'+fmt(d.balance)+'</b><br><span class="sub">Saldo dapat digunakan: '+fmt(d.spendable||0)+' · Saldo belum matang: '+fmt(d.immature||0)+'</span>';
- }catch(e){r.textContent='Alamat belum dapat diperiksa saat ini. Silakan coba kembali beberapa saat lagi.'}
+  if(d.error){RESULT=numeric?{type:'blockNotFound',q:q,height:num((BLOCKS[BLOCKS.length-1]||{}).index)}:{type:'message',key:'notFound'};renderResult();return}
+  RESULT={type:'balance',balance:num(d.balance),spendable:num(d.spendable),immature:num(d.immature),tipHash:(BLOCKS[BLOCKS.length-1]||{}).hash};
+  renderResult();
+ }catch(e){RESULT={type:'message',key:'balanceError'};renderResult()}
 }
 document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')cari()});
+applyLang();
 load(); setInterval(load,15000);
 </script></body></html>

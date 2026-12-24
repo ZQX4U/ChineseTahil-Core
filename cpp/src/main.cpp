@@ -32,13 +32,29 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/file.h>
+#include <deque>
 #include <charconv>
 using namespace std;
 
 static const long long UNIT = 1000, REWARD = 50 * UNIT, HALVING = 10000;
 static const long long MAX_SUPPLY = 1000000LL * UNIT;
 static const long long COINBASE_MATURITY = 100;  // reward blok N baru bisa dibelanjakan di blok N+100 (seperti Bitcoin)
-static long long scheduled(long long h) { long long x = h / HALVING; return x < 16 ? (REWARD >> x) : 0; }
+static const size_t MAX_BLOCK_BYTES = 256 * 1024;  // sama seperti Python MAX_BLOCK_BYTES
+static const long long MEMPOOL_EXPIRY_SECONDS = 72 * 3600;
+// Format li -> CT persis integer (tanpa float: tampilan saldo tidak boleh membulat)
+static string fmtCT(long long li) {
+    bool neg = li < 0; unsigned long long v = neg ? -(unsigned long long)li : (unsigned long long)li;
+    string out = (neg ? "-" : "") + to_string(v / 1000);
+    unsigned long long frac = v % 1000;
+    if (frac) {
+        char b[8]; snprintf(b, sizeof(b), "%03llu", frac);
+        string f = b; while (!f.empty() && f.back() == '0') f.pop_back();
+        out += "." + f;
+    }
+    return out;
+}
+static long long scheduled(long long h) { if (h < 0) return 0; long long x = h / HALVING; return x < 16 ? (REWARD >> x) : 0; }
 static long long issuedBefore(long long h) {
     if (h <= 0) return 0;
     long long t = 0;
@@ -46,6 +62,7 @@ static long long issuedBefore(long long h) {
     return t + scheduled(h) * (h % HALVING);
 }
 static long long blockReward(long long h) {
+    if (h < 0) return 0;
     return max(0LL, min(scheduled(h), MAX_SUPPLY - issuedBefore(h)));
 }
 static string base58(const vector<uint8_t>& in) {
@@ -70,6 +87,21 @@ static string addressOf(const vector<uint8_t>& pub) {
 }
 struct Wallet {
     BIGNUM* priv = nullptr; vector<uint8_t> pub; string address;
+    Wallet() = default;
+    Wallet(const Wallet&) = delete;
+    Wallet& operator=(const Wallet&) = delete;
+    Wallet(Wallet&& o) noexcept : priv(o.priv), pub(move(o.pub)), address(move(o.address)) {
+        o.priv = nullptr;
+    }
+    Wallet& operator=(Wallet&& o) noexcept {
+        if (this != &o) {
+            BN_clear_free(priv);
+            priv = o.priv; o.priv = nullptr;
+            pub = move(o.pub); address = move(o.address);
+        }
+        return *this;
+    }
+    ~Wallet() { BN_clear_free(priv); }  // kunci privat dibersihkan dari memori
     static EC_GROUP* group() {
         static EC_GROUP* g = EC_GROUP_new_by_curve_name(NID_secp256k1);
         return g;
@@ -91,6 +123,7 @@ struct Wallet {
         w.derive(); return w;
     }
     string privHex() const { char* s = BN_bn2hex(priv); string out = s; OPENSSL_free(s);
+        for (char& c : out) c = (char)tolower((unsigned char)c);  // kanonik lowercase, sama Python
         if (out.size() > 64) return "";
         return string(64 - out.size(), '0') + out; }
     static bool validPrivHex(const string& hex) {
@@ -110,13 +143,39 @@ struct Tx {
     string sender, recipient; long long amount = 0, nonce = 0;
     string pubkey; vector<string> sig;
     static string esc(const string& v) {
+        // Sama seperti json.dumps Python (ensure_ascii): non-ASCII jadi \uXXXX,
+        // supaya byte kanonik digest/ukuran blok identik antar-implementasi.
         string out;
-        for (unsigned char c : v) {
-            if (c == '"' || c == '\\') { out += '\\'; out += (char)c; }
-            else if (c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
-            else out += (char)c;
+        for (size_t i = 0; i < v.size();) {
+            unsigned char c = v[i];
+            if (c == '"' || c == '\\') { out += '\\'; out += (char)c; i++; }
+            else if (c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; i++; }
+            else if (c < 0x80) { out += (char)c; i++; }
+            else {
+                int need = (c >= 0xF0) ? 3 : (c >= 0xE0) ? 2 : (c >= 0xC0) ? 1 : -1;
+                unsigned cp = need == 3 ? (c & 7) : need == 2 ? (c & 15) : need == 1 ? (c & 31) : c;
+                bool ok = need > 0 && i + (size_t)need < v.size();
+                if (ok) for (int k = 1; k <= need; k++) {
+                    unsigned char cc = v[i + k];
+                    if ((cc & 0xC0) != 0x80) { ok = false; break; }
+                    cp = (cp << 6) | (cc & 63);
+                }
+                if (!ok) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; i++; continue; }
+                i += need + 1;
+                char b[16];
+                if (cp < 0x10000) { snprintf(b, sizeof(b), "\\u%04x", cp); out += b; }
+                else {
+                    cp -= 0x10000;
+                    snprintf(b, sizeof(b), "\\u%04x\\u%04x", 0xD800 + (cp >> 10), 0xDC00 + (cp & 1023));
+                    out += b;
+                }
+            }
         }
         return out;
+    }
+    bool operator==(const Tx& o) const {
+        return sender == o.sender && recipient == o.recipient && amount == o.amount
+            && nonce == o.nonce && pubkey == o.pubkey && sig == o.sig;
     }
     string canonical(bool withSig) const {
         ostringstream o;
@@ -131,6 +190,15 @@ struct Tx {
     }
     string txid() const {
         return hexOf(sha256d(sender == "COINBASE" ? canonical(true) : canonical(false)));
+    }
+    // JSON kanonik tx utuh termasuk txid (untuk batas ukuran blok, sama Python)
+    string canonicalFull() const {
+        ostringstream o;
+        o << "{\"amount\":" << amount << ",\"nonce\":" << nonce << ",\"pubkey\":\"" << esc(pubkey)
+          << "\",\"recipient\":\"" << esc(recipient) << "\",\"sender\":\"" << esc(sender) << "\",\"sig\":[";
+        for (size_t i = 0; i < sig.size(); i++) o << (i ? "," : "") << "\"" << esc(sig[i]) << "\"";
+        o << "],\"txid\":\"" << txid() << "\"}";
+        return o.str();
     }
 };
 static Tx coinbase(const string& to, long long height) {
@@ -175,6 +243,22 @@ struct Block {
           << ",\"merkle_root\":\"" << Tx::esc(merkle) << "\",\"nonce\":" << nonce
           << ",\"prev_hash\":\"" << Tx::esc(prevHash) << "\",\"timestamp\":" << timestamp << "}";
         return hexOf(sha256d(o.str()));
+    }
+    bool operator==(const Block& o) const {
+        return index == o.index && timestamp == o.timestamp && nonce == o.nonce
+            && difficulty == o.difficulty && prevHash == o.prevHash && merkle == o.merkle
+            && hash == o.hash && txs == o.txs;
+    }
+    // Ukuran JSON kanonik blok utuh, persis len(canonical(block)) di Python
+    size_t canonicalSize() const {
+        ostringstream o;
+        o << "{\"difficulty\":" << difficulty << ",\"hash\":\"" << Tx::esc(hash)
+          << "\",\"index\":" << index << ",\"merkle_root\":\"" << Tx::esc(merkle)
+          << "\",\"nonce\":" << nonce << ",\"prev_hash\":\"" << Tx::esc(prevHash)
+          << "\",\"timestamp\":" << timestamp << ",\"txs\":[";
+        for (size_t i = 0; i < txs.size(); i++) o << (i ? "," : "") << txs[i].canonicalFull();
+        o << "]}";
+        return o.str().size();
     }
 };
 static Block genesis() {
@@ -224,6 +308,7 @@ static bool signTx(const Wallet& w, Tx& tx) {
     BN_bn2binpad(w.priv, bx.data(), 32);
     BIGNUM* zmod = BN_new(); BN_mod(zmod, z, order, ctx);
     BN_bn2binpad(zmod, bh.data(), 32);
+    BN_clear_free(zmod);
     vector<uint8_t> v(32, 0x01), k(32, 0x00), seed;
     seed.insert(seed.end(), v.begin(), v.end()); seed.push_back(0);
     seed.insert(seed.end(), bx.begin(), bx.end()); seed.insert(seed.end(), bh.begin(), bh.end());
@@ -231,36 +316,52 @@ static bool signTx(const Wallet& w, Tx& tx) {
     seed.clear(); seed.insert(seed.end(), v.begin(), v.end()); seed.push_back(1);
     seed.insert(seed.end(), bx.begin(), bx.end()); seed.insert(seed.end(), bh.begin(), bh.end());
     k = hmacSha256(k, seed); v = hmacSha256(k, v);
+    fill(bx.begin(), bx.end(), 0); fill(bh.begin(), bh.end(), 0);
+    fill(seed.begin(), seed.end(), 0);
     BIGNUM *r = BN_new(), *s = BN_new();
-    while (true) {
+    bool done = false;
+    while (!done) {
         v = hmacSha256(k, v);
         BIGNUM* nonceK = BN_bin2bn(v.data(), 32, nullptr);
+        EC_POINT* p = nullptr;
+        BIGNUM *x = nullptr, *y = nullptr, *kinv = nullptr, *tmp = nullptr, *half = nullptr;
         if (!BN_is_zero(nonceK) && BN_cmp(nonceK, order) < 0) {
-            EC_POINT* p = EC_POINT_new(Wallet::group());
+            p = EC_POINT_new(Wallet::group());
             EC_POINT_mul(Wallet::group(), p, nonceK, nullptr, nullptr, ctx);
-            BIGNUM *x = BN_new(), *y = BN_new();
+            x = BN_new(); y = BN_new();
             EC_POINT_get_affine_coordinates(Wallet::group(), p, x, y, ctx);
             BN_mod(r, x, order, ctx);
             if (!BN_is_zero(r)) {
-                BIGNUM *kinv = BN_mod_inverse(nullptr, nonceK, order, ctx);
-                BIGNUM *tmp = BN_new();
+                kinv = BN_mod_inverse(nullptr, nonceK, order, ctx);
+                tmp = BN_new();
                 BN_mod_mul(tmp, r, w.priv, order, ctx);
                 BN_mod_add(tmp, tmp, z, order, ctx);
-                BN_mod_mul(s, kinv, tmp, order, ctx);
-                if (!BN_is_zero(s)) {
-                    BIGNUM* half = BN_new(); BN_rshift1(half, order);
-                    if (BN_cmp(s, half) > 0) BN_sub(s, order, s); // low-S
+                if (kinv) BN_mod_mul(s, kinv, tmp, order, ctx);
+                if (kinv && !BN_is_zero(s)) {
+                    half = BN_new(); BN_rshift1(half, order);
+                    if (BN_cmp(s, half) > 0) BN_sub(s, order, s);  // low-S
                     char* rh = BN_bn2hex(r); char* sh = BN_bn2hex(s);
                     string rs = rh, ss = sh;
-                    tx.sig = {string(64 - rs.size(), '0') + rs, string(64 - ss.size(), '0') + ss};
+                    for (char& c : rs) c = (char)tolower((unsigned char)c);
+                    for (char& c : ss) c = (char)tolower((unsigned char)c);
+                    tx.sig = {string(64 - rs.size(), '0') + rs,
+                              string(64 - ss.size(), '0') + ss};
                     OPENSSL_free(rh); OPENSSL_free(sh);
-                    return true;
+                    done = true;
                 }
             }
         }
-        vector<uint8_t> retry = v; retry.push_back(0);
-        k = hmacSha256(k, retry); v = hmacSha256(k, v);
+        BN_clear_free(nonceK); BN_clear_free(x); BN_clear_free(y);
+        BN_clear_free(kinv); BN_clear_free(tmp); BN_clear_free(half);
+        EC_POINT_free(p);
+        if (!done) {
+            vector<uint8_t> retry = v; retry.push_back(0);
+            k = hmacSha256(k, retry); v = hmacSha256(k, v);
+        }
     }
+    fill(k.begin(), k.end(), 0); fill(v.begin(), v.end(), 0);
+    BN_clear_free(z); BN_clear_free(r); BN_clear_free(s); BN_CTX_free(ctx);
+    return true;
 }
 static bool verifyTx(const Tx& tx) {
     if (tx.sig.size() != 2 || !isHex(tx.sig[0], 64) || !isHex(tx.sig[1], 64)) return false;
@@ -300,7 +401,26 @@ static bool verifyTx(const Tx& tx) {
     return ok;
 }
 // ---- rantai persisten + mempool ----
+// Lock file antar-proses (node/miner/send berbagi data/): flock reentrant
+// per-thread supaya fungsi bersarang tidak deadlock pada fd sendiri.
+struct FileLock {
+    static thread_local int depth;
+    static thread_local int fd;
+    bool held = false;
+    FileLock() {
+        if (depth++ > 0) return;
+        mkdir("data", 0700);
+        fd = open("data/.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
+        if (fd >= 0) { flock(fd, LOCK_EX); held = true; }
+    }
+    ~FileLock() {
+        if (--depth == 0 && fd >= 0) { flock(fd, LOCK_UN); close(fd); fd = -1; }
+    }
+};
+thread_local int FileLock::depth = 0;
+thread_local int FileLock::fd = -1;
 static string chainPath() { return "data/chain.txt"; }
+static string mempoolPath() { return "data/mempool.txt"; }
 static string txLine(const Tx& t) {
     return t.sender + ">" + t.recipient + ":" + to_string(t.amount) + ":" + to_string(t.nonce)
         + ":" + (t.sig.size() == 2 ? t.sig[0] + "," + t.sig[1] : string(""))
@@ -327,55 +447,128 @@ static bool parseTx(const string& line, Tx& t) {
     t.pubkey = f[5];
     return true;
 }
-static vector<Block> loadChain() {
+enum LoadStatus { LOAD_OK, LOAD_MISSING, LOAD_CORRUPT };
+// File tidak ada = rantai genesis baru. File ada tapi rusak = CORRUPT:
+// pemanggil WAJIB berhenti dan mempertahankan file, jangan reset diam-diam
+// ke genesis lalu menimpa rantai asli (kehilangan blok/saldo).
+static LoadStatus loadChainFile(vector<Block>& blocks) {
+    struct stat st;
+    if (stat(chainPath().c_str(), &st) != 0)
+        return errno == ENOENT ? (blocks = {genesis()}, LOAD_MISSING) : LOAD_CORRUPT;
+    if (!S_ISREG(st.st_mode) || st.st_size > 100 * 1024 * 1024) return LOAD_CORRUPT;
     ifstream in(chainPath());
-    if (!in) return {genesis()};
-    in.seekg(0, ios::end);
-    if (in.tellg() > 100 * 1024 * 1024) return {genesis()};
-    in.seekg(0);
-    vector<Block> blocks; string line;
+    if (!in) return LOAD_CORRUPT;
+    blocks.clear(); string line;
     while (getline(in, line)) {
         if (line.empty()) continue;
-        if (line.size() > 1024 * 1024) return {genesis()};
+        if (line.size() > 1024 * 1024) return LOAD_CORRUPT;
         vector<string> f; string cur;
         for (char c : line) { if (c == '\t') { f.push_back(cur); cur.clear(); } else cur += c; }
         f.push_back(cur);
-        if (f.size() != 7) return {genesis()};
+        if (f.size() != 7) return LOAD_CORRUPT;
         Block b; long long diff;
         if (!parseLL(f[0], b.index) || !parseLL(f[3], b.nonce)
-            || !parseLL(f[5], b.timestamp) || !parseLL(f[6], diff)) return {genesis()};
+            || !parseLL(f[5], b.timestamp) || !parseLL(f[6], diff)) return LOAD_CORRUPT;
+        if (diff < 3 || diff > 8) return LOAD_CORRUPT;  // cegah truncasi cast int
         b.prevHash = f[1]; b.hash = f[2]; b.difficulty = (int)diff;
         string txs = f[4]; size_t pos = 0;
         while (true) {
             size_t semi = txs.find(';', pos);
             Tx t;
-            if (!parseTx(txs.substr(pos, semi - pos), t)) return {genesis()};
+            if (!parseTx(txs.substr(pos, semi - pos), t)) return LOAD_CORRUPT;
             b.txs.push_back(t);
-            if (b.txs.size() > 100) return {genesis()};
+            if (b.txs.size() > 100) return LOAD_CORRUPT;
             if (semi == string::npos) break;
             pos = semi + 1;
         }
         b.merkle = merkleRoot(b.txs);
         blocks.push_back(b);
-        if (blocks.size() > 1000000) return {genesis()};
+        if (blocks.size() > 1000000) return LOAD_CORRUPT;
     }
-    return blocks.empty() ? vector<Block>{genesis()} : blocks;
+    if (in.bad()) return LOAD_CORRUPT;
+    if (blocks.empty()) return LOAD_CORRUPT;  // file kosong bukan genesis sah
+    return LOAD_OK;
 }
-static void saveChain(const vector<Block>& blocks) {
+static bool writeAtomic(const string& path, const string& content) {
+    FileLock lock;
     mkdir("data", 0700);
-    string tmp = chainPath() + ".tmp";
-    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0) return;
-    FILE* out = fdopen(fd, "w");
-    for (auto& b : blocks) {
-        fprintf(out, "%lld\t%s\t%s\t%lld\t", b.index, b.prevHash.c_str(), b.hash.c_str(), b.nonce);
-        for (size_t i = 0; i < b.txs.size(); i++) fprintf(out, "%s%s", i ? ";" : "", txLine(b.txs[i]).c_str());
-        fprintf(out, "\t%lld\t%d\n", b.timestamp, b.difficulty);
+    string tmp = path + ".tmp." + to_string((long long)getpid());
+    unlink(tmp.c_str());
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) return false;
+    size_t off = 0;
+    while (off < content.size()) {
+        ssize_t n = write(fd, content.data() + off, content.size() - off);
+        if (n <= 0) { close(fd); unlink(tmp.c_str()); return false; }
+        off += (size_t)n;
     }
-    fflush(out); fsync(fileno(out)); fclose(out);
-    rename(tmp.c_str(), chainPath().c_str());  // atomik
+    if (fsync(fd) != 0 || close(fd) != 0) { unlink(tmp.c_str()); return false; }
+    if (rename(tmp.c_str(), path.c_str()) != 0) { unlink(tmp.c_str()); return false; }
     int dfd = open("data", O_DIRECTORY);
     if (dfd >= 0) { fsync(dfd); close(dfd); }
+    return true;
+}
+static bool saveChain(const vector<Block>& blocks) {
+    FileLock lock;
+    mkdir("data", 0700);
+    string tmp = chainPath() + ".tmp." + to_string((long long)getpid());
+    unlink(tmp.c_str());
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) { cerr << "GAGAL menyimpan rantai ke " << chainPath() << "\n"; return false; }
+    FILE* out = fdopen(fd, "w");
+    bool ok = out != nullptr;
+    if (ok) {
+        for (auto& b : blocks) {
+            fprintf(out, "%lld\t%s\t%s\t%lld\t", b.index, b.prevHash.c_str(),
+                    b.hash.c_str(), b.nonce);
+            for (size_t i = 0; i < b.txs.size(); i++)
+                fprintf(out, "%s%s", i ? ";" : "", txLine(b.txs[i]).c_str());
+            fprintf(out, "\t%lld\t%d\n", b.timestamp, b.difficulty);
+        }
+        ok = !ferror(out) && fflush(out) == 0 && fsync(fileno(out)) == 0;
+        if (fclose(out) != 0) ok = false;
+    } else close(fd);
+    if (!ok || rename(tmp.c_str(), chainPath().c_str()) != 0) {
+        unlink(tmp.c_str());
+        cerr << "GAGAL menyimpan rantai ke " << chainPath() << "\n";
+        return false;
+    }
+    int dfd = open("data", O_DIRECTORY);
+    if (dfd >= 0) { fsync(dfd); close(dfd); }
+    return true;
+}
+static bool writeMempoolFile(const vector<Tx>& txs) {
+    string content;
+    for (auto& t : txs) content += txLine(t) + "\n";
+    return writeAtomic(mempoolPath(), content);
+}
+static bool appendMempoolFile(const Tx& tx) {
+    FileLock lock;
+    mkdir("data", 0700);
+    int fd = open(mempoolPath().c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    if (fd < 0) return false;
+    string line = txLine(tx) + "\n";
+    bool ok = write(fd, line.data(), line.size()) == (ssize_t)line.size() && fsync(fd) == 0;
+    close(fd);
+    return ok;
+}
+// Baca tx mempool dari file (baris rusak dilewati, maks 10000 baris)
+static vector<Tx> readMempoolFile() {
+    vector<Tx> out;
+    ifstream mp(mempoolPath()); string line; int lines = 0;
+    while (getline(mp, line) && ++lines <= 10000) {
+        if (line.empty() || line.size() > 4096) continue;
+        Tx t; if (parseTx(line, t)) out.push_back(t);
+    }
+    return out;
+}
+struct FileStamp { long long sec = -1, nsec = -1, size = -1;
+    bool operator==(const FileStamp& o) const { return sec == o.sec && nsec == o.nsec && size == o.size; }
+    bool operator!=(const FileStamp& o) const { return !(*this == o); } };
+static FileStamp stampOf(const string& path) {
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return FileStamp{};
+    return { (long long)st.st_mtim.tv_sec, (long long)st.st_mtim.tv_nsec, (long long)st.st_size };
 }
 static map<string, long long> balances(const vector<Block>& blocks) {
     map<string, long long> bal;
@@ -417,7 +610,10 @@ static bool validAddress(const string& addr) {
     if(!equal(chk.begin(),chk.begin()+4,raw.begin()+20)) return false;
     return addr == "CT" + base58(raw);  // kanonik saja, sama seperti Python/wallet
 }
-static bool validateChain(const vector<Block>& blocks) {
+// trusted: blok awal yang PERSIS sama dengan rantai lokal tervalidasi;
+// lewati PoW/merkle/ECDSA-nya (anti DoS validasi ulang O(n) tiap blok baru,
+// sama seperti _trusted di Python), state saldo/nonce/maturity tetap dibangun.
+static bool validateChain(const vector<Block>& blocks, size_t trusted = 0) {
     if (blocks.empty() || blocks.size() > 1000000) return false;
     Block g=genesis();
     auto& g0 = blocks[0];
@@ -428,13 +624,32 @@ static bool validateChain(const vector<Block>& blocks) {
         || g0.txs[0].nonce!=0 || !g0.txs[0].pubkey.empty() || !g0.txs[0].sig.empty()) return false;
     map<string, long long> bal; map<string, long long> nonces; set<string> seenTxids;
     vector<tuple<long long,string,long long>> immature;  // (matang di, penerima, jumlah)
+    if (trusted > blocks.size()) trusted = blocks.size();
     for (size_t i = 0; i < blocks.size(); i++) {
         auto& b = blocks[i];
+        if (i < trusted) {
+            vector<tuple<long long,string,long long>> still;
+            for (auto& im : immature) {
+                if (get<0>(im) <= (long long)i) bal[get<1>(im)] += get<2>(im);
+                else still.push_back(im);
+            }
+            immature = still;
+            for (size_t j = 1; j < b.txs.size(); j++) {
+                bal[b.txs[j].sender] -= b.txs[j].amount;
+                bal[b.txs[j].recipient] += b.txs[j].amount;
+                nonces[b.txs[j].sender] = b.txs[j].nonce + 1;
+            }
+            for (auto& t : b.txs) seenTxids.insert(t.txid());
+            immature.emplace_back((long long)i + COINBASE_MATURITY,
+                                  b.txs[0].recipient, b.txs[0].amount);
+            continue;
+        }
         if (b.index != (long long)i) return false;
         if (i && b.prevHash != blocks[i-1].hash) return false;
         if (b.txs.empty() || b.txs.size()>100) return false;
         if (b.difficulty<3 || b.difficulty>8 || b.nonce<0 || b.timestamp<1735689600) return false;
         if (!isHex(b.prevHash,64) || !isHex(b.merkle,64) || !isHex(b.hash,64)) return false;
+        if (b.canonicalSize() > MAX_BLOCK_BYTES) return false;
         if (b.merkle != merkleRoot(b.txs)) return false;
         if (b.computeHash() != b.hash) return false;
         if (b.hash.rfind(string(b.difficulty, '0'), 0) != 0) return false;
@@ -443,7 +658,7 @@ static bool validateChain(const vector<Block>& blocks) {
             vector<long long> ts;
             for(size_t j=(i>11?i-11:0);j<i;j++) ts.push_back(blocks[j].timestamp);
             sort(ts.begin(),ts.end());
-            if (b.timestamp < ts[ts.size()/2]) return false;
+            if (b.timestamp <= ts[ts.size()/2]) return false;
         }
         if (b.timestamp > (long long)time(nullptr) + 7200) return false;
         if (b.txs[0].sender != "COINBASE" || !b.txs[0].pubkey.empty() || !b.txs[0].sig.empty()) return false;
@@ -466,9 +681,10 @@ static bool validateChain(const vector<Block>& blocks) {
             auto& t = b.txs[j];
             if (t.sender=="COINBASE" || !validAddress(t.sender) || !validAddress(t.recipient)) return false;
             if (t.amount<=0 || t.amount>MAX_SUPPLY || t.nonce<0) return false;
-            if (!verifyTx(t)) return false;
+            // cek murah (nonce/saldo) sebelum ECDSA mahal: anti amplifikasi DoS
             if (t.nonce != nonces[t.sender]) return false;
             if (bal[t.sender] < t.amount) return false;
+            if (!verifyTx(t)) return false;
             bal[t.sender] -= t.amount; bal[t.recipient]+=t.amount; nonces[t.sender]++;
         }
         immature.emplace_back((long long)i + COINBASE_MATURITY, b.txs[0].recipient, b.txs[0].amount);
@@ -477,8 +693,18 @@ static bool validateChain(const vector<Block>& blocks) {
 }
 static unsigned __int128 chainWork(const vector<Block>& blocks){
     unsigned __int128 w=0;
-    for(auto&b:blocks){ unsigned __int128 x=1; for(int i=0;i<b.difficulty;i++) x*=16; w+=x; }
+    for(auto&b:blocks){
+        if (b.difficulty < 3 || b.difficulty > 8) return 0;  // klaim difficulty liar bukan work
+        unsigned __int128 x=1; for(int i=0;i<b.difficulty;i++) x*=16; w+=x;
+    }
     return w;
+}
+static bool blockPowValid(const Block& b) {
+    return b.difficulty >= 3 && b.difficulty <= 8 && !b.txs.empty() && b.txs.size() <= 100
+        && isHex(b.prevHash,64) && isHex(b.merkle,64) && isHex(b.hash,64)
+        && b.canonicalSize() <= MAX_BLOCK_BYTES
+        && b.merkle == merkleRoot(b.txs) && b.computeHash() == b.hash
+        && b.hash.rfind(string(b.difficulty, '0'), 0) == 0;
 }
 
 // ---- JSON minimal (parser + serializer, kompatibel Python) ----
@@ -512,7 +738,8 @@ struct JsonParser {
         if(c=='{'){ i++; out.type=Json::OBJ; ws();
             if(i<s.size()&&s[i]=='}'){i++;return true;}
             while(true){ Json k; if(!parseDepth(k,depth+1)||k.type!=Json::STR) return false; ws();
-                if(i>=s.size()||s[i]!=':') return false; i++; Json v; if(!parseDepth(v,depth+1)) return false;
+                if(i>=s.size()||s[i]!=':') return false;
+                i++; Json v; if(!parseDepth(v,depth+1)) return false;
                 if(out.o.count(k.s)) return false;  // duplicate key ditolak
                 out.o[k.s]=v; ws(); if(i<s.size()&&s[i]==','){i++;continue;}
                 if(i<s.size()&&s[i]=='}'){i++;return true;} return false; }
@@ -541,24 +768,39 @@ struct JsonParser {
                         if(i+4>=s.size()) return false;
                         string hex=s.substr(i+1,4);
                         if(!isHex(hex,4)) return false;
-                        unsigned cp=stoul(hex,nullptr,16); i+=4;
-                        if(cp>=0xD800&&cp<=0xDFFF) return false;  // surrogate: tolak, cukup untuk alamat/hex
+                        unsigned cp=(unsigned)stoul(hex,nullptr,16); i+=4;
+                        if(cp>=0xD800&&cp<=0xDBFF){  // surrogate pair sah -> satu codepoint
+                            if(i+6>=s.size()||s[i+1]!='\\'||s[i+2]!='u') return false;
+                            string hex2=s.substr(i+3,4);
+                            if(!isHex(hex2,4)) return false;
+                            unsigned lo=(unsigned)stoul(hex2,nullptr,16);
+                            if(lo<0xDC00||lo>0xDFFF) return false;
+                            cp=0x10000+((cp-0xD800)<<10)+(lo-0xDC00); i+=6;
+                        } else if(cp>=0xDC00&&cp<=0xDFFF) return false;  // lone surrogate ditolak
                         if(cp<0x80) out.s+=(char)cp;
                         else if(cp<0x800){ out.s+=(char)(0xC0|(cp>>6)); out.s+=(char)(0x80|(cp&63)); }
-                        else { out.s+=(char)(0xE0|(cp>>12)); out.s+=(char)(0x80|((cp>>6)&63)); out.s+=(char)(0x80|(cp&63)); }
+                        else if(cp<0x10000){ out.s+=(char)(0xE0|(cp>>12)); out.s+=(char)(0x80|((cp>>6)&63)); out.s+=(char)(0x80|(cp&63)); }
+                        else { out.s+=(char)(0xF0|(cp>>18)); out.s+=(char)(0x80|((cp>>12)&63)); out.s+=(char)(0x80|((cp>>6)&63)); out.s+=(char)(0x80|(cp&63)); }
                     } else return false;
                     i++;
                 } else if(ch>=0x80){
-                    // validasi UTF-8 ketat: byte mentah invalid beda tafsir antar-implementasi
-                    int need = (ch>=0xF0)?3:(ch>=0xE0)?2:(ch>=0xC0)?1:-1;
+                    // UTF-8 ketat persis Python: tolak overlong, surrogate, >U+10FFFF
+                    int need = (ch>=0xF0&&ch<=0xF4)?3:(ch>=0xE0)?2:(ch>=0xC2)?1:-1;
                     if(need<0 || i+need>=s.size()) return false;
-                    for(int k=1;k<=need;k++)
-                        if(((unsigned char)s[i+k]&0xC0)!=0x80) return false;
+                    unsigned cp = need==3?(ch&7):need==2?(ch&15):(ch&31);
+                    for(int k=1;k<=need;k++){
+                        unsigned char cc=(unsigned char)s[i+k];
+                        if((cc&0xC0)!=0x80) return false;
+                        cp=(cp<<6)|(cc&63);
+                    }
+                    unsigned mincp = need==3?0x10000:need==2?0x800:0x80;
+                    if(cp<mincp||cp>0x10FFFF||(cp>=0xD800&&cp<=0xDFFF)) return false;
                     out.s+=s.substr(i,need+1); i+=need+1;
                 } else out.s+=s[i++];
                 if(out.s.size()>1024*1024) return false;
             }
-            if(i>=s.size()) return false; i++; return true;
+            if(i>=s.size()) return false;
+            i++; return true;
         }
         if(s.compare(i,4,"true")==0){i+=4;out=Json::boolean(true);return true;}
         if(s.compare(i,5,"false")==0){i+=5;out=Json::boolean(false);return true;}
@@ -575,6 +817,7 @@ struct JsonParser {
     }
 };
 static bool parseJson(const string& s, Json& out){
+    out = Json();  // objek bekas tidak boleh memicu duplicate-key palsu
     if(s.size()>10*1024*1024) return false;
     JsonParser p{s,0};
     if(!p.parse(out)) return false;
@@ -629,347 +872,851 @@ static Json chainToJson(const vector<Block>& blocks){
     Json arr; arr.type=Json::ARR; for(auto&b:blocks) arr.a.push_back(blockToJson(b)); return arr;
 }
 static bool chainFromJson(const Json& j, vector<Block>& blocks){
-    if(j.type!=Json::ARR || j.a.empty() || j.a.size()>1000000) return false; blocks.clear();
+    if(j.type!=Json::ARR || j.a.empty() || j.a.size()>1000000) return false;
+    blocks.clear();
     for(auto&bj:j.a){ Block b; if(!blockFromJson(bj,b)) return false; blocks.push_back(b); }
     return true;
 }
-// ---- state node bersama (P2P + HTTP satu port) ----
+// ---- state node bersama (P2P 8334 + API HTTP 8333 localhost) ----
 static mutex g_mu;
 static vector<Block> g_chain;
 static vector<Tx> g_mempool;
-static bool replaceChainLocked(const vector<Block>& cand){
-    size_t common=0;
-    while(common<g_chain.size()&&common<cand.size()&&g_chain[common].hash==cand[common].hash) common++;
-    if(g_chain.size()-common>100) return false;
-    if(chainWork(cand)>chainWork(g_chain) && validateChain(cand)){
-        g_chain=cand; saveChain(g_chain);
-        set<string> inc; for(auto&b:g_chain)for(auto&t:b.txs)inc.insert(t.txid());
-        vector<Tx> keep; for(auto&t:g_mempool) if(!inc.count(t.txid())) keep.push_back(t);
-        g_mempool=keep;
-        return true;
+static map<string, long long> g_mempoolSeen;  // txid -> waktu pertama terlihat
+static FileStamp g_chainStamp, g_mempoolStamp;
+static map<string, Block> g_orphans;          // hash -> blok induk belum dikenal
+static deque<string> g_orphanOrder;
+static int g_myP2pPort = 8334;
+enum TxResult { TX_OK, TX_REJECT, TX_SIG };
+static void broadcastTx(const Tx& tx, const string& excludeEndpoint);
+static void broadcastBlock(const Block& b, const string& excludeEndpoint);
+static bool replaceChainLocked(const vector<Block>& cand);
+static void tryOrphansLocked(const string& excludeEndpoint);
+
+// State pending: saldo matang di blok berikutnya + efek mempool berurutan
+static void pendingState(map<string,long long>& bal, map<string,long long>& nonces) {
+    bal = spendableBalances(g_chain, g_chain.back().index + 1);
+    nonces.clear();
+    for (auto& b : g_chain) for (auto& t : b.txs)
+        if (t.sender != "COINBASE") nonces[t.sender] = t.nonce + 1;
+    for (auto& t : g_mempool) {
+        bal[t.sender] -= t.amount; bal[t.recipient] += t.amount;
+        nonces[t.sender] = t.nonce + 1;
+    }
+}
+// Cek tx terhadap state; cek murah (skema/nonce/saldo) sebelum ECDSA mahal
+static TxResult checkTxState(const Tx& tx, map<string,long long>& bal,
+                             map<string,long long>& nonces) {
+    if (tx.sender == "COINBASE" || !validAddress(tx.sender) || !validAddress(tx.recipient))
+        return TX_REJECT;
+    if (tx.amount <= 0 || tx.amount > MAX_SUPPLY || tx.nonce < 0) return TX_REJECT;
+    if (tx.nonce != nonces[tx.sender] || bal[tx.sender] < tx.amount) return TX_REJECT;
+    if (!verifyTx(tx)) return TX_SIG;
+    return TX_OK;
+}
+static void pruneExpiredLocked() {
+    long long now = time(nullptr);
+    vector<Tx> keep; bool changed = false;
+    for (auto& t : g_mempool) {
+        auto it = g_mempoolSeen.find(t.txid());
+        long long seen = it == g_mempoolSeen.end() ? now : it->second;
+        if (now - seen <= MEMPOOL_EXPIRY_SECONDS) keep.push_back(t);
+        else { changed = true; g_mempoolSeen.erase(t.txid()); }
+    }
+    if (changed) {
+        g_mempool = keep;
+        writeMempoolFile(g_mempool);
+        g_mempoolStamp = stampOf(mempoolPath());
+    }
+}
+// Buang tx mempool yang jadi invalid (termasuk/sesudah reorg), tulis ulang file
+static void pruneMempoolLocked() {
+    set<string> included;
+    for (auto& b : g_chain) for (auto& t : b.txs) included.insert(t.txid());
+    map<string,long long> bal, nonces;
+    bal = spendableBalances(g_chain, g_chain.back().index + 1);
+    for (auto& b : g_chain) for (auto& t : b.txs)
+        if (t.sender != "COINBASE") nonces[t.sender] = t.nonce + 1;
+    vector<Tx> keep;
+    for (auto& t : g_mempool) {
+        if (included.count(t.txid())) { g_mempoolSeen.erase(t.txid()); continue; }
+        if (checkTxState(t, bal, nonces) == TX_OK) {
+            keep.push_back(t);
+            bal[t.sender] -= t.amount; bal[t.recipient] += t.amount;
+            nonces[t.sender] = t.nonce + 1;
+        } else g_mempoolSeen.erase(t.txid());
+    }
+    g_mempool = keep;
+    writeMempoolFile(g_mempool);
+    g_mempoolStamp = stampOf(mempoolPath());
+}
+static bool replaceChainLocked(const vector<Block>& cand) {
+    if (cand.empty() || cand.size() > 1000000) return false;
+    // Prefix bersama dari isi PERSIS sama, bukan cuma hash (hash tidak
+    // mencakup sig: prefix ber-hash sama tapi sig dirusak tidak dipercaya)
+    size_t common = 0;
+    while (common < g_chain.size() && common < cand.size()
+           && g_chain[common] == cand[common]) common++;
+    if (g_chain.size() - common > 100) return false;  // reorg terlalu dalam
+    if (chainWork(cand) <= chainWork(g_chain)) return false;  // fork choice: work terbesar
+    if (!validateChain(cand, common)) return false;
+    FileLock lock;
+    g_chain = cand;
+    saveChain(g_chain);
+    g_chainStamp = stampOf(chainPath());
+    pruneMempoolLocked();  // rollback nonce/saldo/maturity: tx basi dibuang
+    return true;
+}
+static TxResult addTxReasonLocked(const Tx& tx, bool persist = true) {
+    pruneExpiredLocked();
+    if (g_mempool.size() >= 1000) return TX_REJECT;
+    int mine = 0;
+    for (auto& t : g_mempool) {
+        if (t.txid() == tx.txid()) return TX_REJECT;  // replay/duplikat
+        if (t.sender == tx.sender) mine++;
+    }
+    if (mine >= 25) return TX_REJECT;  // kebijakan anti-spam per pengirim
+    map<string,long long> bal, nonces;
+    pendingState(bal, nonces);
+    TxResult r = checkTxState(tx, bal, nonces);
+    if (r != TX_OK) return r;
+    g_mempool.push_back(tx);
+    g_mempoolSeen[tx.txid()] = time(nullptr);
+    if (persist) {
+        appendMempoolFile(tx);
+        g_mempoolStamp = stampOf(mempoolPath());
+    }
+    return TX_OK;
+}
+static bool addTxLocked(const Tx& tx) { return addTxReasonLocked(tx) == TX_OK; }
+// Ambil rantai+mempool terbaru dari disk bila proses lain (miner/send)
+// mengubahnya; file korup/lebih ringan tidak menimpa state di memori.
+static void reloadLocked() {
+    if (stampOf(chainPath()) == g_chainStamp
+        && stampOf(mempoolPath()) == g_mempoolStamp) return;
+    FileLock lock;
+    bool adopted = false;
+    if (stampOf(chainPath()) != g_chainStamp) {
+        vector<Block> disk;
+        LoadStatus st = loadChainFile(disk);
+        g_chainStamp = stampOf(chainPath());
+        if (st == LOAD_OK) {
+            size_t common = 0;
+            while (common < g_chain.size() && common < disk.size()
+                   && g_chain[common] == disk[common]) common++;
+            if (chainWork(disk) >= chainWork(g_chain) && validateChain(disk, common)
+                && (disk.back().hash != g_chain.back().hash || disk.size() != g_chain.size())) {
+                g_chain = disk; adopted = true;
+            }
+        }
+    }
+    if (adopted) pruneMempoolLocked();
+    if (stampOf(mempoolPath()) != g_mempoolStamp) {
+        for (auto& t : readMempoolFile()) addTxReasonLocked(t, false);
+        pruneMempoolLocked();
+    }
+}
+static bool sendAll(int fd, const string& data) {
+    size_t off = 0;
+    while (off < data.size()) {
+        ssize_t n = send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
+        if (n <= 0) return false;
+        off += (size_t)n;
+    }
+    return true;
+}
+static const size_t MAX_MSG = 10 * 1024 * 1024;
+static mutex g_rate_mu;
+static map<string, pair<long long,int>> g_rate;
+static bool rateOk(const string& ip, int limit, int cost = 1) {
+    lock_guard<mutex> lock(g_rate_mu);
+    long long now = time(nullptr);
+    if (g_rate.size() > 10000) g_rate.clear();
+    auto& e = g_rate[ip];
+    if (now - e.first >= 60) e = {now, 0};
+    e.second += cost;
+    return e.second <= limit;
+}
+// P2P 8334 terpisah dari API HTTP 8333 (localhost belakang Caddy), gaya Bitcoin
+static const char* NETWORK_MAGIC = "CTAHIL";
+static const long long PROTOCOL_VERSION = 1;
+static mutex g_ban_mu;
+static map<string, pair<int,long long>> g_bans;  // ip -> (strikes, ban_until)
+static map<string,int> g_conn_per_ip;
+static set<string> g_peers;  // "host:port" peer langsung yang dikenal
+static set<string> g_relayed;
+static deque<string> g_relayedOrder;
+static bool isBanned(const string& ip) {
+    lock_guard<mutex> lock(g_ban_mu);
+    auto it = g_bans.find(ip);
+    return it != g_bans.end() && time(nullptr) < it->second.second;
+}
+static void strikePeer(const string& ip) {
+    lock_guard<mutex> lock(g_ban_mu);
+    if (g_bans.size() > 10000) g_bans.clear();
+    auto& e = g_bans[ip];
+    if (++e.first >= 3) { e.second = time(nullptr) + 600; e.first = 0; }
+}
+// Cap peer dikenal + diversitas /24 (anti eclipse); hanya peer langsung,
+// alamat gossip tidak otomatis disambungi (anti SSRF ke jaringan lokal)
+static bool addPeer(const string& host, long long port) {
+    if (host.empty() || host.size() > 64 || port < 1 || port > 65535) return false;
+    for (char c : host) if (!(isalnum((unsigned char)c) || c == '.' || c == '-' || c == '_'))
+        return false;
+    string ep = host + ":" + to_string(port);
+    lock_guard<mutex> lock(g_ban_mu);
+    if (g_peers.count(ep)) return true;
+    if (g_peers.size() >= 256) return false;
+    size_t dots = count(host.begin(), host.end(), '.');
+    if (dots == 3) {
+        string prefix = host.substr(0, host.rfind('.'));
+        int same = 0;
+        for (auto& x : g_peers) {
+            string h = x.substr(0, x.rfind(':'));
+            if (count(h.begin(), h.end(), '.') == 3
+                && h.substr(0, h.rfind('.')) == prefix) same++;
+        }
+        if (same >= 8) return false;
+    }
+    g_peers.insert(ep);
+    return true;
+}
+static Json versionMsg(int myPort) {
+    Json m; m.type = Json::OBJ;
+    lock_guard<mutex> lock(g_mu);
+    reloadLocked();
+    m.o["type"] = Json::str("version"); m.o["magic"] = Json::str(NETWORK_MAGIC);
+    m.o["version"] = Json::num(PROTOCOL_VERSION);
+    m.o["height"] = Json::num(g_chain.back().index);
+    m.o["tip"] = Json::str(g_chain.back().hash);
+    m.o["port"] = Json::num(myPort);
+    Json caps; caps.type = Json::ARR;
+    caps.a = {Json::str("range"), Json::str("peers"), Json::str("orphan")};
+    m.o["caps"] = caps;
+    return m;
+}
+static bool validVersion(const Json& m) {
+    auto *t = m.get("type"), *mg = m.get("magic"), *v = m.get("version"),
+         *h = m.get("height"), *tip = m.get("tip");
+    return t && t->type == Json::STR && t->s == "version"
+        && mg && mg->type == Json::STR && mg->s == NETWORK_MAGIC
+        && v && v->type == Json::NUM && v->n >= 1
+        && h && h->type == Json::NUM && h->n >= 0
+        && tip && tip->type == Json::STR && isHex(tip->s, 64);
+}
+enum MsgStatus { MSG_OK, MSG_EOF, MSG_BAD };
+static MsgStatus readLineMsgStatus(int fd, string& buf, Json& out) {
+    while (buf.find('\n') == string::npos) {
+        if (buf.size() > MAX_MSG) return MSG_BAD;
+        char tmp[65536]; ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) return MSG_EOF;
+        buf.append(tmp, n);
+    }
+    size_t pos = buf.find('\n');
+    string line = buf.substr(0, pos); buf.erase(0, pos + 1);
+    if (line.size() > MAX_MSG) return MSG_BAD;
+    out = Json();  // reset: parser menolak duplicate key pada objek bekas
+    return (parseJson(line, out) && out.type == Json::OBJ) ? MSG_OK : MSG_BAD;
+}
+static bool readLineMsg(int fd, string& buf, Json& out) {
+    return readLineMsgStatus(fd, buf, out) == MSG_OK;
+}
+static bool seenRelay(const string& key) {
+    lock_guard<mutex> lock(g_ban_mu);
+    if (g_relayed.count(key)) return true;
+    g_relayed.insert(key); g_relayedOrder.push_back(key);
+    while (g_relayedOrder.size() > 10000) {
+        g_relayed.erase(g_relayedOrder.front()); g_relayedOrder.pop_front();
     }
     return false;
 }
-static bool addTxLocked(const Tx& tx){
-    if(g_mempool.size()>=1000) return false;
-    int mine=0;
-    for(auto&t:g_mempool){ if(t.txid()==tx.txid()) return false; if(t.sender==tx.sender) mine++; }
-    if(mine>=25) return false;  // kebijakan anti-spam per pengirim
-    if(tx.sender=="COINBASE"||!validAddress(tx.sender)||!validAddress(tx.recipient)) return false;
-    if(tx.amount<=0||tx.amount>MAX_SUPPLY||!verifyTx(tx)) return false;
-    auto bal=spendableBalances(g_chain, g_chain.back().index + 1); map<string,long long> nonces;
-    for(auto&b:g_chain)for(auto&t:b.txs) if(t.sender!="COINBASE") nonces[t.sender]=t.nonce+1;
-    for(auto&t:g_mempool){ bal[t.sender]-=t.amount; bal[t.recipient]+=t.amount; nonces[t.sender]=t.nonce+1; }
-    if(tx.nonce!=nonces[tx.sender]||bal[tx.sender]<tx.amount) return false;
-    g_mempool.push_back(tx);
-    mkdir("data",0700);
-    int mfd=open("data/mempool.txt",O_WRONLY|O_CREAT|O_APPEND,0600);
-    if(mfd>=0){ string line=txLine(tx)+"\n"; (void)!write(mfd,line.data(),line.size()); fsync(mfd); close(mfd); }
-    return true;
+static void broadcastMsg(const string& line, const string& excludeEndpoint) {
+    vector<string> peers;
+    { lock_guard<mutex> lock(g_ban_mu); peers.assign(g_peers.begin(), g_peers.end()); }
+    if (peers.empty()) return;
+    thread([peers, line, excludeEndpoint] {
+        for (auto& ep : peers) {
+            if (ep == excludeEndpoint) continue;
+            size_t c = ep.rfind(':');
+            string host = ep.substr(0, c), port = ep.substr(c + 1);
+            addrinfo hints{}, *res = nullptr; hints.ai_socktype = SOCK_STREAM;
+            if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0) continue;
+            int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+            if (fd >= 0) {
+                timeval tv{5, 0};
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                if (connect(fd, res->ai_addr, res->ai_addrlen) == 0
+                    && sendAll(fd, versionMsg(g_myP2pPort).dump() + "\n")) {
+                    string buf; Json m;
+                    if (readLineMsg(fd, buf, m) && validVersion(m)
+                        && readLineMsg(fd, buf, m)) {
+                        auto* at = m.get("type"); auto* am = m.get("magic");
+                        if (at && at->s == "verack" && am && am->s == NETWORK_MAGIC)
+                            sendAll(fd, line + "\n");
+                    }
+                }
+                close(fd);
+            }
+            freeaddrinfo(res);
+        }
+    }).detach();
 }
-static bool sendAll(int fd,const string& data){
-    size_t off=0; while(off<data.size()){ ssize_t n=send(fd,data.data()+off,data.size()-off,MSG_NOSIGNAL);  // peer putus tidak membunuh node via SIGPIPE
-        if(n<=0) return false; off+=n; } return true;
+static void broadcastTx(const Tx& tx, const string& excludeEndpoint) {
+    if (seenRelay("tx:" + tx.txid())) return;
+    Json m; m.type = Json::OBJ;
+    m.o["type"] = Json::str("tx"); m.o["tx"] = txToJson(tx);
+    broadcastMsg(m.dump(), excludeEndpoint);
 }
-static const size_t MAX_MSG=10*1024*1024;
-static mutex g_rate_mu;
-static map<string,pair<long long,int>> g_rate;
-static bool rateOk(const string& ip,int limit){
-    lock_guard<mutex> lock(g_rate_mu);
-    long long now=time(nullptr);
-    if(g_rate.size()>10000) g_rate.clear();  // sebelum ambil referensi: clear membatalkan referensi (UB)
-    auto& e=g_rate[ip];
-    if(now-e.first>=60) e={now,0};
-    return ++e.second<=limit;
+static void broadcastBlock(const Block& b, const string& excludeEndpoint) {
+    if (seenRelay("block:" + b.hash)) return;
+    Json m; m.type = Json::OBJ;
+    m.o["type"] = Json::str("block"); m.o["block"] = blockToJson(b);
+    broadcastMsg(m.dump(), excludeEndpoint);
 }
-// P2P 8334 terpisah dari API HTTP 8333 (localhost belakang Caddy), gaya Bitcoin
-static const char* NETWORK_MAGIC="CTAHIL";
-static const long long PROTOCOL_VERSION=1;
-static mutex g_ban_mu;
-static map<string,pair<int,long long>> g_bans;  // ip -> (strikes, ban_until)
-static map<string,int> g_conn_per_ip;
-static set<string> g_peers;  // "host:port"
-static bool isBanned(const string& ip){
-    lock_guard<mutex> lock(g_ban_mu);
-    auto it=g_bans.find(ip);
-    return it!=g_bans.end() && time(nullptr)<it->second.second;
-}
-static void strikePeer(const string& ip){
-    lock_guard<mutex> lock(g_ban_mu);
-    auto& e=g_bans[ip];
-    if(++e.first>=3){ e.second=time(nullptr)+600; e.first=0; }
-    if(g_bans.size()>10000) g_bans.clear();
-}
-static Json versionMsg(int myPort){
-    Json m; m.type=Json::OBJ;
-    lock_guard<mutex> lock(g_mu);
-    m.o["type"]=Json::str("version"); m.o["magic"]=Json::str(NETWORK_MAGIC);
-    m.o["version"]=Json::num(PROTOCOL_VERSION);
-    m.o["height"]=Json::num(g_chain.back().index);
-    m.o["tip"]=Json::str(g_chain.back().hash);
-    m.o["port"]=Json::num(myPort);
-    return m;
-}
-static bool validVersion(const Json& m){
-    auto *t=m.get("type"),*mg=m.get("magic"),*v=m.get("version"),*h=m.get("height"),*tip=m.get("tip");
-    return t&&t->type==Json::STR&&t->s=="version"&&mg&&mg->type==Json::STR&&mg->s==NETWORK_MAGIC
-        &&v&&v->type==Json::NUM&&v->n>=1&&h&&h->type==Json::NUM&&h->n>=0
-        &&tip&&tip->type==Json::STR&&isHex(tip->s,64);
-}
-static bool readLineMsg(int fd,string& buf,Json& out){
-    while(buf.find('\n')==string::npos){
-        if(buf.size()>MAX_MSG) return false;
-        char tmp[65536]; ssize_t n=recv(fd,tmp,sizeof(tmp),0);
-        if(n<=0) return false;
-        buf.append(tmp,n);
+static void tryOrphansLocked(const string& excludeEndpoint) {
+    bool progress = true;
+    while (progress) {
+        progress = false;
+        for (auto it = g_orphans.begin(); it != g_orphans.end();) {
+            Block b = it->second;
+            bool known = false;
+            for (auto& x : g_chain) if (x.hash == b.hash) known = true;
+            if (known) { it = g_orphans.erase(it); continue; }
+            if (b.prevHash == g_chain.back().hash) {
+                vector<Block> cand = g_chain; cand.push_back(b);
+                if (replaceChainLocked(cand)) {
+                    it = g_orphans.erase(it);
+                    broadcastBlock(b, excludeEndpoint);
+                    progress = true;
+                    continue;
+                }
+            }
+            ++it;
+        }
     }
-    size_t pos=buf.find('\n');
-    string line=buf.substr(0,pos); buf.erase(0,pos+1);
-    if(line.size()>MAX_MSG) return false;
-    out=Json();  // reset: parser menolak duplicate key pada objek bekas
-    return parseJson(line,out)&&out.type==Json::OBJ;
 }
-static void handleP2P(int fd,const string& peerIp,int myPort){
-    timeval tv{10,0}; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
-    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
+static void storeOrphanLocked(const Block& b) {
+    if (g_orphans.count(b.hash)) return;
+    while (g_orphans.size() >= 64 && !g_orphanOrder.empty()) {
+        g_orphans.erase(g_orphanOrder.front());
+        g_orphanOrder.pop_front();
+    }
+    g_orphans[b.hash] = b;
+    g_orphanOrder.push_back(b.hash);
+}
+static void handleP2P(int fd, const string& peerIp, int myPort) {
+    timeval tv{10, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     string buf; Json msg;
-    if(!readLineMsg(fd,buf,msg)||!validVersion(msg)){ strikePeer(peerIp); close(fd); return; }
-    auto* pp=msg.get("port");
-    if(pp&&pp->type==Json::NUM&&pp->n>=1&&pp->n<=65535){
-        lock_guard<mutex> lock(g_ban_mu); g_peers.insert(peerIp+":"+to_string(pp->n));
+    if (!readLineMsg(fd, buf, msg) || !validVersion(msg)) {
+        strikePeer(peerIp); close(fd); return;
     }
-    sendAll(fd,versionMsg(myPort).dump()+"\n");
-    Json ack; ack.type=Json::OBJ; ack.o["type"]=Json::str("verack"); ack.o["magic"]=Json::str(NETWORK_MAGIC);
-    sendAll(fd,ack.dump()+"\n");
-    timeval tv2{30,0}; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv2,sizeof(tv2));
-    while(readLineMsg(fd,buf,msg)){
-        if(!rateOk(peerIp,60)){ strikePeer(peerIp); break; }
-        auto* type=msg.get("type"); string t=type?type->s:"";
-        bool known=true;
-        if(t=="ping"){
-            Json r; r.type=Json::OBJ; r.o["type"]=Json::str("pong"); sendAll(fd,r.dump()+"\n");
-        } else if(t=="get_chain"||t=="get_mempool"||t=="get_peers"){
-            Json r; r.type=Json::OBJ;
-            if(t=="get_chain"){ lock_guard<mutex> lock(g_mu);
-                r.o["type"]=Json::str("chain"); r.o["blocks"]=chainToJson(g_chain); }
-            else if(t=="get_mempool"){ lock_guard<mutex> lock(g_mu);
-                r.o["type"]=Json::str("mempool"); Json arr; arr.type=Json::ARR;
-                for(auto&tx:g_mempool) arr.a.push_back(txToJson(tx)); r.o["txs"]=arr; }
-            else { lock_guard<mutex> lock(g_ban_mu);
-                r.o["type"]=Json::str("peers"); Json arr; arr.type=Json::ARR;
-                for(auto&x:g_peers) arr.a.push_back(Json::str(x)); r.o["peers"]=arr; }
-            sendAll(fd,r.dump()+"\n");
-        } else if(t=="chain"||t=="mempool"||t=="tx"||t=="block"){
-            lock_guard<mutex> lock(g_mu);
-            if(t=="chain"){ vector<Block> cand; auto* bl=msg.get("blocks");
-                if(bl&&chainFromJson(*bl,cand)&&replaceChainLocked(cand))
-                    cout<<"[P2P] Rantai diperbarui ke tinggi "<<g_chain.back().index<<"\n"<<flush; }
-            else if(t=="mempool"){ auto* txs=msg.get("txs");
-                if(txs&&txs->type==Json::ARR&&txs->a.size()<=1000)
-                    for(auto&tj:txs->a){ Tx tx; if(txFromJson(tj,tx)) addTxLocked(tx); } }
-            else if(t=="tx"){ Tx tx; auto* tj=msg.get("tx");
-                if(tj&&txFromJson(*tj,tx)) addTxLocked(tx); }
-            else { Block b; auto* bj=msg.get("block");
-                if(bj&&blockFromJson(*bj,b)){ vector<Block> cand=g_chain; cand.push_back(b); replaceChainLocked(cand); } }
-        } else known=false;
-        if(!known){ strikePeer(peerIp); break; }
+    string endpoint = peerIp;
+    auto* pp = msg.get("port");
+    if (pp && pp->type == Json::NUM && addPeer(peerIp, pp->n))
+        endpoint = peerIp + ":" + to_string(pp->n);
+    sendAll(fd, versionMsg(myPort).dump() + "\n");
+    Json ack; ack.type = Json::OBJ;
+    ack.o["type"] = Json::str("verack"); ack.o["magic"] = Json::str(NETWORK_MAGIC);
+    sendAll(fd, ack.dump() + "\n");
+    timeval tv2{30, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof(tv2));
+    while (true) {
+        MsgStatus ms = readLineMsgStatus(fd, buf, msg);
+        if (ms == MSG_EOF) break;
+        if (ms == MSG_BAD) { strikePeer(peerIp); break; }  // payload rusak = misbehavior
+        auto* type = msg.get("type");
+        string t = (type && type->type == Json::STR) ? type->s : "";
+        if (!rateOk(peerIp, 60, t == "get_chain" ? 10 : 1)) {
+            strikePeer(peerIp); break;
+        }
+        bool ok = true; string reply;
+        if (t == "ping") {
+            Json r; r.type = Json::OBJ; r.o["type"] = Json::str("pong");
+            reply = r.dump();
+        } else if (t == "get_blocks") {
+            auto *from = msg.get("from"), *count = msg.get("count");
+            if (!from || !count || from->type != Json::NUM || count->type != Json::NUM
+                || from->n < 0 || count->n < 1 || count->n > 200) ok = false;
+            else {
+                lock_guard<mutex> lock(g_mu); reloadLocked();
+                Json r; r.type = Json::OBJ;
+                r.o["type"] = Json::str("blocks"); r.o["from"] = Json::num(from->n);
+                Json arr; arr.type = Json::ARR;
+                for (long long i = from->n;
+                     i < (long long)g_chain.size() && i < from->n + count->n; i++)
+                    arr.a.push_back(blockToJson(g_chain[(size_t)i]));
+                r.o["blocks"] = arr;
+                r.o["height"] = Json::num(g_chain.back().index);
+                reply = r.dump();
+            }
+        } else if (t == "get_chain" || t == "get_mempool" || t == "get_peers") {
+            Json r; r.type = Json::OBJ;
+            if (t == "get_peers") {
+                lock_guard<mutex> lock(g_ban_mu);
+                r.o["type"] = Json::str("peers"); Json arr; arr.type = Json::ARR;
+                for (auto& x : g_peers) arr.a.push_back(Json::str(x));
+                r.o["peers"] = arr;
+            } else {
+                lock_guard<mutex> lock(g_mu); reloadLocked();
+                if (t == "get_chain") {
+                    r.o["type"] = Json::str("chain");
+                    r.o["blocks"] = chainToJson(g_chain);
+                } else {
+                    r.o["type"] = Json::str("mempool"); Json arr; arr.type = Json::ARR;
+                    for (auto& tx : g_mempool) arr.a.push_back(txToJson(tx));
+                    r.o["txs"] = arr;
+                }
+            }
+            reply = r.dump();
+        } else if (t == "chain") {
+            auto* bl = msg.get("blocks");
+            if (!bl || bl->type != Json::ARR) ok = false;
+            else {
+                vector<Block> cand;
+                lock_guard<mutex> lock(g_mu); reloadLocked();
+                if (chainFromJson(*bl, cand) && replaceChainLocked(cand)) {
+                    cout << "[P2P] Rantai diperbarui ke tinggi "
+                         << g_chain.back().index << "\n" << flush;
+                    broadcastBlock(g_chain.back(), endpoint);
+                    tryOrphansLocked(endpoint);
+                }
+            }
+        } else if (t == "mempool") {
+            auto* txs = msg.get("txs");
+            if (!txs || txs->type != Json::ARR || txs->a.size() > 1000) ok = false;
+            else {
+                lock_guard<mutex> lock(g_mu); reloadLocked();
+                int bad = 0;
+                for (auto& tj : txs->a) {
+                    Tx tx;
+                    if (!txFromJson(tj, tx)) { if (++bad > 5) { ok = false; break; } continue; }
+                    TxResult r = addTxReasonLocked(tx);
+                    if (r == TX_OK) broadcastTx(tx, endpoint);
+                    else if (r == TX_SIG && ++bad > 5) { ok = false; break; }
+                }
+            }
+        } else if (t == "tx") {
+            Tx tx; auto* tj = msg.get("tx");
+            if (!tj || !txFromJson(*tj, tx)) ok = false;
+            else {
+                lock_guard<mutex> lock(g_mu); reloadLocked();
+                TxResult r = addTxReasonLocked(tx);
+                if (r == TX_OK) broadcastTx(tx, endpoint);
+                else if (r == TX_SIG) ok = false;  // sig rusak = misbehavior
+            }
+        } else if (t == "block") {
+            Block b; auto* bj = msg.get("block");
+            if (!bj || !blockFromJson(*bj, b)) ok = false;
+            else {
+                lock_guard<mutex> lock(g_mu); reloadLocked();
+                bool known = false, parentKnown = false;
+                for (auto& x : g_chain) {
+                    if (x.hash == b.hash) known = true;
+                    if (x.hash == b.prevHash) parentKnown = true;
+                }
+                if (known) { /* sudah punya */ }
+                else if (b.prevHash != g_chain.back().hash) {
+                    if (!blockPowValid(b)) ok = false;
+                    else if (!parentKnown) storeOrphanLocked(b);
+                } else {
+                    vector<Block> cand = g_chain; cand.push_back(b);
+                    if (replaceChainLocked(cand)) {
+                        broadcastBlock(b, endpoint);
+                        tryOrphansLocked(endpoint);
+                    } else if (!blockPowValid(b)) ok = false;
+                }
+            }
+        } else ok = false;  // tipe pesan asing
+        if (!reply.empty()) sendAll(fd, reply + "\n");
+        if (!ok) { strikePeer(peerIp); break; }
     }
     close(fd);
 }
-static void handleConn(int fd, const string& peerIp){
-    timeval tv{10,0}; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
-    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
+static void handleConn(int fd, const string& peerIp) {
+    // API HTTP saja (localhost belakang Caddy); JSON mentah tanpa handshake
+    // tidak dilayani di port ini, P2P wajib lewat 8334 bermagic.
+    timeval tv{10, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     string data; char buf[65536];
-    // baca sampai header HTTP lengkap / baris JSON lengkap / body cukup
-    size_t contentLen=0; bool isHttp=false, decided=false;
-    while(data.size()<=MAX_MSG){
-        ssize_t n=recv(fd,buf,sizeof(buf),0);
-        if(n<=0) break;
-        data.append(buf,n);
-        if(!decided && data.size()>=4){ isHttp = data.rfind("GET ",0)==0||data.rfind("POST",0)==0; decided=true; }
-        if(isHttp){
-            size_t hp=data.find("\r\n\r\n");
-            if(hp!=string::npos){
-                string head=data.substr(0,hp);
-                if(hp>16384){ close(fd); return; }
-                // tolak request smuggling: chunked / Content-Length ganda
-                string low=head;
-                for(char& ch: low) ch=tolower((unsigned char)ch);
-                if(low.find("transfer-encoding:")!=string::npos){ close(fd); return; }
-                size_t firstCl=low.find("content-length:");
-                if(firstCl!=string::npos && low.find("content-length:",firstCl+1)!=string::npos){
-                    close(fd); return;
-                }
-                size_t cp=head.find("Content-Length:");
-                if(cp==string::npos) cp=head.find("content-length:");
-                if(cp!=string::npos){
-                    string v=head.substr(cp+15, head.find("\r\n",cp)-cp-15);
-                    long long parsed;
-                    size_t b=v.find_first_not_of(" \t"), e2=v.find_last_not_of(" \t\r");
-                    if(b==string::npos||!parseLL(v.substr(b,e2-b+1),parsed)||parsed<0||parsed>256*1024){
-                        close(fd); return;
-                    }
-                    contentLen=(size_t)parsed;
-                }
-                if(data.size()>=hp+4+contentLen) break;
-            }
-        } else if(data.find('\n')!=string::npos) break;
-    }
-    if(data.size()>MAX_MSG){ close(fd); return; }
-    if(isHttp){
-        istringstream hs(data); string method,path; hs>>method>>path;
-        size_t hp=data.find("\r\n\r\n");
-        string body=hp==string::npos?"":data.substr(hp+4);
-        Json resp; resp.type=Json::OBJ; int code=200;
-        if(!rateOk(peerIp, method=="POST"?60:300)){
-            resp.o["ok"]=Json::boolean(false); code=429;
-            string payload=resp.dump();
-            ostringstream out;
-            out<<"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: "
-               <<payload.size()<<"\r\nConnection: close\r\n\r\n"<<payload;
-            sendAll(fd,out.str()); close(fd); return;
+    size_t contentLen = 0, headerEnd = string::npos;
+    while (data.size() <= MAX_MSG) {
+        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) { close(fd); return; }
+        data.append(buf, n);
+        size_t hp = data.find("\r\n\r\n");
+        if (hp == string::npos) {
+            if (data.size() > 16384) { close(fd); return; }  // header raksasa
+            continue;
         }
+        if (hp > 16384) { close(fd); return; }
+        headerEnd = hp;
+        string low = data.substr(0, hp);
+        for (char& ch : low) ch = (char)tolower((unsigned char)ch);
+        if (low.find("transfer-encoding:") != string::npos) { close(fd); return; }
+        size_t firstCl = low.find("content-length:");
+        if (firstCl != string::npos
+            && low.find("content-length:", firstCl + 1) != string::npos) {
+            close(fd); return;  // Content-Length ganda = request smuggling
+        }
+        if (firstCl != string::npos) {
+            size_t eol = low.find("\r\n", firstCl);
+            string v = low.substr(firstCl + 15,
+                                  (eol == string::npos ? hp : eol) - firstCl - 15);
+            size_t b = v.find_first_not_of(" \t"), e2 = v.find_last_not_of(" \t\r");
+            long long parsed;
+            if (b == string::npos || !parseLL(v.substr(b, e2 - b + 1), parsed)
+                || parsed < 0 || parsed > 256 * 1024) { close(fd); return; }
+            contentLen = (size_t)parsed;
+        }
+        if (data.size() >= hp + 4 + contentLen) break;
+    }
+    if (headerEnd == string::npos || data.size() > MAX_MSG) { close(fd); return; }
+    istringstream hs(data.substr(0, headerEnd));
+    string method, path, proto; hs >> method >> path >> proto;
+    static const set<string> METHODS = {"GET","POST","PUT","DELETE","PATCH","OPTIONS","HEAD"};
+    if (!METHODS.count(method) || path.empty() || path[0] != '/'
+        || proto.rfind("HTTP/", 0) != 0) { close(fd); return; }
+    path = path.substr(0, path.find('?'));  // query string diabaikan, sama Python
+    string body = data.substr(headerEnd + 4, contentLen);
+    Json resp; resp.type = Json::OBJ; int code = 200;
+    if (!rateOk(peerIp, method == "POST" ? 60 : 300)) {
+        resp.o["ok"] = Json::boolean(false); code = 429;
+    } else {
         lock_guard<mutex> lock(g_mu);
-        if(method=="GET"&&path=="/chain"){
-            resp.o["blocks"]=chainToJson(g_chain); resp.o["height"]=Json::num(g_chain.back().index);
-        } else if(method=="GET"&&path.rfind("/balance/",0)==0){
-            string addr=path.substr(9);
-            if(!validAddress(addr)){ resp.o["ok"]=Json::boolean(false); code=400; }
+        reloadLocked();
+        if (method == "GET" && path == "/chain") {
+            resp.o["blocks"] = chainToJson(g_chain);
+            resp.o["height"] = Json::num(g_chain.back().index);
+        } else if (method == "GET" && path.rfind("/balance/", 0) == 0) {
+            string addr = path.substr(9);
+            if (!validAddress(addr)) { resp.o["ok"] = Json::boolean(false); code = 400; }
             else {
                 long long total = balances(g_chain)[addr];
-                long long spendable = spendableBalances(g_chain, g_chain.back().index + 1)[addr];
+                long long spendableChain =
+                    spendableBalances(g_chain, g_chain.back().index + 1)[addr];
+                long long spendable = spendableChain;
                 for (auto& t : g_mempool) if (t.sender == addr) spendable -= t.amount;
-                resp.o["balance"]=Json::num(total);
-                resp.o["spendable"]=Json::num(max(0LL, spendable));
-                resp.o["immature"]=Json::num(max(0LL, total - spendableBalances(g_chain, g_chain.back().index + 1)[addr]));
-                resp.o["maturity_blocks"]=Json::num(COINBASE_MATURITY);
-                resp.o["height"]=Json::num(g_chain.back().index);
+                resp.o["balance"] = Json::num(total);
+                resp.o["spendable"] = Json::num(max(0LL, spendable));
+                resp.o["immature"] = Json::num(max(0LL, total - spendableChain));
+                resp.o["maturity_blocks"] = Json::num(COINBASE_MATURITY);
+                resp.o["height"] = Json::num(g_chain.back().index);
             }
-        } else if(method=="GET"){
-            resp.o["service"]=Json::str("ChineseTahil"); resp.o["height"]=Json::num(g_chain.back().index);
-        } else if(method=="POST"&&path=="/tx"){
-            Json j; Tx t; bool ok=parseJson(body,j)&&txFromJson(j,t)&&addTxLocked(t);
-            resp.o["ok"]=Json::boolean(ok);
-        } else if(method=="POST"&&path=="/block"){
-            Json j; Block b; bool ok=false;
-            if(parseJson(body,j)&&blockFromJson(j,b)){
-                vector<Block> cand=g_chain; cand.push_back(b);
-                ok=validateChain(cand);
-                if(ok){ g_chain=cand; saveChain(g_chain);
-                    set<string> inc; for(auto&t:b.txs)inc.insert(t.txid());
-                    vector<Tx> keep; for(auto&t:g_mempool) if(!inc.count(t.txid())) keep.push_back(t);
-                    g_mempool=keep; }
+        } else if (method == "GET" && (path == "/" || path == "/explorer")) {
+            resp.o["service"] = Json::str("ChineseTahil");
+            resp.o["height"] = Json::num(g_chain.back().index);
+        } else if (method == "POST" && path == "/tx") {
+            Json j; Tx t;
+            bool ok = parseJson(body, j) && txFromJson(j, t)
+                && addTxReasonLocked(t) == TX_OK;
+            if (ok) broadcastTx(t, "");
+            resp.o["ok"] = Json::boolean(ok);
+        } else if (method == "POST" && path == "/block") {
+            Json j; Block b; bool ok = false;
+            if (parseJson(body, j) && blockFromJson(j, b)) {
+                vector<Block> cand = g_chain; cand.push_back(b);
+                ok = replaceChainLocked(cand);
+                if (ok) { broadcastBlock(b, ""); tryOrphansLocked(""); }
             }
-            resp.o["ok"]=Json::boolean(ok); resp.o["height"]=Json::num(g_chain.back().index);
-        } else { resp.o["ok"]=Json::boolean(false); code=404; }
-        string payload=resp.dump();
-        ostringstream out;
-        out<<"HTTP/1.1 "<<code<<(code==200?" OK":code==400?" Bad Request":" Not Found")
-           <<"\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n"
-           <<"Content-Length: "<<payload.size()<<"\r\nConnection: close\r\n\r\n"<<payload;
-        sendAll(fd,out.str());
-    } else {
-        if(!rateOk(peerIp,60)){ close(fd); return; }  // P2P juga dibatasi, bukan cuma HTTP
-        Json msg;
-        if(parseJson(data,msg)){
-            auto* type=msg.get("type");
-            string t=type?type->s:"";
-            lock_guard<mutex> lock(g_mu);
-            if(t=="get_chain"){
-                Json resp; resp.type=Json::OBJ; resp.o["type"]=Json::str("chain");
-                resp.o["blocks"]=chainToJson(g_chain);
-                sendAll(fd,resp.dump()+"\n");
-            } else if(t=="chain"){
-                vector<Block> cand; auto* bl=msg.get("blocks");
-                if(bl&&chainFromJson(*bl,cand)&&replaceChainLocked(cand))
-                    cout<<"[P2P] Rantai diperbarui ke tinggi "<<g_chain.back().index<<"\n"<<flush;
-            } else if(t=="tx"){
-                Tx tx; auto* tj=msg.get("tx");
-                if(tj&&txFromJson(*tj,tx)) addTxLocked(tx);
-            } else if(t=="block"){
-                Block b; auto* bj=msg.get("block");
-                if(bj&&blockFromJson(*bj,b)){ vector<Block> cand=g_chain; cand.push_back(b); replaceChainLocked(cand); }
-            }
-        }
+            resp.o["ok"] = Json::boolean(ok);
+            resp.o["height"] = Json::num(g_chain.back().index);
+        } else if (method != "GET" && method != "POST") {
+            resp.o["ok"] = Json::boolean(false); code = 405;
+        } else { resp.o["ok"] = Json::boolean(false); code = 404; }
     }
+    string payload = resp.dump();
+    ostringstream out;
+    out << "HTTP/1.1 " << code
+        << (code == 200 ? " OK" : code == 400 ? " Bad Request"
+            : code == 404 ? " Not Found" : code == 405 ? " Method Not Allowed"
+            : " Too Many Requests")
+        << "\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\n"
+        << "Cache-Control: no-store\r\nContent-Length: " << payload.size()
+        << "\r\nConnection: close\r\n\r\n"
+        << (method == "HEAD" ? string("") : payload);
+    sendAll(fd, out.str());  // di luar lock: klien lambat tidak memblokir node
     close(fd);
 }
-static bool syncFromPeer(const string& host,int port,int myPort=8334){
-    addrinfo hints{},*res=nullptr; hints.ai_socktype=SOCK_STREAM;
-    if(getaddrinfo(host.c_str(),to_string(port).c_str(),&hints,&res)!=0) return false;
-    int fd=socket(res->ai_family,res->ai_socktype,res->ai_protocol);
-    timeval tv{10,0}; setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
-    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
-    if(connect(fd,res->ai_addr,res->ai_addrlen)!=0){ close(fd); freeaddrinfo(res); return false; }
-    freeaddrinfo(res);
-    sendAll(fd,versionMsg(myPort).dump()+"\n");
-    string buf; Json msg;
-    if(!readLineMsg(fd,buf,msg)||!validVersion(msg)){ close(fd); return false; }
-    if(!readLineMsg(fd,buf,msg)){ close(fd); return false; }
-    auto* at=msg.get("type"); auto* am=msg.get("magic");
-    if(!at||at->s!="verack"||!am||am->s!=NETWORK_MAGIC){ close(fd); return false; }
-    sendAll(fd,"{\"type\": \"get_chain\"}\n");
-    if(!readLineMsg(fd,buf,msg)){ close(fd); return false; }
-    auto* bl=msg.get("blocks"); vector<Block> cand;
-    bool changed=false;
-    if(bl&&chainFromJson(*bl,cand)){
-        lock_guard<mutex> lock(g_mu); changed=replaceChainLocked(cand);
+static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
+    addrinfo hints{}, *res = nullptr; hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host.c_str(), to_string(port).c_str(), &hints, &res) != 0)
+        return false;
+    int fd = -1;
+    for (addrinfo* ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        timeval tv{10, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        close(fd); fd = -1;
     }
-    sendAll(fd,"{\"type\": \"get_mempool\"}\n");
-    if(readLineMsg(fd,buf,msg)){
-        auto* txs=msg.get("txs");
-        if(txs&&txs->type==Json::ARR){
+    freeaddrinfo(res);
+    if (fd < 0) return false;
+    sendAll(fd, versionMsg(myPort).dump() + "\n");
+    string buf; Json msg;
+    if (!readLineMsg(fd, buf, msg) || !validVersion(msg)) { close(fd); return false; }
+    bool range = false;
+    if (auto* caps = msg.get("caps"); caps && caps->type == Json::ARR)
+        for (auto& c : caps->a) if (c.type == Json::STR && c.s == "range") range = true;
+    if (!readLineMsg(fd, buf, msg)) { close(fd); return false; }
+    auto* at = msg.get("type"); auto* am = msg.get("magic");
+    if (!at || at->s != "verack" || !am || am->s != NETWORK_MAGIC) {
+        close(fd); return false;
+    }
+    vector<Block> cand; bool haveChain = false;
+    if (range) {
+        // Sinkron per-batch 200 blok: rantai besar tidak mentok batas pesan 10 MB
+        long long start = 0;
+        while (true) {
+            Json req; req.type = Json::OBJ;
+            req.o["type"] = Json::str("get_blocks");
+            req.o["from"] = Json::num(start); req.o["count"] = Json::num(200);
+            if (!sendAll(fd, req.dump() + "\n") || !readLineMsg(fd, buf, msg)) break;
+            auto* rt = msg.get("type"); auto* bl = msg.get("blocks");
+            if (!rt || rt->s != "blocks" || !bl || bl->type != Json::ARR
+                || bl->a.size() > 200) break;
+            vector<Block> batch;
+            bool bad = false;
+            for (auto& bj : bl->a) {
+                Block b; if (!blockFromJson(bj, b)) { bad = true; break; }
+                batch.push_back(b);
+            }
+            if (bad) break;
+            cand.insert(cand.end(), batch.begin(), batch.end());
+            if (cand.size() > 1000000) { cand.clear(); break; }
+            haveChain = !cand.empty();
+            if (batch.size() < 200) break;
+            start += (long long)batch.size();
+        }
+    } else {
+        sendAll(fd, "{\"type\": \"get_chain\"}\n");
+        if (readLineMsg(fd, buf, msg)) {
+            auto* bl = msg.get("blocks");
+            if (bl) haveChain = chainFromJson(*bl, cand);
+        }
+    }
+    bool changed = false;
+    if (haveChain) {
+        lock_guard<mutex> lock(g_mu);
+        changed = replaceChainLocked(cand);
+        if (changed) tryOrphansLocked(host + ":" + to_string(port));
+    }
+    sendAll(fd, "{\"type\": \"get_mempool\"}\n");
+    if (readLineMsg(fd, buf, msg)) {
+        auto* txs = msg.get("txs");
+        if (txs && txs->type == Json::ARR && txs->a.size() <= 1000) {
             lock_guard<mutex> lock(g_mu);
-            for(auto&tj:txs->a){ Tx tx; if(txFromJson(tj,tx)) addTxLocked(tx); }
+            for (auto& tj : txs->a) {
+                Tx tx; if (txFromJson(tj, tx)) addTxLocked(tx);
+            }
         }
     }
     close(fd);
-    { lock_guard<mutex> lock(g_ban_mu); g_peers.insert(host+":"+to_string(port)); }
+    addPeer(host, port);
     return changed;
 }
-static void serveListener(int port,bool p2p){
-    int srv=socket(AF_INET,SOCK_STREAM,0);
-    int on=1; setsockopt(srv,SOL_SOCKET,SO_REUSEADDR,&on,sizeof(on));
-    sockaddr_in addr{}; addr.sin_family=AF_INET;
-    addr.sin_addr.s_addr=p2p?INADDR_ANY:htonl(INADDR_LOOPBACK);  // API hanya localhost (Caddy)
-    addr.sin_port=htons(port);
-    if(bind(srv,(sockaddr*)&addr,sizeof(addr))!=0||listen(srv,16)!=0){
-        cerr<<"Gagal bind port "<<port<<": "<<strerror(errno)<<"\n"; return; }
-    cout<<(p2p?"[P2P] Node ChineseTahil hidup di port ":"[API] HTTP ChineseTahil di 127.0.0.1:")
-        <<port<<", tinggi "<<g_chain.back().index<<"\n"<<flush;
+static void serveListener(int port, bool p2p) {
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    int on = 1; setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    sockaddr_in addr{}; addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = p2p ? INADDR_ANY : htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (srv < 0 || bind(srv, (sockaddr*)&addr, sizeof(addr)) != 0
+        || listen(srv, 16) != 0) {
+        cerr << "Gagal bind port " << port << ": " << strerror(errno) << "\n" << flush;
+        exit(1);  // jangan jalan setengah: API/P2P mati harus ketahuan
+    }
+    if (p2p) g_myP2pPort = port;
+    cout << (p2p ? "[P2P] Node ChineseTahil hidup di port "
+                 : "[API] HTTP ChineseTahil di 127.0.0.1:")
+         << port << ", tinggi " << g_chain.back().index << "\n" << flush;
     atomic<int> peers{0};
-    while(true){
-        sockaddr_in peer{}; socklen_t plen=sizeof(peer);
-        int fd=accept(srv,(sockaddr*)&peer,&plen);
-        if(fd<0) continue;
-        char ipbuf[64]={0};
-        inet_ntop(AF_INET,&peer.sin_addr,ipbuf,sizeof(ipbuf));
-        string ip=ipbuf;
-        if(peers>=32||isBanned(ip)){ close(fd); continue; }
-        { lock_guard<mutex> lock(g_ban_mu);
-          if(g_conn_per_ip[ip]>=4){ close(fd); continue; }
-          g_conn_per_ip[ip]++; }
+    while (true) {
+        sockaddr_in peer{}; socklen_t plen = sizeof(peer);
+        int fd = accept(srv, (sockaddr*)&peer, &plen);
+        if (fd < 0) continue;
+        char ipbuf[64] = {0};
+        inet_ntop(AF_INET, &peer.sin_addr, ipbuf, sizeof(ipbuf));
+        string ip = ipbuf;
+        if (peers >= 32 || (p2p && isBanned(ip))) { close(fd); continue; }
+        string connKey = (p2p ? "p2p:" : "api:") + ip;
+        {
+            lock_guard<mutex> lock(g_ban_mu);
+            if (g_conn_per_ip[connKey] >= 4) { close(fd); continue; }
+            g_conn_per_ip[connKey]++;
+        }
         peers++;
-        thread([fd,&peers,ip,p2p,port]{
-            try{ if(p2p) handleP2P(fd,ip,port); else handleConn(fd,ip); }
-            catch(...){ close(fd); }
+        thread([fd, &peers, ip, connKey, p2p, port] {
+            try { if (p2p) handleP2P(fd, ip, port); else handleConn(fd, ip); }
+            catch (...) { close(fd); }
             peers--;
             lock_guard<mutex> lock(g_ban_mu);
-            if(g_conn_per_ip[ip]>0) g_conn_per_ip[ip]--;
+            if (g_conn_per_ip[connKey] > 0) g_conn_per_ip[connKey]--;
         }).detach();
     }
 }
-static int runNode(int p2pPort,int apiPort,const string& peer){
-    { lock_guard<mutex> lock(g_mu); g_chain=loadChain();
-      if(!validateChain(g_chain)) g_chain={genesis()}; }
-    if(!peer.empty()){
-        size_t c=peer.rfind(':');
-        if(c!=string::npos) { long long pp; if (parseLL(peer.substr(c+1),pp) && pp>=1 && pp<=65535) syncFromPeer(peer.substr(0,c),(int)pp,p2pPort); }
+static int runNode(int p2pPort, int apiPort, const string& peer) {
+    {
+        lock_guard<mutex> lock(g_mu);
+        FileLock flock;
+        vector<Block> disk;
+        LoadStatus st = loadChainFile(disk);
+        if (st == LOAD_CORRUPT) {
+            cerr << "File rantai data/chain.txt rusak; node berhenti, "
+                    "file dipertahankan untuk diperiksa/dipulihkan.\n";
+            return 1;
+        }
+        if (!validateChain(disk)) {
+            cerr << "Rantai di data/chain.txt tidak valid; node berhenti, "
+                    "file dipertahankan untuk diperiksa/dipulihkan.\n";
+            return 1;
+        }
+        g_chain = disk;
+        g_chainStamp = stampOf(chainPath());
+        g_mempoolStamp = stampOf(mempoolPath());
+        for (auto& t : readMempoolFile()) addTxReasonLocked(t, false);
+        pruneMempoolLocked();
     }
-    if(apiPort>0) thread([apiPort]{ serveListener(apiPort,false); }).detach();
-    if(p2pPort>0) serveListener(p2pPort,true);
-    else { while(true) this_thread::sleep_for(chrono::seconds(3600)); }
+    if (p2pPort > 0) g_myP2pPort = p2pPort;
+    if (!peer.empty()) {
+        size_t c = peer.rfind(':');
+        long long pp;
+        if (c != string::npos && parseLL(peer.substr(c + 1), pp)
+            && pp >= 1 && pp <= 65535)
+            syncFromPeer(peer.substr(0, c), (int)pp, p2pPort > 0 ? p2pPort : 8334);
+        else cerr << "Format --peer tidak valid, sinkron awal dilewati\n";
+    }
+    if (apiPort > 0) thread([apiPort] { serveListener(apiPort, false); }).detach();
+    if (p2pPort > 0) serveListener(p2pPort, true);
+    else { while (true) this_thread::sleep_for(chrono::seconds(3600)); }
     return 0;
+}
+
+// ---- CLI ----
+static bool loadLocalChain(vector<Block>& chain,
+                           const vector<Block>* known = nullptr) {
+    FileLock lock;
+    LoadStatus st = loadChainFile(chain);
+    if (st == LOAD_CORRUPT) {
+        cerr << "File rantai data/chain.txt rusak; berhenti, file dipertahankan "
+                "untuk diperiksa/dipulihkan (tidak di-reset ke genesis).\n";
+        return false;
+    }
+    size_t trusted = 0;
+    if (known) {
+        while (trusted < chain.size() && trusted < known->size()
+               && chain[trusted] == (*known)[trusted]) trusted++;
+    }
+    if (!validateChain(chain, trusted)) {
+        cerr << "Rantai lokal tidak valid; berhenti, file dipertahankan.\n";
+        return false;
+    }
+    return true;
+}
+static string walletPath() { return "data/wallet.txt"; }
+// Wallet persisten 0600, tidak pernah ditimpa diam-diam (reward ke alamat
+// yang private key-nya hilang = koin hilang selamanya)
+static bool loadWalletFile(Wallet& w, bool create) {
+    FileLock lock;
+    ifstream in(walletPath());
+    if (in) {
+        string hex; in >> hex;
+        if (!Wallet::validPrivHex(hex)) {
+            cerr << "File wallet data/wallet.txt rusak\n";
+            return false;
+        }
+        w = Wallet::fromHex(hex);
+        return true;
+    }
+    if (!create) {
+        cerr << "Belum ada wallet tersimpan; jalankan: ./chinesetahild wallet\n";
+        return false;
+    }
+    mkdir("data", 0700);
+    w = Wallet::generate();
+    int fd = open(walletPath().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) return loadWalletFile(w, false);  // balapan proses lain: pakai yang ada
+    string content = w.privHex() + "\n";
+    bool ok = write(fd, content.data(), content.size()) == (ssize_t)content.size()
+        && fsync(fd) == 0;
+    close(fd);
+    if (!ok) { cerr << "Gagal menyimpan wallet\n"; return false; }
+    return true;
+}
+// Saring mempool file jadi daftar pending yang sah berurutan terhadap rantai
+static vector<Tx> filteredPending(const vector<Block>& chain,
+                                  map<string,long long>& bal,
+                                  map<string,long long>& nonces) {
+    bal = spendableBalances(chain, chain.back().index + 1);
+    nonces.clear();
+    set<string> seen;
+    for (auto& b : chain) for (auto& t : b.txs) {
+        seen.insert(t.txid());
+        if (t.sender != "COINBASE") nonces[t.sender] = t.nonce + 1;
+    }
+    vector<Tx> keep;
+    for (auto& t : readMempoolFile()) {
+        if (keep.size() >= 1000 || seen.count(t.txid())) continue;
+        if (checkTxState(t, bal, nonces) == TX_OK) {
+            keep.push_back(t); seen.insert(t.txid());
+            bal[t.sender] -= t.amount; bal[t.recipient] += t.amount;
+            nonces[t.sender] = t.nonce + 1;
+        }
+    }
+    return keep;
+}
+enum MineResult { MINE_OK, MINE_RETRY, MINE_FATAL };
+// Tambang satu blok di atas rantai disk terbaru, sertakan mempool sah,
+// simpan atomik; bila rantai disk maju selama PoW, blok dibuang (retry)
+// supaya tidak menimpa blok proses lain.
+static MineResult mineOne(const string& addr, Block& mined, long long& tries,
+                          vector<Block>& known) {
+    vector<Block> chain;
+    vector<Tx> pending;
+    {
+        FileLock lock;
+        if (!loadLocalChain(chain, &known)) return MINE_FATAL;
+        known = chain;
+        map<string,long long> bal, nonces;
+        pending = filteredPending(chain, bal, nonces);
+    }
+    Block b;
+    b.index = (long long)chain.size(); b.prevHash = chain.back().hash;
+    b.timestamp = time(nullptr); b.difficulty = nextDifficulty(chain);
+    b.txs = {coinbase(addr, b.index)};
+    for (auto& t : pending) {
+        if (b.txs.size() >= 100) break;
+        b.txs.push_back(t);
+    }
+    b.merkle = merkleRoot(b.txs);
+    string target(b.difficulty, '0');
+    tries = 0;
+    while (true) {
+        b.hash = b.computeHash(); tries++;
+        if (b.hash.rfind(target, 0) == 0) break;
+        b.nonce++;
+    }
+    FileLock lock;
+    vector<Block> disk;
+    if (!loadLocalChain(disk, &chain)) return MINE_FATAL;
+    if (disk.back().hash != chain.back().hash || disk.size() != chain.size()) {
+        known = disk;
+        return MINE_RETRY;  // rantai maju selama PoW: jangan timpa
+    }
+    vector<Block> cand = disk; cand.push_back(b);
+    if (!validateChain(cand, disk.size())) {
+        cerr << "Blok hasil mining tidak valid, tidak disimpan\n";
+        return MINE_FATAL;
+    }
+    if (!saveChain(cand)) return MINE_FATAL;
+    // Tulis ulang mempool: buang yang terkonfirmasi/basi, pertahankan sisanya
+    // (termasuk tx yang masuk selama PoW), jangan hapus file membabi buta.
+    map<string,long long> bal, nonces;
+    writeMempoolFile(filteredPending(cand, bal, nonces));
+    known = cand;
+    mined = b;
+    return MINE_OK;
 }
 
 int main(int argc, char** argv) {
@@ -980,159 +1727,168 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "wallet") {
-        Wallet w = Wallet::generate();
+        Wallet w;
+        if (!loadWalletFile(w, true)) return 1;
         cout << "Alamat : " << w.address << "\n";
         cout << "Pubkey : " << hexOf(w.pub) << "\n";
-        cout << "Private key tersimpan hanya bila lu menyimpannya sendiri.\n";
+        cout << "Private key tersimpan di data/wallet.txt (0600), jangan dibagikan/dihapus.\n";
         return 0;
     }
-    if (cmd == "mine") {
-        string addr = argc > 2 ? argv[2] : Wallet::generate().address;
+    if (cmd == "mine" || cmd == "miner") {
+        string addr;
+        if (argc > 2) addr = argv[2];
+        else {
+            Wallet w;
+            if (!loadWalletFile(w, true)) return 1;
+            addr = w.address;
+        }
         if (!validAddress(addr)) { cerr << "Alamat miner tidak valid\n"; return 1; }
-        vector<Block> chain = {genesis()};
-        long long countLL = 1;
-        if (argc > 3 && (!parseLL(argv[3], countLL) || countLL < 1 || countLL > 100000)) {
+        long long count = 1;
+        if (cmd == "mine" && argc > 3
+            && (!parseLL(argv[3], count) || count < 1 || count > 100000)) {
             cerr << "Jumlah blok tidak valid\n"; return 1;
         }
-        int count = (int)countLL;
-        for (int i = 0; i < count; i++) {
-            Block b;
-            b.index = chain.size(); b.prevHash = chain.back().hash;
-            b.timestamp = time(nullptr); b.difficulty = nextDifficulty(chain);
-            b.txs = {coinbase(addr, b.index)};
-            b.merkle = merkleRoot(b.txs);
-            string target(b.difficulty, '0');
+        if (cmd == "miner") {
+            vector<Block> chain;
+            if (!loadLocalChain(chain)) return 1;
+            cout << "Miner ChineseTahil jalan. Reward ke " << addr
+                 << " | tinggi " << chain.back().index << "\n" << flush;
+        }
+        vector<Block> known;
+        for (long long done = 0; cmd == "miner" || done < count;) {
+            Block b; long long tries = 0;
             auto start = time(nullptr);
-            while (true) {
-                b.hash = b.computeHash();
-                if (b.hash.rfind(target, 0) == 0) break;
-                b.nonce++;
-            }
-            cout << "Blok #" << b.index << " " << b.hash << " nonce " << b.nonce
-                 << " reward " << blockReward(b.index) / UNIT << " CT ke " << addr
-                 << " (" << time(nullptr) - start << " dtk)\n";
-            chain.push_back(b);
+            MineResult r = mineOne(addr, b, tries, known);
+            if (r == MINE_FATAL) return 1;
+            if (r == MINE_RETRY) continue;
+            done++;
+            long long secs = max(1LL, (long long)time(nullptr) - start);
+            cout << "Blok #" << b.index << " " << b.hash.substr(0, 16)
+                 << "... tx " << b.txs.size() << " nonce " << b.nonce
+                 << " reward " << fmtCT(blockReward(b.index)) << " CT ke " << addr
+                 << " hashrate ~" << tries / secs << " H/s\n" << flush;
         }
         return 0;
     }
-    if (cmd == "miner") {
-        // penambang terus-menerus: ambil mempool, rakit blok, cari nonce, simpan
-        string addr = argc > 2 ? argv[2] : Wallet::generate().address;
-        if (!validAddress(addr)) { cerr << "Alamat miner tidak valid\n"; return 1; }
-        auto chain = loadChain();
-        if (!validateChain(chain)) chain = {genesis()};
-        cout << "Miner ChineseTahil jalan. Reward ke " << addr << " | tinggi " << chain.back().index << "\n";
-        while (true) {
-            Block b;
-            b.index = chain.size(); b.prevHash = chain.back().hash;
-            b.timestamp = time(nullptr); b.difficulty = nextDifficulty(chain);
-            b.txs = {coinbase(addr, b.index)};
-            ifstream mp("data/mempool.txt"); string line;
-            auto bal = spendableBalances(chain, chain.back().index + 1);
-            map<string,long long> nonces; set<string> seen;
-            for (auto& bl : chain) for (auto& x : bl.txs) {
-                seen.insert(x.txid());
-                if (x.sender != "COINBASE") nonces[x.sender] = x.nonce + 1;
-            }
-            int mpLines = 0;
-            while (getline(mp, line) && ++mpLines <= 10000) if (!line.empty() && line.size() <= 4096 && b.txs.size() < 100) {
-                Tx t;
-                if (!parseTx(line, t)) continue;
-                if (t.sender=="COINBASE" || !validAddress(t.sender) || !validAddress(t.recipient)) continue;
-                if (t.amount<=0 || t.amount>MAX_SUPPLY || t.nonce!=nonces[t.sender]) continue;
-                if (seen.count(t.txid())) continue;
-                if (verifyTx(t) && bal[t.sender] >= t.amount) {
-                    b.txs.push_back(t); seen.insert(t.txid());
-                    bal[t.sender] -= t.amount; bal[t.recipient] += t.amount; nonces[t.sender]++;
-                }
-            }
-            b.merkle = merkleRoot(b.txs);
-            string target(b.difficulty, '0');
-            long long tries = 0; auto start = time(nullptr);
-            while (true) {
-                b.hash = b.computeHash(); tries++;
-                if (b.hash.rfind(target, 0) == 0) break;
-                b.nonce++;
-            }
-            chain.push_back(b); saveChain(chain);
-            remove("data/mempool.txt");
-            long long secs = max(1LL, (long long)time(nullptr) - start);
-            cout << "Blok #" << b.index << " " << b.hash.substr(0, 16) << "... tx " << b.txs.size()
-                 << " hashrate ~" << tries / secs << " H/s reward " << blockReward(b.index) / UNIT << " CT\n" << flush;
-        }
-    }
     if (cmd == "send") {
-        // send <privhex> <alamat tujuan> <jumlah CT> (privhex terlihat di riwayat shell: hati-hati)
-        if (argc < 5) { cerr << "Pakai: send <privhex> <tujuan> <CT>\n"; return 1; }
-        Wallet w = Wallet::fromHex(argv[2]);
+        // send wallet <tujuan> <CT>  (disarankan: private key tidak tampil)
+        // send <privhex> <tujuan> <CT> (privhex terlihat di riwayat shell/ps)
+        if (argc < 5) { cerr << "Pakai: send wallet <tujuan> <CT>\n"; return 1; }
+        Wallet w;
+        if (string(argv[2]) == "wallet") {
+            if (!loadWalletFile(w, false)) return 1;
+        } else {
+            if (!Wallet::validPrivHex(argv[2])) {
+                cerr << "Private key tidak valid\n"; return 1;
+            }
+            w = Wallet::fromHex(argv[2]);
+        }
         Tx t; t.sender = w.address; t.recipient = argv[3];
         if (!validAddress(t.recipient)) { cerr << "Alamat tujuan tidak valid\n"; return 1; }
         {   // parse desimal persis ke li, tanpa float
             string v = argv[4]; size_t dot = v.find('.');
-            string whole = dot==string::npos ? v : v.substr(0,dot);
-            string frac = dot==string::npos ? "" : v.substr(dot+1);
+            string whole = dot == string::npos ? v : v.substr(0, dot);
+            string frac = dot == string::npos ? "" : v.substr(dot + 1);
             long long wv = 0, fv = 0;
             if (frac.size() > 3 || (whole.empty() && frac.empty())
                 || (!whole.empty() && !parseLL(whole, wv))
-                || (!frac.empty() && !parseLL(frac + string(3-frac.size(),'0'), fv))
+                || (!frac.empty() && !parseLL(frac + string(3 - frac.size(), '0'), fv))
                 || wv < 0 || wv > 1000000) { cerr << "Jumlah tidak valid\n"; return 1; }
             t.amount = wv * UNIT + fv;
-            if (t.amount <= 0 || t.amount > MAX_SUPPLY) { cerr << "Jumlah tidak valid\n"; return 1; }
+            if (t.amount <= 0 || t.amount > MAX_SUPPLY) {
+                cerr << "Jumlah tidak valid\n"; return 1;
+            }
         }
         t.pubkey = hexOf(w.pub);
-        auto chain = loadChain();
-        if (!validateChain(chain)) { cerr << "Rantai lokal tidak valid\n"; return 1; }
-        long long n = 0;
-        for (auto& b : chain) for (auto& x : b.txs) if (x.sender == w.address) n = max(n, x.nonce + 1);
-        t.nonce = n;
-        if (spendableBalances(chain, chain.back().index + 1)[w.address] < t.amount) { cout << "Saldo matang tidak cukup (coinbase matang sesudah 100 blok).\n"; return 1; }
+        FileLock lock;
+        vector<Block> chain;
+        if (!loadLocalChain(chain)) return 1;
+        map<string,long long> bal, nonces;
+        vector<Tx> pending = filteredPending(chain, bal, nonces);
+        int mine = 0;
+        for (auto& x : pending) if (x.sender == w.address) mine++;
+        if (pending.size() >= 1000 || mine >= 25) {
+            cerr << "Mempool penuh untuk pengirim ini\n"; return 1;
+        }
+        t.nonce = nonces[w.address];  // sesudah tx pending, bukan cuma rantai
+        if (bal[w.address] < t.amount) {
+            cout << "Saldo matang tidak cukup (coinbase matang sesudah 100 blok, "
+                    "dikurangi tx pending).\n";
+            return 1;
+        }
         signTx(w, t);
-        mkdir("data", 0700);
-        ofstream mp("data/mempool.txt", ios::app);
-        mp << txLine(t) << "\n";
-        cout << "Transaksi " << t.txid().substr(0, 16) << "... masuk mempool, menunggu penambang.\n";
+        if (!appendMempoolFile(t)) { cerr << "Gagal menulis mempool\n"; return 1; }
+        cout << "Transaksi " << t.txid().substr(0, 16)
+             << "... masuk mempool, menunggu penambang.\n";
         return 0;
     }
     if (cmd == "balance") {
-        auto chain = loadChain();
-        if (!validateChain(chain)) { cerr << "Rantai lokal tidak valid\n"; return 1; }
         string addr = argc > 2 ? argv[2] : "";
+        if (addr.empty()) {
+            Wallet w;
+            if (!loadWalletFile(w, false)) return 1;
+            addr = w.address;
+        }
+        if (!validAddress(addr)) { cerr << "Alamat tidak valid\n"; return 1; }
+        vector<Block> chain;
+        if (!loadLocalChain(chain)) return 1;
         long long total = balances(chain)[addr];
-        long long spendable = spendableBalances(chain, chain.back().index + 1)[addr];
-        cout << addr << " = " << total / (double)UNIT << " CT (matang "
-             << spendable / (double)UNIT << " CT, belum matang "
-             << (total - spendable) / (double)UNIT << " CT)\n";
+        long long spendableChain =
+            spendableBalances(chain, chain.back().index + 1)[addr];
+        map<string,long long> bal, nonces;
+        long long outgoing = 0;
+        for (auto& t : filteredPending(chain, bal, nonces))
+            if (t.sender == addr) outgoing += t.amount;
+        long long spendable = max(0LL, spendableChain - outgoing);
+        cout << addr << " = " << fmtCT(total) << " CT (matang "
+             << fmtCT(spendable) << " CT, belum matang "
+             << fmtCT(max(0LL, total - spendableChain)) << " CT)\n";
         return 0;
     }
     if (cmd == "explorer") {
-        auto chain = loadChain();
+        vector<Block> chain;
+        {
+            FileLock lock;
+            if (loadChainFile(chain) == LOAD_CORRUPT) {
+                cerr << "File rantai data/chain.txt rusak\n";
+                return 1;
+            }
+        }
         for (auto& b : chain)
-            cout << "#" << b.index << " " << b.hash.substr(0, 16) << "... tx " << b.txs.size()
-                 << " nonce " << b.nonce << " kesulitan " << b.difficulty << "\n";
-        cout << "Total blok: " << chain.size() << " | Valid: " << (validateChain(chain) ? "ya" : "tidak") << "\n";
-        return 0;
+            cout << "#" << b.index << " " << b.hash.substr(0, 16) << "... tx "
+                 << b.txs.size() << " nonce " << b.nonce
+                 << " kesulitan " << b.difficulty << "\n";
+        bool valid = validateChain(chain);
+        cout << "Total blok: " << chain.size()
+             << " | Valid: " << (valid ? "ya" : "tidak") << "\n";
+        return valid ? 0 : 1;
     }
     if (cmd == "node" || cmd == "api") {
-        int port = cmd=="node" ? 8334 : 8333;  // P2P 8334, API 8333
-        int apiPort = cmd=="node" ? 8333 : 0;
+        int port = cmd == "node" ? 8334 : 8333;  // P2P 8334, API 8333
+        int apiPort = cmd == "node" ? 8333 : 0;
         string peer;
         for (int i = 2; i < argc; i++) {
             string a = argv[i];
-            if (a == "--port" && i + 1 < argc) {
-                long long pv; if (!parseLL(argv[++i], pv) || pv < 1 || pv > 65535) {
+            if ((a == "--port" || a == "--api-port") && i + 1 < argc) {
+                long long pv;
+                if (!parseLL(argv[++i], pv) || pv < 0 || pv > 65535
+                    || (a == "--port" && pv < 1)) {
                     cerr << "Port tidak valid\n"; return 1;
-                } port = (int)pv;
-            }
-            else if (a == "--api-port" && i + 1 < argc) {
-                long long pv; if (!parseLL(argv[++i], pv) || pv < 0 || pv > 65535) {
-                    cerr << "Port API tidak valid\n"; return 1;
-                } apiPort = (int)pv;
+                }
+                if (a == "--port") port = (int)pv; else apiPort = (int)pv;
             }
             else if (a == "--peer" && i + 1 < argc) peer = argv[++i];
+            else { cerr << "Argumen tidak dikenal: " << a << "\n"; return 1; }
         }
         if (cmd == "api") return runNode(0, port, peer);
+        if (apiPort == port) {
+            cerr << "Port P2P dan API tidak boleh sama\n"; return 1;
+        }
         return runNode(port, apiPort, peer);
     }
-    cout << "ChineseTahil Core (C++)\nPerintah: genesis | wallet | mine [alamat] [jumlah] | miner [alamat] | send <privhex> <tujuan> <CT> | balance <alamat> | explorer | node --port 8334 [--api-port 8333] [--peer host:8334] | api --port 8333\n";
-    return 0;
+    (cmd == "help" ? cout : cerr) << "ChineseTahil Core (C++)\n"
+         << "Perintah: genesis | wallet | mine [alamat] [jumlah] | miner [alamat] | "
+         << "send wallet <tujuan> <CT> | balance [alamat] | explorer | "
+         << "node --port 8334 [--api-port 8333] [--peer host:8334] | api --port 8333\n";
+    return cmd == "help" ? 0 : 1;
 }

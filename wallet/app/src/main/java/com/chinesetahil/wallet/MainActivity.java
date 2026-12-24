@@ -43,7 +43,10 @@ public class MainActivity extends Activity {
     EditText toView, amountView;
     Contacts contacts = new Contacts();
     WatchOnly watchOnly = new WatchOnly();
-    TextView passwordStatus;
+    TextView passwordStatus, languageStatus;
+    boolean secCardOpen = false, syncOffline = false;
+    String draftTo = "", draftAmount = "";
+    android.view.View secCardBox;
     int accountIndex = 0, accountCount = 1;  // multi-akun dari seed yang sama
     static final int DIFFICULTY = 4, REWARD = 50000; // satuan li, 1 CT = 1000 li
 
@@ -53,7 +56,7 @@ public class MainActivity extends Activity {
     static final int COINBASE_MATURITY = Maturity.COINBASE_MATURITY;
     boolean nodeOnline = false;
     long pendingNonce = -1; // nonce sesudah tx kita yang masih di mempool node
-    String syncNote = "";
+    String syncNoteKey = ""; // kunci I18n, diterjemahkan saat ditampilkan
     String txCanonical(String tx, boolean withSig) {
         String[] f = tx.split("[:>]", -1);
         String pub = f.length > 5 ? f[5] : "";
@@ -167,13 +170,14 @@ public class MainActivity extends Activity {
         return fresh;
     }
     boolean syncNode() {
+        syncOffline = false;
         // Sambung langsung ke P2P node (TCP 8334), handshake version/verack,
         // ambil rantai + mempool, validasi penuh lokal sebelum diterima.
         try (P2pClient peer = P2pClient.seed()) {
             long myHeight = blocks.isEmpty() ? 0 : blocks.size() - 1;
             String myTip = blocks.isEmpty() ? ZERO64 : blocks.get(blocks.size() - 1)[2];
             peer.connect(myHeight, myTip);
-            if (!peer.ping()) { nodeOnline = false; syncNote = "Node tidak menjawab ping."; return false; }
+            if (!peer.ping()) { nodeOnline = false; syncNoteKey = "node_no_ping"; return false; }
             nodeOnline = true;
             java.util.List<String[]> fresh = parseChain(peer.getChain());
             // anti-eclipse/fork palsu: hanya terima rantai dengan total work lebih
@@ -183,14 +187,14 @@ public class MainActivity extends Activity {
                 while (common < blocks.size() && common < fresh.size()
                         && blocks.get(common)[2].equals(fresh.get(common)[2])) common++;
                 if (blocks.size() - common > 100) {
-                    syncNote = "Node aktif, rantai peer ditolak karena reorganisasi terlalu dalam.";
+                    syncNoteKey = "node_reorg_rejected";
                     return true;
                 }
                 java.util.List<String[]> old = blocks;
                 blocks = fresh;
                 if (!validate()) {
                     blocks = old;
-                    syncNote = "Node aktif, rantai peer tidak valid dan ditolak.";
+                    syncNoteKey = "node_chain_invalid";
                     return true;
                 }
                 save();
@@ -198,20 +202,33 @@ public class MainActivity extends Activity {
             // nonce berikutnya memperhitungkan tx kita yang masih di mempool
             pendingNonce = -1;
             try {
+                // Mempool peer tidak terautentikasi: nonce raksasa dari
+                // peer jahat tidak boleh menggeser nonce kirim kita
+                // jauh dari nonce rantai (DoS/replay). Hanya terima
+                // nonce dalam jendela wajar sesudah nonce rantai.
+                long chainNonce = 0;
+                for (String[] b : blocks) for (String tx : b[4].split(";")) {
+                    String[] f = tx.split("[:>]", -1);
+                    if (f.length == 6 && f[0].equals(address))
+                        chainNonce = Math.max(chainNonce, Long.parseLong(f[3]) + 1);
+                }
                 for (Object o : peer.getMempool()) {
                     if (o instanceof java.util.Map) {
                         java.util.Map<?, ?> t = (java.util.Map<?, ?>) o;
                         if (address != null && address.equals(t.get("sender"))
-                                && t.get("nonce") instanceof Long)
-                            pendingNonce = Math.max(pendingNonce, (Long) t.get("nonce") + 1);
+                                && t.get("nonce") instanceof Long) {
+                            long n = (Long) t.get("nonce");
+                            if (n >= chainNonce && n < chainNonce + 1000)
+                                pendingNonce = Math.max(pendingNonce, n + 1);
+                        }
                     }
                 }
             } catch (Exception ignored) {}
-            syncNote = "Node aktif, rantai tersinkron.";
+            syncNoteKey = "node_synced";
             return true;
         } catch (Exception e) {
-            nodeOnline = false;
-            syncNote = "Node tidak terhubung, mode lokal.";
+            nodeOnline = false; syncOffline = true;
+            syncNoteKey = "node_offline_local";
             return false;
         }
     }
@@ -253,7 +270,7 @@ public class MainActivity extends Activity {
         } else {
             ed.remove("priv");  // private key tidak pernah ditulis polos ke penyimpanan
         }
-        ed.apply();
+        ed.commit();  // kredensial/rantai: jangan hilang bila proses mati
     }
     // Enkripsi rahasia ada di Vault (format v2 sama persis seperti
     // sebelumnya, format lama tetap bisa dibuka). Kunci pembukanya
@@ -266,17 +283,61 @@ public class MainActivity extends Activity {
     boolean passwordMode() {
         return "password".equals(prefs.getString("unlock_mode", "pin"));
     }
-    void load(String privHex) {
+    // False bila kunci tersimpan rusak: JANGAN diam-diam membuat
+    // kunci baru (alamat berubah, dana lama seolah hilang). Pemanggil
+    // mencoba pemulihan dari frasa pemulihan, atau memberi tahu
+    // pengguna. Rantai cache yang rusak dibuang dan disinkron ulang
+    // dari node, bukan membuat aplikasi crash berulang tiap dibuka.
+    boolean load(String privHex) {
         String p = privHex != null ? privHex : prefs.getString("priv", null);
-        priv = p == null ? Crypto.newPriv() : new BigInteger(p, 16);
-        if (priv.signum() <= 0 || priv.compareTo(Crypto.N) >= 0) priv = Crypto.newPriv();
+        if (p == null) {
+            priv = Crypto.newPriv();
+        } else {
+            if (!p.matches("[0-9a-fA-F]{1,64}")) return false;
+            priv = new BigInteger(p, 16);
+            if (priv.signum() <= 0 || priv.compareTo(Crypto.N) >= 0) return false;
+        }
         pub = Crypto.pubHex(priv); address = Crypto.addressOf(pub);
         if (!prefs.getBoolean("net_v4", false)) {
             prefs.edit().remove("chain").putBoolean("net_v4", true).apply();
         }
+        blocks.clear();
         String chain = prefs.getString("chain", null);
-        if (chain == null) { genesis(); save(); }
-        else for (String line : chain.split("\n")) if (!line.isEmpty()) blocks.add(line.split("\t", -1));
+        boolean chainOk = false;
+        if (chain != null && !chain.trim().isEmpty()) {
+            chainOk = true;
+            for (String line : chain.split("\n")) {
+                if (line.isEmpty()) continue;
+                String[] fields = line.split("\t", -1);
+                if (fields.length != 7) { chainOk = false; break; }
+                blocks.add(fields);
+            }
+            if (chainOk && !validate()) chainOk = false;
+        }
+        if (!chainOk) {
+            blocks.clear();
+            genesis();
+            prefs.edit().remove("chain").apply();
+        }
+        validCacheKey = blocks.size() + ":" + blocks.get(blocks.size() - 1)[2];
+        validCacheVal = true;
+        return true;
+    }
+    // Kunci privat rusak tetapi frasa pemulihan masih ada: turunkan
+    // ulang kunci akun aktif dari frasa dan tulis ulang enc_priv.
+    String recoverPrivFromSeed() {
+        try {
+            if (sessionPin == null) return null;
+            String encSeed = prefs.getString("enc_seed", null);
+            if (encSeed == null) return null;
+            String seed = decryptText(sessionPin, encSeed);
+            if (seed == null || !Bip39.valid(seed)) return null;
+            String hex = String.format("%064x",
+                Bip39.derivePriv(seed, accountIndex));
+            prefs.edit().putString("enc_priv",
+                encryptText(sessionPin, hex)).commit();
+            return hex;
+        } catch (Exception e) { return null; }
     }
     Map<String, Long> balances() {
         Map<String, Long> bal = new HashMap<>();
@@ -398,6 +459,8 @@ public class MainActivity extends Activity {
     Button newsReaderRetry;
     int newsReaderGen = 0;
     TextView balanceSub, tokenBalance, networkDot;
+    boolean balanceHidden = false;
+    IconView balanceEye;
     TextView sendStatus, sendBalance;
     ScrollView mainScroll;
     Button tabToken, tabActivity;
@@ -408,9 +471,24 @@ public class MainActivity extends Activity {
     android.widget.FrameLayout navBar;
     int navIndex = 0;
     boolean navDragging = false;
-    AlertDialog.Builder dlg() {
-        return new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+    // Dialog adalah jendela terpisah dari activity: FLAG_SECURE di
+    // activity saja tidak menutup dialog frasa pemulihan/kata sandi
+    // dari screenshot dan perekaman layar, jadi tiap dialog dipasang
+    // FLAG_SECURE sendiri saat ditampilkan.
+    static class SecureBuilder extends AlertDialog.Builder {
+        SecureBuilder(Context c) {
+            super(c, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        }
+        @Override public AlertDialog show() {
+            AlertDialog d = super.show();
+            if (d.getWindow() != null)
+                d.getWindow().setFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                    android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            return d;
+        }
     }
+    AlertDialog.Builder dlg() { return new SecureBuilder(this); }
     void roundClip(android.view.View v, final int radiusDp) {
         v.setClipToOutline(true);
         v.setOutlineProvider(new android.view.ViewOutlineProvider() {
@@ -427,7 +505,7 @@ public class MainActivity extends Activity {
 
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     String shortAddr(String a) {
-        if (a == null) return "memuat…";
+        if (a == null) return I18n.t("loading");
         return a.length() > 13 ? a.substring(0, 7) + "…" + a.substring(a.length() - 5) : a;
     }
     String fmtCT(long li) {
@@ -438,7 +516,7 @@ public class MainActivity extends Activity {
 
     // Ikon garis digambar sendiri di Canvas (tanpa emoji, tanpa aset luar)
     class IconView extends android.view.View {
-        final String kind; int color;
+        String kind; int color;
         IconView(String kind, int color) { super(MainActivity.this); this.kind = kind; this.color = color; }
         @Override protected void onDraw(android.graphics.Canvas c) {
             super.onDraw(c);
@@ -510,10 +588,22 @@ public class MainActivity extends Activity {
                     path.quadTo(cx, cy + r * 1.05f, cx - r * 1.15f, cy);
                     c.drawPath(path, p);
                     c.drawCircle(cx, cy, r * 0.42f, p); break;
+                case "eyeoff": // mata tertutup: saldo disembunyikan
+                    path.moveTo(cx - r * 1.15f, cy);
+                    path.quadTo(cx, cy - r * 1.05f, cx + r * 1.15f, cy);
+                    path.quadTo(cx, cy + r * 1.05f, cx - r * 1.15f, cy);
+                    c.drawPath(path, p);
+                    c.drawLine(cx - r * 0.95f, cy + r * 0.95f, cx + r * 0.95f, cy - r * 0.95f, p); break;
                 case "lock": // gembok password
                     c.drawRoundRect(cx - r * 0.85f, cy - r * 0.15f, cx + r * 0.85f, cy + r, dp(4), dp(4), p);
                     c.drawArc(new android.graphics.RectF(cx - r * 0.55f, cy - r * 1.05f, cx + r * 0.55f, cy + r * 0.25f), 180, 180, false, p);
                     c.drawCircle(cx, cy + r * 0.42f, r * 0.16f, p); break;
+                case "globe": // bola dunia pilihan bahasa
+                    c.drawCircle(cx, cy, r, p);
+                    c.drawLine(cx - r, cy, cx + r, cy, p);
+                    c.drawArc(new android.graphics.RectF(cx - r * 0.45f, cy - r, cx + r * 0.45f, cy + r), 90, 180, false, p);
+                    c.drawArc(new android.graphics.RectF(cx - r * 0.45f, cy - r, cx + r * 0.45f, cy + r), 270, 180, false, p);
+                    break;
                 default: c.drawCircle(cx, cy, r, p);
             }
         }
@@ -524,16 +614,8 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String xml = null;
             try {
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection)
-                    new java.net.URL("https://cointelegraph.com/rss").openConnection();
-                c.setConnectTimeout(8000); c.setReadTimeout(10000);
-                c.setRequestProperty("User-Agent", "ZQWallet");
-                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-                try (java.io.InputStream in = c.getInputStream()) {
-                    byte[] buf = new byte[8192]; int n;
-                    while ((n = in.read(buf)) > 0 && out.size() < 2000000) out.write(buf, 0, n);
-                }
-                xml = out.toString("UTF-8");
+                xml = fetchAllowed("https://cointelegraph.com/rss", 2000000,
+                        "application/rss+xml, application/xml, text/xml");
                 prefs.edit().putString("news_cache", xml).apply();
             } catch (Exception e) {
                 xml = prefs.getString("news_cache", null);
@@ -542,20 +624,25 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> showNews(data));
         }).start();
     }
+    // Tanpa regex .*? (kuadratik pada RSS rusak/tidak tertutup):
+    // cari tag pembuka/penutup secara linear, bersihkan sebagai teks.
     String xmlTag(String item, String tag) {
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
-            "<" + tag + ">(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</" + tag + ">",
-            java.util.regex.Pattern.DOTALL).matcher(item);
-        if (!m.find()) return "";
-        return m.group(1).replaceAll("<[^>]+>", "").replace("&amp;", "&")
-            .replace("&quot;", "\"").replace("&#039;", "'").trim();
+        String open = "<" + tag + ">", close = "</" + tag + ">";
+        int a = item.indexOf(open);
+        if (a < 0) return "";
+        a += open.length();
+        int b = item.indexOf(close, a);
+        if (b < 0) return "";
+        String inner = item.substring(a, b)
+            .replace("<![CDATA[", "").replace("]]>", "");
+        return NewsArticle.cleanText(inner);
     }
     String indoDate(String rss) {
         try {
             java.text.SimpleDateFormat in = new java.text.SimpleDateFormat(
                 "EEE, dd MMM yyyy HH:mm:ss Z", java.util.Locale.US);
             java.text.SimpleDateFormat out = new java.text.SimpleDateFormat(
-                "d MMM yyyy", new java.util.Locale("id", "ID"));
+                "d MMM yyyy", I18n.locale());
             return out.format(in.parse(rss.trim()));
         } catch (Exception e) { return ""; }
     }
@@ -563,10 +650,10 @@ public class MainActivity extends Activity {
         if (newsBox == null) return;
         newsBox.removeAllViews();
         if (xml == null || !xml.contains("<item>")) {
-            TextView err = text("Berita belum dapat dimuat. Periksa koneksi internet Anda, lalu ketuk di sini untuk mencoba lagi.", 13, MUTED, false);
+            TextView err = text(I18n.t("news_load_failed"), 13, MUTED, false);
             err.setPadding(0, dp(12), 0, dp(12)); err.setMinimumHeight(dp(52));
             err.setOnClickListener(v -> { newsBox.removeAllViews();
-                newsBox.addView(text("Memuat berita…", 13, MUTED, false)); loadNews(); });
+                newsBox.addView(text(I18n.t("loading_news"), 13, MUTED, false)); loadNews(); });
             newsBox.addView(err);
             return;
         }
@@ -598,10 +685,10 @@ public class MainActivity extends Activity {
             shown++;
         }
         if (shown == 0) {
-            TextView err = text("Berita belum dapat dimuat. Periksa koneksi internet Anda, lalu ketuk di sini untuk mencoba lagi.", 13, MUTED, false);
+            TextView err = text(I18n.t("news_load_failed"), 13, MUTED, false);
             err.setPadding(0, dp(12), 0, dp(12)); err.setMinimumHeight(dp(52));
             err.setOnClickListener(v -> { newsBox.removeAllViews();
-                newsBox.addView(text("Memuat berita…", 13, MUTED, false)); loadNews(); });
+                newsBox.addView(text(I18n.t("loading_news"), 13, MUTED, false)); loadNews(); });
             newsBox.addView(err);
         }
     }
@@ -623,7 +710,7 @@ public class MainActivity extends Activity {
         page.setPadding(dp(18), dp(36), dp(18), dp(64));
         newsReader.addView(page);
 
-        TextView back = text("‹  Beranda", 16, GOLD, true);
+        TextView back = text("‹  " + I18n.t("home"), 16, GOLD, true);
         back.setPadding(0, dp(10), dp(24), dp(14));
         back.setMinimumHeight(dp(52));
         back.setOnClickListener(v -> closeNewsReader());
@@ -642,17 +729,17 @@ public class MainActivity extends Activity {
         ruleLp.setMargins(0, dp(22), 0, dp(22));
         page.addView(rule, ruleLp);
 
-        newsReaderBody = text("Memuat artikel…", 16, MUTED, false);
+        newsReaderBody = text(I18n.t("loading_article"), 16, MUTED, false);
         newsReaderBody.setLineSpacing(dp(4), 1.32f);
         page.addView(newsReaderBody);
-        newsReaderRetry = pill("Coba lagi", Color.rgb(34, 35, 40), GOLD);
+        newsReaderRetry = pill(I18n.t("retry"), Color.rgb(34, 35, 40), GOLD);
         LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(-2, -2);
         retryLp.setMargins(0, dp(22), 0, 0);
         newsReaderRetry.setLayoutParams(retryLp);
         newsReaderRetry.setVisibility(android.view.View.GONE);
         newsReaderRetry.setOnClickListener(v -> loadNewsArticle(gen, url, summary));
         page.addView(newsReaderRetry);
-        TextView note = text("Dibaca di dalam ZQWallet · sumber Cointelegraph", 12, MUTED, false);
+        TextView note = text(I18n.t("article_source_note"), 12, MUTED, false);
         note.setPadding(0, dp(36), 0, 0);
         page.addView(note);
 
@@ -672,14 +759,14 @@ public class MainActivity extends Activity {
     }
     void loadNewsArticle(final int gen, final String url, final String summary) {
         if (newsReaderBody != null) {
-            newsReaderBody.setText("Memuat artikel…");
+            newsReaderBody.setText(I18n.t("loading_article"));
             newsReaderBody.setTextColor(MUTED);
         }
         if (newsReaderRetry != null) newsReaderRetry.setVisibility(android.view.View.GONE);
         new Thread(() -> {
             String body = null;
             try {
-                String html = fetchArticleHtml(url);
+                String html = fetchAllowed(url, 1500000, "text/html");
                 java.util.List<String> paras = NewsArticle.extractParagraphs(html);
                 if (paras.size() >= 2 && NewsArticle.totalChars(paras) >= 300) {
                     StringBuilder sb = new StringBuilder();
@@ -691,7 +778,7 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
             if (body == null && summary != null && summary.length() >= 80)
-                body = summary + "\n\n(Isi lengkap artikel belum bisa dimuat, ini ringkasan dari Cointelegraph.)";
+                body = summary + I18n.t("article_summary_note");
             final String result = body;
             runOnUiThread(() -> {
                 if (gen != newsReaderGen || newsReaderBody == null) return;
@@ -701,7 +788,7 @@ public class MainActivity extends Activity {
                     if (newsReaderRetry != null)
                         newsReaderRetry.setVisibility(android.view.View.GONE);
                 } else {
-                    newsReaderBody.setText("Artikel belum dapat dimuat. Periksa koneksi internet Anda, lalu coba lagi.");
+                    newsReaderBody.setText(I18n.t("article_load_failed"));
                     newsReaderBody.setTextColor(MUTED);
                     if (newsReaderRetry != null)
                         newsReaderRetry.setVisibility(android.view.View.VISIBLE);
@@ -709,7 +796,10 @@ public class MainActivity extends Activity {
             });
         }).start();
     }
-    String fetchArticleHtml(String url) throws Exception {
+    // Satu-satunya jalur ambil berita (RSS + artikel): hanya HTTPS
+    // Cointelegraph, pengalihan diperiksa ulang tiap hop, ukuran
+    // dibatasi keras. Tidak ada WebView/JavaScript sama sekali.
+    String fetchAllowed(String url, int maxBytes, String accept) throws Exception {
         String current = url;
         for (int hop = 0; hop < 4; hop++) {
             if (!NewsArticle.allowedUrl(current)) throw new Exception("alamat berita tidak diizinkan");
@@ -718,7 +808,7 @@ public class MainActivity extends Activity {
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(8000); c.setReadTimeout(12000);
             c.setRequestProperty("User-Agent", "ZQWallet");
-            c.setRequestProperty("Accept", "text/html");
+            c.setRequestProperty("Accept", accept);
             int code = c.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = c.getHeaderField("Location");
@@ -732,7 +822,7 @@ public class MainActivity extends Activity {
             try (java.io.InputStream in = c.getInputStream()) {
                 byte[] buf = new byte[8192]; int n;
                 while ((n = in.read(buf)) > 0) {
-                    if (out.size() + n > 1500000) throw new Exception("artikel terlalu besar");
+                    if (out.size() + n > maxBytes) throw new Exception("berita terlalu besar");
                     out.write(buf, 0, n);
                 }
             } finally { c.disconnect(); }
@@ -750,30 +840,35 @@ public class MainActivity extends Activity {
     void refresh() {
         if (balanceView == null) return;
         long bal = balance();
-        balanceView.setText(fmtCT(bal));
+        balanceView.setText(balanceHidden ? "****** CT" : fmtCT(bal));
+        if (balanceEye != null) {
+            balanceEye.kind = balanceHidden ? "eyeoff" : "eye";
+            balanceEye.setContentDescription(balanceHidden
+                ? I18n.t("show_balance") : I18n.t("hide_balance"));
+            balanceEye.invalidate();
+        }
         if (balanceSub != null) {
             long immature = immatureBalance();
-            balanceSub.setText((immature > 0
-                    ? "Matang " + fmtCT(bal) + " · Belum matang " + fmtCT(immature)
-                      + " (coinbase, 100 blok)"
+            balanceSub.setText((balanceHidden ? I18n.t("balance_hidden")
+                    : immature > 0
+                    ? I18n.t("balance_mature_immature", fmtCT(bal), fmtCT(immature))
                     : "ChineseTahil · Mainnet")
-                    + (syncNote.startsWith("Node tidak terhubung")
-                        ? "\nTidak terhubung · saldo terakhir yang tersinkron" : ""));
+                    + (syncOffline ? I18n.t("offline_last_synced") : ""));
         }
         if (networkDot != null) {
-            networkDot.setText(nodeOnline ? "● Aktif" : "● Tidak terhubung");
+            networkDot.setText("● " + I18n.t(nodeOnline ? "active" : "offline"));
             networkDot.setTextColor(nodeOnline ? Color.rgb(120, 220, 160)
                     : Color.rgb(255, 160, 120));
         }
         if (addressView != null) addressView.setText(shortAddr(address));
-        if (accountView != null) accountView.setText("Akun " + (accountIndex + 1) + "  ›");
+        if (accountView != null) accountView.setText(I18n.t("account_n", accountIndex + 1) + "  ›");
         if (bioStatus != null) bioStatus.setText(bioStatusText());
-        if (passwordStatus != null) passwordStatus.setText(passwordMode()
-            ? "Kata sandi panjang aktif · ketuk untuk mengganti kata sandi"
-            : "Masih menggunakan PIN lama · ketuk untuk beralih ke kata sandi panjang");
-        if (tokenBalance != null) tokenBalance.setText(fmtCT(bal));
-        if (sendBalance != null) sendBalance.setText("Saldo matang yang dapat dikirim: "
-                + fmtCT(bal));
+        if (passwordStatus != null) passwordStatus.setText(I18n.t(passwordMode()
+            ? "password_long_status" : "pin_legacy_status"));
+        if (languageStatus != null) languageStatus.setText(
+            I18n.t("language_status", I18n.nativeName(I18n.getLang())));
+        if (tokenBalance != null) tokenBalance.setText(balanceHidden ? "****** CT" : fmtCT(bal));
+        if (sendBalance != null) sendBalance.setText(I18n.t("sendable_balance", balanceHidden ? "****** CT" : fmtCT(bal)));
         if (activityBox != null) {
             activityBox.removeAllViews();
             boolean ada = false; int shown = 0;
@@ -784,12 +879,12 @@ public class MainActivity extends Activity {
                     String title = null, sub = null, sign = "", kind = "receive";
                     int amtColor = Color.rgb(120, 220, 160);
                     if (f[0].equals("COINBASE") && f[1].equals(address)) {
-                        title = "Reward blok"; sub = "Blok #" + i; sign = "+";
+                        title = I18n.t("block_reward"); sub = I18n.t("block_n", i); sign = "+";
                     } else if (f[0].equals(address)) {
-                        title = "Kirim"; sub = "Ke " + shortAddr(f[1]) + " · Blok #" + i;
+                        title = I18n.t("send"); sub = I18n.t("to_block", shortAddr(f[1]), i);
                         sign = "−"; kind = "send"; amtColor = INK;
                     } else if (f[1].equals(address)) {
-                        title = "Terima"; sub = "Dari " + shortAddr(f[0]) + " · Blok #" + i; sign = "+";
+                        title = I18n.t("receive"); sub = I18n.t("from_block", shortAddr(f[0]), i); sign = "+";
                     }
                     if (title == null) continue;
                     ada = true; shown++;
@@ -808,7 +903,7 @@ public class MainActivity extends Activity {
                     lt.addView(text(title, 15, INK, true));
                     lt.addView(text(sub, 13, MUTED, false));
                     line.addView(lt, new LinearLayout.LayoutParams(0, -2, 1f));
-                    line.addView(text(sign + fmtCT(amt), 15, amtColor, true));
+                    line.addView(text(balanceHidden ? "****** CT" : sign + fmtCT(amt), 15, amtColor, true));
                     activityBox.addView(line);
                 }
             }
@@ -819,16 +914,16 @@ public class MainActivity extends Activity {
                 empty.setPadding(0, dp(28), 0, dp(28));
                 IconView ic = new IconView("history", MUTED);
                 empty.addView(ic, new LinearLayout.LayoutParams(dp(44), dp(44)));
-                TextView t = text("Belum ada aktivitas", 16, INK, true);
+                TextView t = text(I18n.t("no_activity"), 16, INK, true);
                 t.setPadding(0, dp(12), 0, dp(4));
                 empty.addView(t);
-                TextView s = text("Transaksi masuk dan keluar akan muncul di sini.", 13, MUTED, false);
+                TextView s = text(I18n.t("no_activity_sub"), 13, MUTED, false);
                 s.setGravity(Gravity.CENTER);
                 empty.addView(s);
                 activityBox.addView(empty);
             }
-            TextView foot = text("Tinggi blok " + (blocks.size() - 1)
-                + " · Rantai " + (validateCached() ? "valid" : "tidak valid"), 12, MUTED, false);
+            TextView foot = text(I18n.t("chain_height", blocks.size() - 1,
+                I18n.t(validateCached() ? "valid" : "invalid")), 12, MUTED, false);
             foot.setPadding(0, dp(12), 0, 0);
             activityBox.addView(foot);
         }
@@ -915,6 +1010,29 @@ public class MainActivity extends Activity {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         cm.setPrimaryClip(ClipData.newPlainText(label, value));
         Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
+    }
+    // Kunci privat di papan klip: tandai sensitif (Android 13+ tidak
+    // menampilkan pratinjau) dan hapus otomatis sesudah 60 detik bila
+    // isinya masih kunci yang sama.
+    void copySensitive(String value, String toast) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData clip = ClipData.newPlainText("CT", value);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+        }
+        cm.setPrimaryClip(clip);
+        Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
+        new android.os.Handler(getMainLooper()).postDelayed(() -> {
+            try {
+                if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence cur = cm.getPrimaryClip().getItemAt(0).getText();
+                    if (cur != null && cur.toString().equals(value))
+                        cm.setPrimaryClip(ClipData.newPlainText("", ""));
+                }
+            } catch (Exception ignored) {}
+        }, 60000);
     }
     LinearLayout actionCircle(String icon, String label, boolean primary) {
         LinearLayout col = new LinearLayout(this);
@@ -1028,13 +1146,36 @@ public class MainActivity extends Activity {
         getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE,
                              android.view.WindowManager.LayoutParams.FLAG_SECURE);
         prefs = getSharedPreferences("ctwallet", MODE_PRIVATE);
+        // Hanya nama kelas pengecualian yang disimpan/ditampilkan:
+        // pesan pengecualian bisa memuat potongan masukan pengguna.
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                prefs.edit().putString("last_crash",
+                    e.getClass().getSimpleName()).commit();
+            } catch (Throwable ignored) {}
+            System.exit(1);
+        });
+        I18n.setLang(prefs.getString(I18n.PREF_KEY, I18n.ID));
         contacts = Contacts.parse(prefs.getString("contacts", null));
         watchOnly = WatchOnly.parse(prefs.getString("watch_only", null));
         accountCount = Math.max(1, Math.min(Bip39.MAX_ACCOUNTS,
             prefs.getInt("acct_count", 1)));
         accountIndex = Math.max(0, Math.min(accountCount - 1,
             prefs.getInt("acct_active", 0)));
+        balanceHidden = prefs.getBoolean("hide_balance", false);
+        buildUi();
+        String lastCrash = prefs.getString("last_crash", null);
+        if (lastCrash != null) {
+            prefs.edit().remove("last_crash").apply();
+            statusView.setText(I18n.t("app_closed", lastCrash));
+        }
+        askPin();
+    }
 
+    // Seluruh tampilan dibangun di sini agar ganti bahasa cukup
+    // membangun ulang tampilan: sesi, saldo asli, dan draf formulir
+    // tetap, wallet tidak dikunci ulang dan tidak ada saldo contoh.
+    void buildUi() {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         GradientDrawable bgGrad = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -1056,7 +1197,7 @@ public class MainActivity extends Activity {
         brandText.addView(text("ZQWallet", 17, INK, true));
         brandText.addView(text("ChineseTahil", 13, MUTED, false));
         brandRow.addView(brandText, new LinearLayout.LayoutParams(0, -2, 1f));
-        networkDot = text("● Tidak terhubung", 12, Color.rgb(255, 160, 120), true);
+        networkDot = text("● " + I18n.t(nodeOnline ? "active" : "offline"), 12, Color.rgb(255, 160, 120), true);
         networkDot.setPadding(dp(8), dp(7), 0, dp(7));
         brandRow.addView(networkDot);
         bal.addView(brandRow);
@@ -1067,12 +1208,28 @@ public class MainActivity extends Activity {
         balanceRow.setLayoutParams(balanceRowLp);
         LinearLayout balanceText = new LinearLayout(this);
         balanceText.setOrientation(LinearLayout.VERTICAL);
-        balanceText.addView(text("Saldo", 14, MUTED, false));
-        balanceView = text("— CT", 34, INK, true);
+        LinearLayout balanceLabelRow = row();
+        balanceLabelRow.setGravity(Gravity.CENTER_VERTICAL);
+        balanceLabelRow.addView(text(I18n.t("balance"), 14, MUTED, false));
+        balanceEye = new IconView(balanceHidden ? "eyeoff" : "eye", GOLD);
+        balanceEye.setPadding(dp(12), dp(12), dp(12), dp(12));
+        balanceEye.setContentDescription(balanceHidden
+            ? I18n.t("show_balance") : I18n.t("hide_balance"));
+        balanceEye.setOnClickListener(v -> {
+            pressAnim(balanceEye);
+            balanceHidden = !balanceHidden;
+            prefs.edit().putBoolean("hide_balance", balanceHidden).apply();
+            refresh();
+        });
+        LinearLayout.LayoutParams eyeLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        eyeLp.setMargins(dp(4), 0, 0, 0);
+        balanceLabelRow.addView(balanceEye, eyeLp);
+        balanceText.addView(balanceLabelRow);
+        balanceView = text(balanceHidden ? "****** CT" : "— CT", 34, INK, true);
         balanceView.setPadding(0, dp(6), 0, 0);
         balanceView.setLetterSpacing(-0.02f);
         balanceText.addView(balanceView);
-        balanceSub = text("Memuat saldo…", 13, MUTED, false);
+        balanceSub = text(I18n.t("loading_balance"), 13, MUTED, false);
         balanceSub.setPadding(0, dp(6), 0, 0);
         balanceText.addView(balanceSub);
         balanceRow.addView(balanceText, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1080,7 +1237,7 @@ public class MainActivity extends Activity {
         sycee.setImageResource(R.drawable.ct_sycee);
         sycee.setScaleType(ImageView.ScaleType.FIT_CENTER);
         sycee.setBackground(null);
-        sycee.setContentDescription("Sycee perak ChineseTahil");
+        sycee.setContentDescription(I18n.t("sycee_desc"));
         LinearLayout.LayoutParams syceeLp = new LinearLayout.LayoutParams(dp(64), dp(38));
         syceeLp.setMargins(dp(12), dp(8), 0, 0);
         balanceRow.addView(sycee, syceeLp);
@@ -1088,22 +1245,22 @@ public class MainActivity extends Activity {
         LinearLayout addrChip = row();
         addrChip.setPadding(0, dp(18), 0, dp(6));
         addrChip.setMinimumHeight(dp(52));
-        addressView = text("memuat…", 14, MUTED, false);
+        addressView = text(I18n.t("loading"), 14, MUTED, false);
         addrChip.addView(addressView, new LinearLayout.LayoutParams(0, -2, 1f));
         IconView copyIcon = new IconView("copy", GOLD);
         addrChip.addView(copyIcon, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        addrChip.setContentDescription("Salin alamat wallet");
+        addrChip.setContentDescription(I18n.t("copy_wallet_address"));
         addrChip.setOnClickListener(v -> {
             pressAnim(addrChip);
-            if (address != null) copy("alamat", address, "Alamat tersalin");
-            else statusView.setText("Tunggu hingga wallet selesai dimuat.");
+            if (address != null) copy("CT", address, I18n.t("address_copied"));
+            else statusView.setText(I18n.t("wait_wallet"));
         });
         bal.addView(addrChip);
         // Pemilih multi-akun (satu seed, jalur BIP32 berbeda per akun)
-        accountView = text("Akun 1  ›", 14, GOLD, true);
+        accountView = text(I18n.t("account_n", accountIndex + 1) + "  ›", 14, GOLD, true);
         accountView.setPadding(0, dp(10), dp(16), dp(12));
         accountView.setMinimumHeight(dp(48));
-        accountView.setContentDescription("Pilih akun");
+        accountView.setContentDescription(I18n.t("choose_account"));
         accountView.setOnClickListener(v -> { pressAnim(accountView); accountMenu(); });
         bal.addView(accountView, new LinearLayout.LayoutParams(-1, -2));
         root.addView(bal);
@@ -1111,7 +1268,7 @@ public class MainActivity extends Activity {
         // Baris aksi bulat
         LinearLayout actions = row();
         actions.setPadding(0, dp(36), 0, dp(8));
-        String[][] acts = {{"send", "Kirim"}, {"receive", "Terima"}, {"scan", "Scan"}, {"copy", "Salin"}};
+        String[][] acts = {{"send", I18n.t("send")}, {"receive", I18n.t("receive")}, {"scan", I18n.t("scan")}, {"copy", I18n.t("copy")}};
         LinearLayout[] actionCols = new LinearLayout[4];
         for (int i = 0; i < 4; i++) {
             actionCols[i] = actionCircle(acts[i][0], acts[i][1], i == 0);
@@ -1131,8 +1288,8 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(-1, -2);
         tabsLp.setMargins(0, dp(40), 0, dp(4));
         tabs.setLayoutParams(tabsLp);
-        tabToken = pill("Aset", Color.TRANSPARENT, GOLD);
-        tabActivity = pill("Aktivitas", Color.TRANSPARENT, MUTED);
+        tabToken = pill(I18n.t("assets"), Color.TRANSPARENT, GOLD);
+        tabActivity = pill(I18n.t("activity"), Color.TRANSPARENT, MUTED);
         tabToken.setPadding(0, dp(10), dp(28), dp(10)); tabToken.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         tabActivity.setPadding(0, dp(10), dp(28), dp(10)); tabActivity.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         tabs.addView(tabToken);
@@ -1171,7 +1328,7 @@ public class MainActivity extends Activity {
         actLp.setMargins(0, dp(4), 0, dp(8));
         activityBox.setLayoutParams(actLp);
         activityBox.setVisibility(android.view.View.GONE);
-        TextView actLoading = text("Memuat aktivitas…", 13, MUTED, false);
+        TextView actLoading = text(I18n.t("loading_activity"), 13, MUTED, false);
         actLoading.setPadding(0, dp(18), 0, dp(18));
         activityBox.addView(actLoading);
         root.addView(activityBox);
@@ -1185,13 +1342,13 @@ public class MainActivity extends Activity {
         newsCard.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams newsLp = new LinearLayout.LayoutParams(-1, -2);
         newsLp.setMargins(0, dp(48), 0, dp(8)); newsCard.setLayoutParams(newsLp);
-        newsCard.addView(text("Berita kripto", 20, INK, true));
-        TextView newsSub = text("Cointelegraph · ketuk judul untuk membaca di dalam ZQWallet", 13, MUTED, false);
+        newsCard.addView(text(I18n.t("crypto_news"), 20, INK, true));
+        TextView newsSub = text(I18n.t("news_subtitle"), 13, MUTED, false);
         newsSub.setPadding(0, dp(8), 0, dp(10));
         newsCard.addView(newsSub);
         newsBox = new LinearLayout(this);
         newsBox.setOrientation(LinearLayout.VERTICAL);
-        TextView newsLoading = text("Memuat berita…", 13, MUTED, false);
+        TextView newsLoading = text(I18n.t("loading_news"), 13, MUTED, false);
         newsLoading.setPadding(0, dp(14), 0, dp(14));
         newsBox.addView(newsLoading);
         newsCard.addView(newsBox);
@@ -1202,11 +1359,11 @@ public class MainActivity extends Activity {
         LinearLayout sendCard = card();
         sendCardBox = sendCard;
         sendCard.setVisibility(android.view.View.GONE);
-        sendCard.addView(text("Kirim CT", 20, INK, true));
-        sendBalance = text("Saldo matang yang dapat dikirim: memuat…", 13, MUTED, false);
+        sendCard.addView(text(I18n.t("send_ct"), 20, INK, true));
+        sendBalance = text(I18n.t("sendable_loading"), 13, MUTED, false);
         sendBalance.setPadding(0, dp(8), 0, 0);
         sendCard.addView(sendBalance);
-        TextView toLabel = text("Alamat tujuan", 13, MUTED, false);
+        TextView toLabel = text(I18n.t("destination_address"), 13, MUTED, false);
         toLabel.setPadding(0, dp(16), 0, dp(8));
         sendCard.addView(toLabel);
         LinearLayout toRow = row();
@@ -1218,8 +1375,9 @@ public class MainActivity extends Activity {
         toView.setSingleLine(true);
         toView.setTextSize(15);
         toView.setMinHeight(dp(52));
+        if (!draftTo.isEmpty()) toView.setText(draftTo);
         toRow.addView(toView, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button paste = pill("Tempel", Color.rgb(34, 35, 40), GOLD);
+        Button paste = pill(I18n.t("paste"), Color.rgb(34, 35, 40), GOLD);
         LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(-2, -2);
         pasteLp.setMargins(dp(8), 0, 0, 0);
         paste.setLayoutParams(pasteLp);
@@ -1227,12 +1385,12 @@ public class MainActivity extends Activity {
         toRow.addView(paste);
         sendCard.addView(toRow);
         LinearLayout contactRow = row();
-        TextView pickContact = text("Pilih dari kontak", 14, GOLD, true);
+        TextView pickContact = text(I18n.t("pick_from_contacts"), 14, GOLD, true);
         pickContact.setPadding(0, dp(12), dp(20), dp(12));
         pickContact.setMinimumHeight(dp(48));
         pickContact.setOnClickListener(v -> pickContact());
         contactRow.addView(pickContact, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView saveContact = text("Simpan jadi kontak", 14, MUTED, false);
+        TextView saveContact = text(I18n.t("save_as_contact"), 14, MUTED, false);
         saveContact.setPadding(0, dp(12), 0, dp(12));
         saveContact.setMinimumHeight(dp(48));
         saveContact.setOnClickListener(v ->
@@ -1243,16 +1401,17 @@ public class MainActivity extends Activity {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
                 CharSequence t = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
-                if (t != null && !t.toString().trim().isEmpty()) {
+                if (t != null && !t.toString().trim().isEmpty()
+                        && t.toString().trim().length() <= 64) {
                     toView.setText(t.toString().trim());
-                    setSendStatus("Alamat dari papan klip telah dimasukkan. Periksa kembali sebelum mengirim.");
-                } else setSendStatus("Papan klip kosong. Salin alamat tujuan terlebih dahulu.");
-            } else setSendStatus("Papan klip kosong. Salin alamat tujuan terlebih dahulu.");
+                    setSendStatus(I18n.t("clipboard_inserted"));
+                } else setSendStatus(I18n.t("clipboard_empty"));
+            } else setSendStatus(I18n.t("clipboard_empty"));
         });
         LinearLayout amtHead = row();
-        TextView amtLabel = text("Jumlah", 13, MUTED, false);
+        TextView amtLabel = text(I18n.t("amount"), 13, MUTED, false);
         amtHead.addView(amtLabel, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView maxBtn = text("Maks", 13, GOLD, true);
+        TextView maxBtn = text(I18n.t("max"), 13, GOLD, true);
         maxBtn.setPadding(dp(14), dp(13), dp(4), dp(13)); maxBtn.setMinimumHeight(dp(48));
         amtHead.addView(maxBtn);
         amtHead.setPadding(0, dp(16), 0, dp(2));
@@ -1265,13 +1424,14 @@ public class MainActivity extends Activity {
         amountView.setInputType(8194);
         amountView.setTextSize(20);
         amountView.setMinHeight(dp(56));
+        if (!draftAmount.isEmpty()) amountView.setText(draftAmount);
         sendCard.addView(amountView);
         maxBtn.setOnClickListener(v -> {
             if (address == null) return;
             long b = balance();
             amountView.setText((b / 1000) + "." + String.format("%03d", b % 1000));
         });
-        Button scan = pill("Scan QR alamat", Color.rgb(34, 35, 40), INK);
+        Button scan = pill(I18n.t("scan_qr_address"), Color.rgb(34, 35, 40), INK);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
         slp.setMargins(0, dp(14), 0, dp(10)); scan.setLayoutParams(slp);
         sendCard.addView(scan);
@@ -1282,7 +1442,7 @@ public class MainActivity extends Activity {
                 requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 8);
             }
         });
-        Button send = pill("Kirim sekarang", GOLD, Color.BLACK);
+        Button send = pill(I18n.t("send_now"), GOLD, Color.BLACK);
         sendCard.addView(send, new LinearLayout.LayoutParams(-1, -2));
         sendStatus = text("", 13, Color.rgb(255, 200, 90), false);
         sendStatus.setPadding(0, dp(14), 0, 0);
@@ -1293,7 +1453,7 @@ public class MainActivity extends Activity {
         // Keamanan (muncul dari baris Keamanan di bawah)
         LinearLayout secCard = card();
         secCard.setVisibility(android.view.View.GONE);
-        secCard.addView(text("Keamanan", 20, INK, true));
+        secCard.addView(text(I18n.t("security"), 20, INK, true));
         LinearLayout seedRow = row();
         seedRow.setPadding(0, dp(14), 0, dp(12));
         seedRow.setMinimumHeight(dp(60));
@@ -1301,8 +1461,8 @@ public class MainActivity extends Activity {
         LinearLayout seedText = new LinearLayout(this);
         seedText.setOrientation(LinearLayout.VERTICAL);
         seedText.setPadding(dp(14), 0, 0, 0);
-        seedText.addView(text("Frasa pemulihan 12 kata", 15, INK, true));
-        seedText.addView(text("Cadangan dan pemulihan wallet", 13, MUTED, false));
+        seedText.addView(text(I18n.t("seed_phrase_12"), 15, INK, true));
+        seedText.addView(text(I18n.t("seed_subtitle"), 13, MUTED, false));
         seedRow.addView(seedText, new LinearLayout.LayoutParams(0, -2, 1f));
         seedRow.addView(text("›", 22, MUTED, false));
         seedRow.setOnClickListener(v -> seedMenu());
@@ -1314,8 +1474,8 @@ public class MainActivity extends Activity {
         LinearLayout keyText = new LinearLayout(this);
         keyText.setOrientation(LinearLayout.VERTICAL);
         keyText.setPadding(dp(14), 0, 0, 0);
-        keyText.addView(text("Kunci privat", 15, INK, true));
-        keyText.addView(text("Salin hanya untuk cadangan pribadi", 13, MUTED, false));
+        keyText.addView(text(I18n.t("private_key"), 15, INK, true));
+        keyText.addView(text(I18n.t("private_key_sub"), 13, MUTED, false));
         keyRow.addView(keyText, new LinearLayout.LayoutParams(0, -2, 1f));
         keyRow.addView(text("›", 22, MUTED, false));
         secCard.addView(keyRow);
@@ -1326,8 +1486,8 @@ public class MainActivity extends Activity {
         LinearLayout contactSecText = new LinearLayout(this);
         contactSecText.setOrientation(LinearLayout.VERTICAL);
         contactSecText.setPadding(dp(14), 0, 0, 0);
-        contactSecText.addView(text("Kontak alamat", 15, INK, true));
-        contactSecText.addView(text("Simpan nama dan alamat CT tujuan", 13, MUTED, false));
+        contactSecText.addView(text(I18n.t("contacts_title"), 15, INK, true));
+        contactSecText.addView(text(I18n.t("contacts_sub"), 13, MUTED, false));
         contactSecRow.addView(contactSecText, new LinearLayout.LayoutParams(0, -2, 1f));
         contactSecRow.addView(text("›", 22, MUTED, false));
         contactSecRow.setOnClickListener(v -> contactsMenu());
@@ -1339,7 +1499,7 @@ public class MainActivity extends Activity {
         LinearLayout bioText = new LinearLayout(this);
         bioText.setOrientation(LinearLayout.VERTICAL);
         bioText.setPadding(dp(14), 0, 0, 0);
-        bioText.addView(text("Biometrik", 15, INK, true));
+        bioText.addView(text(I18n.t("biometric"), 15, INK, true));
         bioStatus = text("", 13, MUTED, false);
         bioText.addView(bioStatus);
         bioRow.addView(bioText, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1353,7 +1513,7 @@ public class MainActivity extends Activity {
         LinearLayout passText = new LinearLayout(this);
         passText.setOrientation(LinearLayout.VERTICAL);
         passText.setPadding(dp(14), 0, 0, 0);
-        passText.addView(text("Kata sandi wallet", 15, INK, true));
+        passText.addView(text(I18n.t("wallet_password"), 15, INK, true));
         passwordStatus = text("", 13, MUTED, false);
         passText.addView(passwordStatus);
         passRow.addView(passText, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1367,25 +1527,43 @@ public class MainActivity extends Activity {
         LinearLayout watchText = new LinearLayout(this);
         watchText.setOrientation(LinearLayout.VERTICAL);
         watchText.setPadding(dp(14), 0, 0, 0);
-        watchText.addView(text("Alamat pantauan", 15, INK, true));
-        watchText.addView(text("Pantau alamat pihak lain, tidak dapat mengirim", 13, MUTED, false));
+        watchText.addView(text(I18n.t("watch_address"), 15, INK, true));
+        watchText.addView(text(I18n.t("watch_sub"), 13, MUTED, false));
         watchRow.addView(watchText, new LinearLayout.LayoutParams(0, -2, 1f));
         watchRow.addView(text("›", 22, MUTED, false));
         watchRow.setOnClickListener(v -> watchOnlyMenu());
         secCard.addView(watchRow);
+        LinearLayout langRow = row();
+        langRow.setPadding(0, dp(12), 0, dp(8));
+        langRow.setMinimumHeight(dp(60));
+        langRow.addView(new IconView("globe", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        LinearLayout langText = new LinearLayout(this);
+        langText.setOrientation(LinearLayout.VERTICAL);
+        langText.setPadding(dp(14), 0, 0, 0);
+        langText.addView(text(I18n.t("language"), 15, INK, true));
+        languageStatus = text(I18n.t("language_status", I18n.nativeName(I18n.getLang())), 13, MUTED, false);
+        langText.addView(languageStatus);
+        langRow.addView(langText, new LinearLayout.LayoutParams(0, -2, 1f));
+        langRow.addView(text("›", 22, MUTED, false));
+        langRow.setContentDescription(I18n.t("language"));
+        langRow.setOnClickListener(v -> languageMenu());
+        secCard.addView(langRow);
+        secCardBox = secCard;
+        secCard.setVisibility(secCardOpen ? android.view.View.VISIBLE : android.view.View.GONE);
         root.addView(secCard);
         LinearLayout secEntry = row();
         secEntry.setPadding(0, dp(36), 0, dp(12));
         secEntry.setMinimumHeight(dp(56));
-        secEntry.addView(text("Keamanan", 16, INK, true), new LinearLayout.LayoutParams(0, -2, 1f));
+        secEntry.addView(text(I18n.t("security"), 16, INK, true), new LinearLayout.LayoutParams(0, -2, 1f));
         secEntry.addView(text("›", 24, MUTED, false));
         secEntry.setOnClickListener(v -> {
             boolean show = secCard.getVisibility() != android.view.View.VISIBLE;
+            secCardOpen = show;
             secCard.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
             if (show) scroll.post(() -> scroll.smoothScrollTo(0, secCard.getTop()));
         });
         root.addView(secEntry);
-        TextView warn = text("Frasa pemulihan dan kunci privat adalah kunci wallet Anda. Jangan pernah membagikannya kepada siapa pun, termasuk pihak yang mengaku sebagai admin.", 13, MUTED, false);
+        TextView warn = text(I18n.t("security_warn"), 13, MUTED, false);
         warn.setLineSpacing(dp(3), 1.15f);
         warn.setPadding(0, dp(16), 0, 0);
         root.addView(warn);
@@ -1415,7 +1593,7 @@ public class MainActivity extends Activity {
         navIndicator.setBackground(drop);
         navBar.addView(navIndicator, new android.widget.FrameLayout.LayoutParams(dp(60), dp(56)));
         LinearLayout nav = row();
-        String[][] navDef = {{"home", "Beranda"}, {"send", "Kirim"}, {"receive", "Terima"}, {"history", "Riwayat"}};
+        String[][] navDef = {{"home", I18n.t("home")}, {"send", I18n.t("send")}, {"receive", I18n.t("receive")}, {"history", I18n.t("history")}};
         final Runnable[] navAction = new Runnable[4];
         for (int i = 0; i < 4; i++) {
             LinearLayout item = new LinearLayout(this);
@@ -1437,7 +1615,7 @@ public class MainActivity extends Activity {
                 else if (idx == 1) { sendCard.setVisibility(android.view.View.VISIBLE); scroll.post(() -> scroll.smoothScrollTo(0, sendCard.getTop())); toView.requestFocus(); }
                 else if (idx == 2) {
                     if (address != null) showQr();
-                    else { selectNav(0); statusView.setText("Tunggu hingga wallet selesai dimuat."); }
+                    else { selectNav(0); statusView.setText(I18n.t("wait_wallet")); }
                 }
                 else { sendCard.setVisibility(android.view.View.GONE); selectTab(false); scroll.post(() -> scroll.smoothScrollTo(0, tabs.getTop())); }
             };
@@ -1506,17 +1684,8 @@ public class MainActivity extends Activity {
         root.setAlpha(0f); root.setTranslationY(dp(14));
         root.animate().alpha(1f).translationY(0).setDuration(420).start();
 
-        statusView.setText("Memuat wallet…");
-        String lastCrash = prefs.getString("last_crash", null);
-        if (lastCrash != null) {
-            prefs.edit().remove("last_crash").apply();
-            statusView.setText("Aplikasi sempat tertutup (" + lastCrash + "). Wallet Anda tetap aman.");
-        }
-        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
-            prefs.edit().putString("last_crash", e.getClass().getSimpleName() + ": " + e.getMessage()).commit();
-            System.exit(1);
-        });
-        askPin();
+        statusView.setText(address == null ? I18n.t("loading_wallet")
+            : syncNoteKey.isEmpty() ? "" : I18n.t(syncNoteKey));
 
         actionCols[0].setOnClickListener(v -> {
             pressAnim(actionCols[0]); selectNav(1);
@@ -1525,7 +1694,7 @@ public class MainActivity extends Activity {
         });
         actionCols[1].setOnClickListener(v -> {
             pressAnim(actionCols[1]);
-            if (address == null) { statusView.setText("Tunggu wallet selesai dimuat."); return; }
+            if (address == null) { statusView.setText(I18n.t("wait_wallet")); return; }
             showQr();
         });
         actionCols[2].setOnClickListener(v -> {
@@ -1538,59 +1707,73 @@ public class MainActivity extends Activity {
         });
         actionCols[3].setOnClickListener(v -> {
             pressAnim(actionCols[3]);
-            if (address != null) copy("alamat", address, "Alamat tersalin");
-            else statusView.setText("Tunggu hingga wallet selesai dimuat.");
+            if (address != null) copy("CT", address, I18n.t("address_copied"));
+            else statusView.setText(I18n.t("wait_wallet"));
         });
         send.setOnClickListener(v -> {
-            if (address == null) { setSendStatus("Tunggu hingga wallet selesai dimuat."); return; }
+            if (address == null) { setSendStatus(I18n.t("wait_wallet")); return; }
             String to = toView.getText().toString().trim();
-            long amt;
-            try {
-                String amtText = amountView.getText().toString().trim().replace(",", ".");
-                int dot = amtText.indexOf('.');
-                String whole = dot < 0 ? amtText : amtText.substring(0, dot);
-                String frac = dot < 0 ? "" : amtText.substring(dot + 1);
-                if (frac.length() > 3 || (whole.isEmpty() && frac.isEmpty())
-                        || !whole.matches("[0-9]*") || !frac.matches("[0-9]*"))
-                    throw new NumberFormatException();
-                long w = whole.isEmpty() ? 0 : Long.parseLong(whole);
-                long f = frac.isEmpty() ? 0 : Long.parseLong((frac + "000").substring(0, 3));
-                if (w > 1000000) throw new NumberFormatException();
-                amt = w * 1000 + f;
-            } catch (Exception e) { setSendStatus("Masukkan jumlah dalam bentuk angka, maksimal 3 angka di belakang koma."); return; }
-            if (!Crypto.validAddress(to)) { setSendStatus("Alamat tujuan belum valid. Periksa kembali setiap karakternya."); return; }
+            // Parser tidak bergantung bahasa: koma/titik desimal sama
+            // artinya di Indonesia/Inggris/Mandarin, pemisah ribuan,
+            // negatif, nol, dan overflow ditolak (lihat Amount).
+            long amt = Amount.parseLi(amountView.getText().toString());
+            if (amt < 0) { setSendStatus(I18n.t("amount_invalid")); return; }
+            if (!Crypto.validAddress(to)) { setSendStatus(I18n.t("destination_invalid")); return; }
             if (amt <= 0 || amt > balance()) {
                 setSendStatus(immatureBalance() > 0
-                        ? "Saldo matang tidak cukup. " + fmtCT(immatureBalance())
-                          + " masih belum matang (coinbase baru dapat dibelanjakan setelah 100 blok)."
-                        : "Saldo tidak cukup.");
+                        ? I18n.t("insufficient_mature", balanceHidden ? "****** CT" : fmtCT(immatureBalance()))
+                        : I18n.t("insufficient_balance"));
                 return;
             }
             dlg()
-                .setTitle("Konfirmasi kirim")
-                .setMessage("Kirim " + (amt / 1000) + "." + String.format("%03d", amt % 1000) + " CT ke alamat lengkap ini:\n" + to + "\n\nPeriksa setiap karakternya. Transaksi blockchain tidak dapat dibatalkan.")
-                .setPositiveButton("Ya, kirim", (d, w) -> doSend(to, amt, send))
-                .setNegativeButton("Batal", null)
+                .setTitle(I18n.t("confirm_send"))
+                .setMessage(I18n.t("confirm_send_msg", (amt / 1000) + "." + String.format("%03d", amt % 1000), to))
+                .setPositiveButton(I18n.t("yes_send"), (d, w) -> doSend(to, amt, send))
+                .setNegativeButton(I18n.t("cancel"), null)
                 .show();
         });
         keyRow.setOnClickListener(v -> {
-            if (priv == null) { statusView.setText("Tunggu wallet selesai dimuat."); return; }
-            dlg().setTitle("Salin kunci privat?")
-                .setMessage("Siapa pun yang memiliki kunci privat ini dapat mengambil isi wallet Anda. "
-                    + "Papan klip dapat dibaca aplikasi lain. Lanjutkan hanya untuk cadangan pribadi.")
-                .setPositiveButton("Ya, salin", (d, w) ->
-                    copy("priv", String.format("%064x", priv), "Kunci privat tersalin. Jangan dibagikan."))
-                .setNegativeButton("Batal", null).show();
+            if (priv == null) { statusView.setText(I18n.t("wait_wallet")); return; }
+            requirePassword(() -> dlg().setTitle(I18n.t("copy_private_key_title"))
+                .setMessage(I18n.t("copy_private_key_msg"))
+                .setPositiveButton(I18n.t("yes_copy"), (d, w) ->
+                    copySensitive(String.format("%064x", priv), I18n.t("private_key_copied")))
+                .setNegativeButton(I18n.t("cancel"), null).show());
         });
+        if (address != null) refresh();
+        if (secCardOpen && secCardBox != null)
+            scroll.post(() -> scroll.smoothScrollTo(0, secCardBox.getTop()));
+    }
+
+    // Pemilih bahasa di menu Keamanan: tersimpan di SharedPreferences,
+    // tampilan langsung dibangun ulang dalam bahasa pilihan.
+    void languageMenu() {
+        String[] items = new String[I18n.CODES.length];
+        for (int i = 0; i < items.length; i++)
+            items[i] = (I18n.CODES[i].equals(I18n.getLang()) ? "✓ " : "")
+                + I18n.nativeName(I18n.CODES[i]);
+        dlg().setTitle(I18n.t("language"))
+            .setMessage(I18n.t("language_msg"))
+            .setItems(items, (d, w) -> {
+                String code = I18n.CODES[w];
+                if (code.equals(I18n.getLang())) return;
+                if (toView != null) draftTo = toView.getText().toString();
+                if (amountView != null) draftAmount = amountView.getText().toString();
+                prefs.edit().putString(I18n.PREF_KEY, code).apply();
+                I18n.setLang(code);
+                closeNewsReader();
+                buildUi();
+            })
+            .setNegativeButton(I18n.t("cancel"), null).show();
     }
     void doSend(String to, long amt, Button send) {
             long nonce = nextNonce();
             String body = address + ">" + to + ":" + amt + ":" + nonce + ":," + ":" + pub;
             byte[] digest = unhex(txid(body));
             String[] sig = Crypto.sign(priv, digest);
-            if (!Crypto.verify(pub, digest, sig[0], sig[1])) { setSendStatus("Transaksi gagal ditandatangani. Coba lagi."); return; }
+            if (!Crypto.verify(pub, digest, sig[0], sig[1])) { setSendStatus(I18n.t("tx_sign_failed")); return; }
             String tx = address + ">" + to + ":" + amt + ":" + nonce + ":" + sig[0] + "," + sig[1] + ":" + pub;
-            send.setEnabled(false); setSendStatus("Mengirim ke node…");
+            send.setEnabled(false); setSendStatus(I18n.t("sending_node"));
             new Thread(() -> {
               try {
                 String[] f = tx.split("[:>]", -1);
@@ -1605,19 +1788,31 @@ public class MainActivity extends Activity {
                     ok = peer.sendTx(json, txid(tx));
                 }
                 if (ok) pendingNonce = Math.max(pendingNonce, nonce + 1);
-                runOnUiThread(() -> { send.setEnabled(true); setSendStatus(ok ? "Transaksi telah masuk ke mempool node dan menunggu blok penambang." : "Node menolak transaksi ini. Periksa alamat dan saldo, lalu coba lagi."); refresh(); });
+                runOnUiThread(() -> { send.setEnabled(true); setSendStatus(ok ? I18n.t("tx_mempool") : I18n.t("tx_rejected")); refresh(); });
               } catch (Exception e) {
-                runOnUiThread(() -> { send.setEnabled(true); setSendStatus("Pengiriman gagal karena node tidak terjangkau. Periksa koneksi Anda, lalu coba lagi."); });
+                runOnUiThread(() -> { send.setEnabled(true); setSendStatus(I18n.t("tx_unreachable")); });
               }
             }).start();
     }
 
     void startWallet(String privHex) {
         new Thread(() -> {
-            load(privHex);
+            boolean loaded;
+            try {
+                loaded = load(privHex);
+                if (!loaded) {
+                    String recovered = recoverPrivFromSeed();
+                    loaded = recovered != null && load(recovered);
+                }
+            } catch (Exception e) { loaded = false; }
+            if (!loaded) {
+                priv = null;
+                runOnUiThread(() -> statusView.setText(I18n.t("wallet_data_damaged")));
+                return;
+            }
             boolean online = syncNode();
             if (sessionPin != null) save();
-            runOnUiThread(() -> { statusView.setText(syncNote.isEmpty() ? (online ? "Node aktif, rantai tersinkron." : "Node tidak terhubung, mode lokal.") : syncNote); refresh(); });
+            runOnUiThread(() -> { statusView.setText(syncNoteKey.isEmpty() ? (online ? I18n.t("node_synced") : I18n.t("node_offline_local")) : I18n.t(syncNoteKey)); refresh(); });
         }).start();
     }
     // Kunci utama wallet sekarang password panjang kayak MetaMask.
@@ -1643,21 +1838,21 @@ public class MainActivity extends Activity {
         askUnlockDialog(enc);
     }
     void unlockWithSecret(String secret, String enc) {
-        statusView.setText("Membuka wallet…");
+        statusView.setText(I18n.t("opening_wallet"));
         new Thread(() -> {
             String hex = decryptPriv(secret, enc);
             runOnUiThread(() -> {
                 if (hex == null) {
                     int fails = prefs.getInt("pin_fails", 0) + 1;
                     SharedPreferences.Editor ed = prefs.edit().putInt("pin_fails", fails);
-                    String what = passwordMode() ? "Kata sandi" : "PIN";
+                    String what = passwordMode() ? I18n.t("password_word") : "PIN";
                     if (fails >= 5) {
                         ed.putLong("pin_lock_until", System.currentTimeMillis() + 5 * 60 * 1000).putInt("pin_fails", 0);
-                        statusView.setText(what + " salah 5 kali. Wallet dikunci 5 menit.");
+                        statusView.setText(I18n.t("wrong_locked", what));
                     } else {
-                        statusView.setText(what + " salah. Sisa percobaan: " + (5 - fails));
+                        statusView.setText(I18n.t("wrong_attempts", what, 5 - fails));
                     }
-                    ed.apply();
+                    ed.commit();  // kunci percobaan tidak boleh hilang saat proses mati
                     askUnlockDialog(enc);
                     return;
                 }
@@ -1679,34 +1874,35 @@ public class MainActivity extends Activity {
         input.setPadding(dp(20), dp(16), dp(20), dp(16)); input.setMinHeight(dp(56));
         input.setInputType(numericPin
             ? InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        if (android.os.Build.VERSION.SDK_INT >= 26)
+            input.setImportantForAutofill(
+                android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         input.setHint(hint);
         return input;
     }
     void askUnlockDialog(String enc) {
         if (enc == null) { createPasswordDialog(); return; }
         boolean pwMode = passwordMode();
-        EditText input = secretInput(pwMode ? "Kata sandi wallet" : "PIN 6 angka lama", !pwMode);
+        EditText input = secretInput(pwMode ? I18n.t("wallet_password") : I18n.t("old_pin_hint"), !pwMode);
         AlertDialog.Builder b = dlg();
-        b.setTitle(pwMode ? "Masukkan kata sandi" : "Masukkan PIN lama");
-        b.setMessage(pwMode
-            ? "Kata sandi untuk membuka wallet Anda."
-            : "PIN 6 angka ini digunakan satu kali untuk membuka wallet lama Anda, "
-              + "setelah itu langsung diganti dengan kata sandi panjang dan PIN tidak digunakan lagi.");
+        b.setTitle(I18n.t(pwMode ? "enter_password_title" : "enter_old_pin_title"));
+        b.setMessage(I18n.t(pwMode ? "unlock_password_msg" : "unlock_old_pin_msg"));
         b.setView(input);
         b.setCancelable(false);
-        b.setPositiveButton("Buka", (d, w) -> {
+        b.setPositiveButton(I18n.t("unlock_btn"), (d, w) -> {
             String secret = pwMode ? input.getText().toString()
                                    : input.getText().toString().trim();
             if (!pwMode && !Vault.isPin(secret)) {
-                statusView.setText("PIN lama harus 6 angka."); askUnlockDialog(enc); return;
+                statusView.setText(I18n.t("old_pin_must_6")); askUnlockDialog(enc); return;
             }
             if (pwMode && secret.isEmpty()) {
-                statusView.setText("Masukkan kata sandi."); askUnlockDialog(enc); return;
+                statusView.setText(I18n.t("enter_password_dot")); askUnlockDialog(enc); return;
             }
             long lockUntil = prefs.getLong("pin_lock_until", 0);
             if (System.currentTimeMillis() < lockUntil) {
-                statusView.setText("Terlalu banyak percobaan salah. Coba lagi nanti.");
+                statusView.setText(I18n.t("too_many_attempts"));
                 askUnlockDialog(enc);
                 return;
             }
@@ -1718,23 +1914,20 @@ public class MainActivity extends Activity {
     void createPasswordDialog() {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        EditText pw = secretInput("Kata sandi baru, minimal 8 karakter", false);
-        EditText confirm = secretInput("Ulangi kata sandi", false);
+        EditText pw = secretInput(I18n.t("new_password_hint"), false);
+        EditText confirm = secretInput(I18n.t("repeat_password"), false);
         formField(form, pw); formField(form, confirm);
-        dlg().setTitle("Buat kata sandi wallet")
-            .setMessage("Kata sandi panjang ini merupakan kunci utama wallet Anda. "
-                + "Gunakan gabungan beberapa kata yang hanya Anda ketahui. "
-                + "Apabila terlupa, wallet hanya dapat dipulihkan menggunakan frasa pemulihan 12 kata.")
+        dlg().setTitle(I18n.t("create_wallet_password"))
+            .setMessage(I18n.t("create_password_msg"))
             .setView(form).setCancelable(false)
-            .setPositiveButton("Buat wallet", (d, w) -> {
+            .setPositiveButton(I18n.t("create_wallet_btn"), (d, w) -> {
                 String secret = pw.getText().toString();
                 String err = Vault.passwordError(secret, confirm.getText().toString());
                 if (err != null) { statusView.setText(err); createPasswordDialog(); return; }
-                prefs.edit().putString("unlock_mode", "password").apply();
+                prefs.edit().putString("unlock_mode", "password").commit();
                 sessionPin = secret;
                 startWallet(null);
-                statusView.setText("Kata sandi " + Vault.strengthLabel(secret).toLowerCase()
-                    + " tersimpan sebagai kunci utama wallet.");
+                statusView.setText(I18n.t("password_saved", Vault.strengthLabel(secret)));
                 maybeOfferBiometric(secret);
             }).show();
     }
@@ -1744,16 +1937,13 @@ public class MainActivity extends Activity {
     void migrateToPasswordDialog(String oldPin) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        EditText pw = secretInput("Kata sandi baru, minimal 8 karakter", false);
-        EditText confirm = secretInput("Ulangi kata sandi", false);
+        EditText pw = secretInput(I18n.t("new_password_hint"), false);
+        EditText confirm = secretInput(I18n.t("repeat_password"), false);
         formField(form, pw); formField(form, confirm);
-        dlg().setTitle("Ganti PIN menjadi kata sandi")
-            .setMessage("PIN 6 angka dihilangkan. Buat kata sandi panjang sebagai kunci utama "
-                + "wallet Anda: gabungan beberapa kata yang hanya Anda ketahui. "
-                + "Setelah ini, PIN lama tidak dapat digunakan lagi. "
-                + "Apabila kata sandi terlupa, pulihkan menggunakan frasa pemulihan 12 kata.")
+        dlg().setTitle(I18n.t("pin_to_password_title"))
+            .setMessage(I18n.t("pin_to_password_msg"))
             .setView(form).setCancelable(false)
-            .setPositiveButton("Simpan kata sandi", (d, w) -> {
+            .setPositiveButton(I18n.t("save_password_btn"), (d, w) -> {
                 String secret = pw.getText().toString();
                 String err = Vault.passwordError(secret, confirm.getText().toString());
                 if (err != null) { statusView.setText(err); migrateToPasswordDialog(oldPin); return; }
@@ -1762,35 +1952,37 @@ public class MainActivity extends Activity {
     }
     void changePasswordDialog() {
         if (priv == null || sessionPin == null) {
-            statusView.setText("Tunggu wallet selesai dimuat."); return;
+            statusView.setText(I18n.t("wait_wallet")); return;
         }
         if (!passwordMode()) { migrateToPasswordDialog(sessionPin); return; }
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        EditText current = secretInput("Kata sandi saat ini", false);
-        EditText pw = secretInput("Kata sandi baru, minimal 8 karakter", false);
-        EditText confirm = secretInput("Ulangi kata sandi baru", false);
+        EditText current = secretInput(I18n.t("current_password"), false);
+        EditText pw = secretInput(I18n.t("new_password_hint"), false);
+        EditText confirm = secretInput(I18n.t("repeat_new_password"), false);
         formField(form, current); formField(form, pw); formField(form, confirm);
-        dlg().setTitle("Ganti kata sandi wallet")
-            .setMessage("Masukkan kata sandi saat ini, lalu kata sandi baru. "
-                + "Biometrik dinonaktifkan terlebih dahulu dan dapat diaktifkan kembali setelahnya.")
+        dlg().setTitle(I18n.t("change_wallet_password"))
+            .setMessage(I18n.t("change_password_msg"))
             .setView(form)
-            .setPositiveButton("Ganti", (d, w) -> {
-                if (!current.getText().toString().equals(sessionPin)) {
-                    statusView.setText("Kata sandi saat ini salah."); return;
+            .setPositiveButton(I18n.t("change"), (d, w) -> {
+                if (!java.security.MessageDigest.isEqual(
+                        current.getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        sessionPin.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+                    statusView.setText(I18n.t("current_password_wrong")); return;
                 }
                 String secret = pw.getText().toString();
                 String err = Vault.passwordError(secret, confirm.getText().toString());
                 if (err != null) { statusView.setText(err); return; }
                 applyNewPassword(sessionPin, secret, false);
-            }).setNegativeButton("Batal", null).show();
+            }).setNegativeButton(I18n.t("cancel"), null).show();
     }
     // Enkripsi ulang private key + seed dari kunci lama ke password baru.
     // Keduanya diverifikasi dulu; prefs baru ditulis sekali sesudah
     // terbukti, jadi kegagalan di tengah tidak mengunci wallet.
     void applyNewPassword(String oldSecret, String newPassword, boolean migration) {
-        statusView.setText("Menyimpan kata sandi baru…");
+        statusView.setText(I18n.t("saving_password"));
         new Thread(() -> {
+          try {
             String encPriv = prefs.getString("enc_priv", null);
             String encSeed = prefs.getString("enc_seed", null);
             String freshPriv = encPriv == null
@@ -1801,7 +1993,7 @@ public class MainActivity extends Activity {
             boolean ok = freshPriv != null && (encSeed == null || freshSeed != null);
             runOnUiThread(() -> {
                 if (!ok) {
-                    statusView.setText("Kata sandi gagal disimpan. Kunci lama masih berlaku. Coba lagi.");
+                    statusView.setText(I18n.t("password_save_failed"));
                     if (migration) migrateToPasswordDialog(oldSecret);
                     return;
                 }
@@ -1810,18 +2002,23 @@ public class MainActivity extends Activity {
                     .putString("unlock_mode", "password")
                     .putInt("pin_fails", 0).remove("pin_lock_until");
                 if (freshSeed != null) ed.putString("enc_seed", freshSeed);
-                ed.apply();
+                ed.commit();
                 sessionPin = newPassword;
                 // Kunci biometrik lama menyimpan PIN/password lama: matikan,
                 // tawarkan aktifkan lagi dengan password baru.
                 BiometricGate.disable(this);
                 prefs.edit().putBoolean("bio_offered", false).apply();
-                statusView.setText(migration
-                    ? "Kata sandi panjang aktif. PIN 6 angka sudah tidak digunakan lagi."
-                    : "Kata sandi wallet telah diganti.");
+                statusView.setText(
+                    I18n.t(migration ? "password_long_active" : "password_changed"));
                 refresh();
                 maybeOfferBiometric(newPassword);
             });
+          } catch (Exception e) {
+            runOnUiThread(() -> {
+                statusView.setText(I18n.t("password_save_failed"));
+                if (migration) migrateToPasswordDialog(oldSecret);
+            });
+          }
         }).start();
     }
 
@@ -1835,13 +2032,12 @@ public class MainActivity extends Activity {
         List<WatchOnly.Entry> all = watchOnly.all();
         String[] items = new String[all.size() + 1];
         for (int i = 0; i < all.size(); i++)
-            items[i] = "Mode pantauan · " + all.get(i).name + "  ·  "
-                + shortAddr(all.get(i).address) + "  ·  " + fmtCT(balanceOf(all.get(i).address));
-        items[all.size()] = "+ Tambah alamat pantauan";
-        dlg().setTitle("Alamat pantauan")
-            .setMessage("Alamat yang hanya dipantau: lihat saldo dan riwayat, "
-                + "tidak dapat mengirim karena kunci privatnya tidak terdapat pada wallet ini."
-                + (all.isEmpty() ? "\n\nBelum ada alamat pantauan." : ""))
+            items[i] = I18n.t("watch_mode_item", all.get(i).name,
+                shortAddr(all.get(i).address),
+                balanceHidden ? "****** CT" : fmtCT(balanceOf(all.get(i).address)));
+        items[all.size()] = I18n.t("add_watch_address");
+        dlg().setTitle(I18n.t("watch_address"))
+            .setMessage(I18n.t("watch_menu_msg") + (all.isEmpty() ? I18n.t("watch_none_suffix") : ""))
             .setItems(items, (d, w) -> {
                 if (w == all.size()) { addWatchOnlyDialog(); return; }
                 watchOnlyDetail(all.get(w));
@@ -1850,52 +2046,54 @@ public class MainActivity extends Activity {
     void addWatchOnlyDialog() {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        EditText nameIn = dialogInput("Nama pantauan, misalnya Penambang rekan");
-        EditText addrIn = dialogInput("Alamat CT orang lain…");
+        EditText nameIn = dialogInput(I18n.t("watch_name_hint"));
+        EditText addrIn = dialogInput(I18n.t("other_ct_hint"));
         formField(form, nameIn);
         formField(form, addrIn);
-        dlg().setTitle("Tambah alamat pantauan")
-            .setMessage("Alamat ini hanya dipantau. Saldo dan riwayatnya dapat dilihat, "
-                + "tetapi tidak dapat mengirim dari alamat ini.")
+        dlg().setTitle(I18n.t("add_watch_title"))
+            .setMessage(I18n.t("add_watch_msg"))
             .setView(form)
-            .setPositiveButton("Pantau", (d, w) -> {
+            .setPositiveButton(I18n.t("watch_btn"), (d, w) -> {
                 String err = watchOnly.add(nameIn.getText().toString(),
                                             addrIn.getText().toString(), address);
                 if (err != null) { statusView.setText(err); return; }
                 saveWatchOnly();
-                statusView.setText("Alamat pantauan tersimpan (mode pantauan).");
+                statusView.setText(I18n.t("watch_saved"));
                 watchOnlyMenu();
-            }).setNegativeButton("Batal", null).show();
+            }).setNegativeButton(I18n.t("cancel"), null).show();
     }
     void watchOnlyDetail(WatchOnly.Entry e) {
         List<String> blockTxs = new ArrayList<>();
         for (String[] b : blocks) blockTxs.add(b[4]);
         List<WatchOnly.History> hist = WatchOnly.history(e.address, blockTxs);
         StringBuilder sb = new StringBuilder();
-        sb.append("MODE PANTAUAN · hanya dipantau, tidak dapat mengirim\n\n");
+        sb.append(I18n.t("watch_detail_header"));
         sb.append(e.address).append("\n\n");
-        sb.append("Saldo matang: ").append(fmtCT(balanceOf(e.address)));
+        sb.append(I18n.t("mature_balance_line",
+            balanceHidden ? "****** CT" : fmtCT(balanceOf(e.address))));
         long immature = immatureOf(e.address);
-        if (immature > 0) sb.append("\nBelum matang: ").append(fmtCT(immature))
-            .append(" (coinbase, 100 blok)");
-        sb.append("\nTotal: ").append(fmtCT(totalBalanceOf(e.address)));
-        sb.append("\n\nRiwayat:");
-        if (hist.isEmpty()) sb.append("\nBelum ada transaksi di alamat ini.");
+        if (immature > 0) sb.append(I18n.t("immature_line",
+            balanceHidden ? "****** CT" : fmtCT(immature)));
+        sb.append(I18n.t("total_line",
+            balanceHidden ? "****** CT" : fmtCT(totalBalanceOf(e.address))));
+        sb.append(I18n.t("history_line"));
+        if (hist.isEmpty()) sb.append(I18n.t("no_tx_address"));
         int shown = 0;
         for (WatchOnly.History h : hist) {
-            if (shown++ >= 20) { sb.append("\n…dan ").append(hist.size() - 20).append(" lagi"); break; }
-            sb.append("\n").append(h.incoming ? "+" : "−").append(fmtCT(h.amount))
-              .append(" · ").append(h.title).append(" · Blok #").append(h.block);
+            if (shown++ >= 20) { sb.append(I18n.t("and_more", hist.size() - 20)); break; }
+            sb.append("\n").append(balanceHidden ? "****** CT"
+                    : (h.incoming ? "+" : "−") + fmtCT(h.amount))
+              .append(" · ").append(h.title).append(" · ").append(I18n.t("block_n", h.block));
             if (!h.other.equals("COINBASE"))
-                sb.append(h.incoming ? " · dari " : " · ke ").append(shortAddr(h.other));
+                sb.append(I18n.t(h.incoming ? "from_addr" : "to_addr", shortAddr(h.other)));
         }
-        dlg().setTitle("Mode pantauan · " + e.name)
+        dlg().setTitle(I18n.t("watch_mode_title", e.name))
             .setMessage(sb.toString())
-            .setItems(new String[]{"Salin alamat", "Hapus pantauan"}, (d, w) -> {
-                if (w == 0) copy("alamat", e.address, "Alamat pantauan tersalin");
+            .setItems(new String[]{I18n.t("copy_address"), I18n.t("delete_watch")}, (d, w) -> {
+                if (w == 0) copy("CT", e.address, I18n.t("watch_address_copied"));
                 else {
                     watchOnly.remove(e.address); saveWatchOnly();
-                    statusView.setText("Pantauan " + e.name + " dihapus.");
+                    statusView.setText(I18n.t("watch_deleted", e.name));
                 }
             }).show();
     }
@@ -1909,43 +2107,40 @@ public class MainActivity extends Activity {
     }
     // ---------- Biometrik ----------
     String bioStatusText() {
-        if (BiometricGate.enabled(this)) return "Aktif · sentuh sensor untuk membuka, kata sandi tetap dapat digunakan";
-        if (BiometricGate.available(this)) return "Belum aktif · ketuk untuk mengaktifkan";
-        return "Tidak tersedia pada perangkat ini · gunakan kata sandi";
+        if (BiometricGate.enabled(this)) return I18n.t("bio_status_active");
+        if (BiometricGate.available(this)) return I18n.t("bio_status_inactive");
+        return I18n.t("bio_status_unavailable");
     }
     void maybeOfferBiometric(String pin) {
         if (BiometricGate.enabled(this) || !BiometricGate.available(this)) return;
         if (prefs.getBoolean("bio_offered", false)) return;
         prefs.edit().putBoolean("bio_offered", true).apply();
-        dlg().setTitle("Aktifkan biometrik?")
-            .setMessage("Buka wallet menggunakan sidik jari atau wajah tanpa mengetik kata sandi setiap kali. "
-                + "Kata sandi panjang tetap menjadi kunci utama dan selalu dapat digunakan.")
-            .setPositiveButton("Aktifkan", (d, w) -> {
-                boolean ok = BiometricGate.enrollPin(this, pin);
-                statusView.setText(ok ? "Biometrik aktif. Buka wallet berikutnya menggunakan sidik jari atau wajah."
-                    : "Biometrik gagal diaktifkan pada perangkat ini. Gunakan kata sandi.");
-                refresh();
-            })
-            .setNegativeButton("Nanti", null).show();
+        dlg().setTitle(I18n.t("bio_enable_title"))
+            .setMessage(I18n.t("bio_enable_msg"))
+            .setPositiveButton(I18n.t("enable"), (d, w) ->
+                BiometricGate.enroll(this, pin, ok -> {
+                    statusView.setText(I18n.t(ok ? "bio_enabled_next" : "bio_enable_failed"));
+                    refresh();
+                }))
+            .setNegativeButton(I18n.t("later"), null).show();
     }
     void toggleBiometric() {
-        if (sessionPin == null) { statusView.setText("Tunggu wallet selesai dimuat."); return; }
+        if (sessionPin == null) { statusView.setText(I18n.t("wait_wallet")); return; }
         if (BiometricGate.enabled(this)) {
-            dlg().setTitle("Matikan biometrik?")
-                .setMessage("Wallet hanya dapat dibuka menggunakan kata sandi.")
-                .setPositiveButton("Matikan", (d, w) -> {
+            dlg().setTitle(I18n.t("bio_disable_title"))
+                .setMessage(I18n.t("bio_disable_msg"))
+                .setPositiveButton(I18n.t("bio_disable_btn"), (d, w) -> {
                     BiometricGate.disable(this);
-                    statusView.setText("Biometrik dimatikan.");
+                    statusView.setText(I18n.t("bio_disabled"));
                     refresh();
-                }).setNegativeButton("Batal", null).show();
+                }).setNegativeButton(I18n.t("cancel"), null).show();
         } else if (!BiometricGate.available(this)) {
-            statusView.setText("Perangkat ini tidak memiliki biometrik yang terdaftar. "
-                + "Daftarkan sidik jari atau wajah pada Pengaturan perangkat terlebih dahulu. Wallet tetap dapat dibuka menggunakan kata sandi.");
+            statusView.setText(I18n.t("bio_not_enrolled"));
         } else {
-            boolean ok = BiometricGate.enrollPin(this, sessionPin);
-            statusView.setText(ok ? "Biometrik aktif."
-                : "Biometrik gagal diaktifkan pada perangkat ini. Gunakan kata sandi.");
-            refresh();
+            BiometricGate.enroll(this, sessionPin, ok -> {
+                statusView.setText(I18n.t(ok ? "bio_enabled_short" : "bio_enable_failed"));
+                refresh();
+            });
         }
     }
 
@@ -1958,15 +2153,15 @@ public class MainActivity extends Activity {
         String[] items = new String[all.size() + 1];
         for (int i = 0; i < all.size(); i++)
             items[i] = all.get(i).name + "  ·  " + shortAddr(all.get(i).address);
-        items[all.size()] = "+ Tambah kontak";
-        dlg().setTitle("Kontak alamat")
-            .setMessage(all.isEmpty() ? "Belum ada kontak. Simpan alamat CT tujuan untuk menghindari kesalahan pengetikan." : null)
+        items[all.size()] = I18n.t("add_contact_item");
+        dlg().setTitle(I18n.t("contacts_title"))
+            .setMessage(all.isEmpty() ? I18n.t("no_contacts_msg") : null)
             .setItems(items, (d, w) -> {
                 if (w == all.size()) { addContactDialog(""); return; }
                 Contacts.Entry e = all.get(w);
                 dlg().setTitle(e.name)
                     .setMessage(e.address)
-                    .setItems(new String[]{"Kirim ke kontak ini", "Salin alamat", "Hapus kontak"},
+                    .setItems(new String[]{I18n.t("send_to_contact"), I18n.t("copy_address"), I18n.t("delete_contact")},
                         (d2, w2) -> {
                             if (w2 == 0) {
                                 toView.setText(e.address);
@@ -1975,12 +2170,12 @@ public class MainActivity extends Activity {
                                     if (mainScroll != null) mainScroll.post(() ->
                                         mainScroll.smoothScrollTo(0, sendCardBox.getTop()));
                                 }
-                                setSendStatus("Alamat " + e.name + " telah dimasukkan ke formulir pengiriman.");
+                                setSendStatus(I18n.t("address_inserted_name", e.name));
                             } else if (w2 == 1) {
-                                copy("alamat", e.address, "Alamat " + e.name + " tersalin");
+                                copy("CT", e.address, I18n.t("address_copied_name", e.name));
                             } else {
                                 contacts.remove(e.address); saveContacts();
-                                statusView.setText("Kontak " + e.name + " dihapus.");
+                                statusView.setText(I18n.t("contact_deleted", e.name));
                             }
                         }).show();
             }).show();
@@ -1988,69 +2183,73 @@ public class MainActivity extends Activity {
     void pickContact() {
         List<Contacts.Entry> all = contacts.all();
         if (all.isEmpty()) {
-            setSendStatus("Belum ada kontak. Simpan melalui menu Keamanan › Kontak alamat.");
+            setSendStatus(I18n.t("no_contacts_send"));
             return;
         }
         String[] items = new String[all.size()];
         for (int i = 0; i < all.size(); i++)
             items[i] = all.get(i).name + "  ·  " + shortAddr(all.get(i).address);
-        dlg().setTitle("Pilih kontak")
+        dlg().setTitle(I18n.t("choose_contact"))
             .setItems(items, (d, w) -> {
                 toView.setText(all.get(w).address);
-                statusView.setText("Alamat " + all.get(w).name + " telah dimasukkan ke formulir pengiriman.");
+                statusView.setText(I18n.t("address_inserted_name", all.get(w).name));
             }).show();
     }
     void addContactDialog(String prefillAddress) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        EditText nameIn = dialogInput("Nama kontak");
-        EditText addrIn = dialogInput("Alamat CT…");
+        EditText nameIn = dialogInput(I18n.t("contact_name_hint"));
+        EditText addrIn = dialogInput(I18n.t("ct_address_hint"));
         addrIn.setText(prefillAddress == null ? "" : prefillAddress);
         formField(form, nameIn);
         formField(form, addrIn);
-        dlg().setTitle("Tambah kontak")
+        dlg().setTitle(I18n.t("add_contact"))
             .setView(form)
-            .setPositiveButton("Simpan", (d, w) -> {
+            .setPositiveButton(I18n.t("save"), (d, w) -> {
                 String err = contacts.add(nameIn.getText().toString(),
                                           addrIn.getText().toString());
                 if (err != null) { statusView.setText(err); return; }
                 saveContacts();
-                statusView.setText("Kontak tersimpan.");
-            }).setNegativeButton("Batal", null).show();
+                statusView.setText(I18n.t("contact_saved"));
+            }).setNegativeButton(I18n.t("cancel"), null).show();
     }
 
     // ---------- Multi-akun ----------
     void accountMenu() {
-        if (priv == null || sessionPin == null) { statusView.setText("Tunggu wallet selesai dimuat."); return; }
+        if (priv == null || sessionPin == null) { statusView.setText(I18n.t("wait_wallet")); return; }
         if (prefs.getString("enc_seed", null) == null) {
-            dlg().setTitle("Multi-akun")
-                .setMessage("Multi-akun berasal dari satu frasa pemulihan yang sama, "
-                    + "setiap akun memiliki alamat yang berbeda. Wallet Anda belum memiliki frasa pemulihan, "
-                    + "buat atau pulihkan terlebih dahulu melalui menu Keamanan › Frasa pemulihan.")
-                .setPositiveButton("Ke menu frasa pemulihan", (d, w) -> seedMenu())
-                .setNegativeButton("Tutup", null).show();
+            dlg().setTitle(I18n.t("multi_account"))
+                .setMessage(I18n.t("multi_account_msg"))
+                .setPositiveButton(I18n.t("go_seed_menu"), (d, w) -> seedMenu())
+                .setNegativeButton(I18n.t("close"), null).show();
             return;
         }
-        statusView.setText("Memuat akun…");
+        statusView.setText(I18n.t("loading_accounts"));
         new Thread(() -> {
             String seed = decryptText(sessionPin, prefs.getString("enc_seed", ""));
             if (seed == null) {
-                runOnUiThread(() -> statusView.setText("Frasa pemulihan tidak dapat dibuka."));
+                runOnUiThread(() -> statusView.setText(I18n.t("seed_cannot_open")));
                 return;
             }
             String[] addrs = new String[accountCount];
-            for (int i = 0; i < accountCount; i++)
-                addrs[i] = Crypto.addressOf(Crypto.pubHex(Bip39.derivePriv(seed, i)));
+            try {
+                for (int i = 0; i < accountCount; i++)
+                    addrs[i] = Crypto.addressOf(Crypto.pubHex(Bip39.derivePriv(seed, i)));
+            } catch (Exception e) {
+                runOnUiThread(() -> statusView.setText(I18n.t("seed_cannot_open")));
+                return;
+            }
             runOnUiThread(() -> {
                 boolean canAdd = accountCount < Bip39.MAX_ACCOUNTS;
                 String[] items = new String[accountCount + (canAdd ? 1 : 0)];
                 for (int i = 0; i < accountCount; i++)
-                    items[i] = (i == accountIndex ? "✓ " : "") + "Akun " + (i + 1)
-                        + "  ·  " + shortAddr(addrs[i]) + "  ·  " + fmtCT(balanceOf(addrs[i]));
-                if (canAdd) items[accountCount] = "+ Akun baru";
+                    items[i] = (i == accountIndex ? "✓ " : "") + I18n.t("account_n", i + 1)
+                        + "  ·  " + shortAddr(addrs[i]) + "  ·  "
+                        + (balanceHidden ? "****** CT" : fmtCT(balanceOf(addrs[i])));
+                if (canAdd) items[accountCount] = I18n.t("new_account_item");
                 statusView.setText("");
-                dlg().setTitle("Pilih akun")
-                    .setMessage("Semua akun berasal dari frasa pemulihan yang sama. Saldo yang ditampilkan adalah saldo matang setiap akun.")
+                dlg().setTitle(I18n.t("choose_account"))
+                    .setMessage(I18n.t("choose_account_msg"))
                     .setItems(items, (d, w) -> {
                         if (canAdd && w == accountCount) {
                             accountCount++;
@@ -2064,54 +2263,80 @@ public class MainActivity extends Activity {
         }).start();
     }
     void switchAccount(int idx) {
-        statusView.setText("Pindah ke Akun " + (idx + 1) + "…");
+        statusView.setText(I18n.t("switching_account", idx + 1));
         new Thread(() -> {
             String seed = decryptText(sessionPin, prefs.getString("enc_seed", ""));
-            if (seed == null) {
-                runOnUiThread(() -> statusView.setText("Frasa pemulihan tidak dapat dibuka."));
+            BigInteger derived;
+            try {
+                if (seed == null) throw new IllegalStateException("seed");
+                derived = Bip39.derivePriv(seed, idx);
+            } catch (Exception e) {
+                runOnUiThread(() -> statusView.setText(I18n.t("seed_cannot_open")));
                 return;
             }
-            BigInteger derived = Bip39.derivePriv(seed, idx);
             priv = derived; pub = Crypto.pubHex(priv); address = Crypto.addressOf(pub);
             accountIndex = idx;
             pendingNonce = -1;
             prefs.edit().putInt("acct_active", idx)
-                .putString("enc_priv", encryptPriv(sessionPin)).apply();
+                .putString("enc_priv", encryptPriv(sessionPin)).commit();
             syncNode();
             runOnUiThread(() -> {
-                statusView.setText("Akun " + (idx + 1) + " aktif · " + shortAddr(address));
+                statusView.setText(I18n.t("account_active", idx + 1, shortAddr(address)));
                 refresh();
             });
         }).start();
     }
 
+    // Aksi yang membuka rahasia (frasa pemulihan, kunci privat) atau
+    // mengganti wallet wajib konfirmasi kata sandi lagi, walaupun
+    // wallet sedang terbuka: orang yang memegang HP yang belum
+    // terkunci tidak langsung bisa mengambil kuncinya.
+    int reauthFails = 0;
+    void requirePassword(Runnable onOk) {
+        if (sessionPin == null) { statusView.setText(I18n.t("wait_wallet")); return; }
+        EditText input = secretInput(I18n.t("wallet_password"), !passwordMode());
+        dlg().setTitle(I18n.t("confirm_password_title"))
+            .setMessage(I18n.t("confirm_password_msg"))
+            .setView(input)
+            .setPositiveButton(I18n.t("unlock_btn"), (d, w) -> {
+                String entered = passwordMode() ? input.getText().toString()
+                                                : input.getText().toString().trim();
+                boolean ok = java.security.MessageDigest.isEqual(
+                    entered.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    sessionPin.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                if (ok) { reauthFails = 0; onOk.run(); }
+                else if (++reauthFails >= 5) {
+                    // Tebakan berulang di HP yang sedang terbuka:
+                    // kunci wallet seperti auto-lock.
+                    reauthFails = 0; priv = null; sessionPin = null; recreate();
+                } else statusView.setText(I18n.t("current_password_wrong"));
+            }).setNegativeButton(I18n.t("cancel"), null).show();
+    }
     void seedMenu() {
-        if (priv == null || sessionPin == null) { statusView.setText("Tunggu wallet selesai dimuat."); return; }
+        // priv boleh null saat data rusak: menu ini justru jalur
+        // pemulihannya, asal sesi kata sandi sudah terbuka.
+        if (sessionPin == null) { statusView.setText(I18n.t("wait_wallet")); return; }
         boolean hasSeed = prefs.getString("enc_seed", null) != null;
         String[] items = hasSeed
-            ? new String[]{"Lihat frasa pemulihan", "Pulihkan dari frasa pemulihan lain"}
-            : new String[]{"Buat frasa pemulihan baru (alamat baru)", "Pulihkan dari frasa pemulihan",
-                           "Tetap menggunakan wallet lama"};
-        dlg().setTitle("Frasa pemulihan")
-            .setMessage(hasSeed ? "Wallet ini sudah memiliki frasa pemulihan."
-                : "Wallet lama Anda tetap dapat digunakan dan dananya tidak hilang. "
-                + "Frasa pemulihan baru membuat alamat baru; dana pada alamat lama tetap berada di alamat tersebut "
-                + "dan dapat Anda kirim sendiri ke alamat baru apabila dikehendaki.")
+            ? new String[]{I18n.t("view_seed"), I18n.t("restore_other_seed")}
+            : new String[]{I18n.t("create_new_seed"), I18n.t("restore_seed"),
+                           I18n.t("keep_old_wallet")};
+        dlg().setTitle(I18n.t("seed_phrase"))
+            .setMessage(I18n.t(hasSeed ? "has_seed_msg" : "old_wallet_seed_msg"))
             .setItems(items, (d, w) -> {
-                if (hasSeed && w == 0) showSeed();
-                else if (w == 0 && !hasSeed) createSeed();
-                else if (w == 1 || (hasSeed && w == 1)) importSeed();
+                if (hasSeed && w == 0) requirePassword(this::showSeed);
+                else if (w == 0 && !hasSeed) requirePassword(this::createSeed);
+                else if (w == 1) requirePassword(this::importSeed);
             }).show();
     }
     void showSeed() {
         new Thread(() -> {
             String seed = decryptText(sessionPin, prefs.getString("enc_seed", ""));
             runOnUiThread(() -> {
-                if (seed == null) { statusView.setText("Frasa pemulihan tidak dapat dibuka."); return; }
-                dlg().setTitle("Frasa pemulihan Anda")
-                    .setMessage(numbered(seed) + "\n\nTulis di kertas. Jangan screenshot, jangan bagikan. "
-                        + "Siapa pun yang memiliki 12 kata ini dapat mengambil isi wallet.")
-                    .setPositiveButton("Tutup", null).show();
+                if (seed == null) { statusView.setText(I18n.t("seed_cannot_open")); return; }
+                dlg().setTitle(I18n.t("your_seed_title"))
+                    .setMessage(numbered(seed) + I18n.t("seed_write_note"))
+                    .setPositiveButton(I18n.t("close"), null).show();
             });
         }).start();
     }
@@ -2124,54 +2349,83 @@ public class MainActivity extends Activity {
     }
     void createSeed() {
         String seed = Bip39.generate();
-        dlg().setTitle("Catat 12 kata ini")
-            .setMessage(numbered(seed) + "\n\nTulis di kertas sekarang. Jangan screenshot, jangan simpan di chat. "
-                + "Apabila catatan ini hilang dan perangkat rusak, wallet tidak dapat dipulihkan.")
-            .setPositiveButton("Sudah dicatat", (d, w) -> confirmSeed(seed))
-            .setNegativeButton("Batal", null).show();
+        dlg().setTitle(I18n.t("write_seed_title"))
+            .setMessage(numbered(seed) + I18n.t("write_seed_note"))
+            .setPositiveButton(I18n.t("recorded_btn"), (d, w) -> confirmSeed(seed))
+            .setNegativeButton(I18n.t("cancel"), null).show();
+    }
+    EditText seedInput(String hint) {
+        EditText input = dialogInput(hint);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        if (android.os.Build.VERSION.SDK_INT >= 26)
+            input.setImportantForAutofill(
+                android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        return input;
     }
     void confirmSeed(String seed) {
         String[] w = seed.split(" ");
         java.security.SecureRandom r = new java.security.SecureRandom();
         final int a = r.nextInt(12); int bTmp;
         do { bTmp = r.nextInt(12); } while (bTmp == a); final int b = bTmp;
-        EditText input = dialogInput("kata ke-" + (a + 1) + " lalu kata ke-" + (b + 1) + ", pisah spasi");
-        dlg().setTitle("Konfirmasi catatan")
-            .setMessage("Ketik kata ke-" + (a + 1) + " dan kata ke-" + (b + 1) + " dari catatan Anda.")
+        EditText input = seedInput(I18n.t("seed_confirm_hint", a + 1, b + 1));
+        dlg().setTitle(I18n.t("confirm_note_title"))
+            .setMessage(I18n.t("seed_confirm_msg", a + 1, b + 1))
             .setView(input)
-            .setPositiveButton("Aktifkan", (d, x) -> {
+            .setPositiveButton(I18n.t("enable"), (d, x) -> {
                 String[] ans = input.getText().toString().trim().toLowerCase().split("\\s+");
                 if (ans.length == 2 && ans[0].equals(w[a]) && ans[1].equals(w[b])) activateSeed(seed);
-                else statusView.setText("Kata konfirmasi salah. Frasa pemulihan belum diaktifkan. Coba lagi melalui menu frasa pemulihan.");
-            }).setNegativeButton("Batal", null).show();
+                else statusView.setText(I18n.t("seed_confirm_wrong"));
+            }).setNegativeButton(I18n.t("cancel"), null).show();
     }
     void importSeed() {
-        EditText input = dialogInput("12 kata frasa pemulihan, pisahkan dengan spasi");
-        dlg().setTitle("Pulihkan wallet")
-            .setMessage("Masukkan 12 kata frasa pemulihan. Alamat wallet akan berganti ke alamat dari frasa pemulihan ini; "
-                + "dana di alamat sebelumnya tetap di alamat itu.")
+        EditText input = seedInput(I18n.t("restore_seed_hint"));
+        dlg().setTitle(I18n.t("restore_wallet_title"))
+            .setMessage(I18n.t("restore_wallet_msg"))
             .setView(input)
-            .setPositiveButton("Pulihkan", (d, x) -> {
+            .setPositiveButton(I18n.t("restore_btn"), (d, x) -> {
                 String seed = input.getText().toString().trim().toLowerCase().replaceAll("\\s+", " ");
-                if (!Bip39.valid(seed)) { statusView.setText("Frasa pemulihan tidak valid. Periksa kembali kata dan urutannya."); return; }
+                if (!Bip39.valid(seed)) { statusView.setText(I18n.t("seed_invalid")); return; }
                 activateSeed(seed);
-            }).setNegativeButton("Batal", null).show();
+            }).setNegativeButton(I18n.t("cancel"), null).show();
     }
-    void activateSeed(String seed) {
-        statusView.setText("Mengaktifkan alamat dari frasa pemulihan…");
+    void activateSeed(String seed) { activateSeed(seed, false); }
+    void activateSeed(String seed, boolean confirmed) {
+        statusView.setText(I18n.t("activating_seed"));
         new Thread(() -> {
-            BigInteger derived = Bip39.derivePriv(seed);
+            BigInteger derived;
+            try { derived = Bip39.derivePriv(seed); }
+            catch (Exception e) {
+                runOnUiThread(() -> statusView.setText(I18n.t("seed_invalid")));
+                return;
+            }
+            String newAddress = Crypto.addressOf(Crypto.pubHex(derived));
             String oldAddress = address;
-            priv = derived; pub = Crypto.pubHex(priv); address = Crypto.addressOf(pub);
+            if (!confirmed && oldAddress != null && !oldAddress.equals(newAddress)) {
+                // Kunci alamat lama akan ditimpa: pastikan pengguna
+                // sadar dana lama harus sudah dipindah/dicadangkan.
+                long oldBalance = balanceOf(oldAddress);
+                runOnUiThread(() -> dlg().setTitle(I18n.t("seed_replace_title"))
+                    .setMessage(I18n.t("seed_replace_msg", oldAddress,
+                        balanceHidden ? "****** CT" : fmtCT(oldBalance), newAddress))
+                    .setPositiveButton(I18n.t("seed_replace_btn"),
+                        (d, w) -> activateSeed(seed, true))
+                    .setNegativeButton(I18n.t("cancel"),
+                        (d, w) -> statusView.setText(""))
+                    .show());
+                return;
+            }
+            priv = derived; pub = Crypto.pubHex(priv); address = newAddress;
             accountIndex = 0; accountCount = 1; pendingNonce = -1;
             prefs.edit().putString("enc_seed", encryptText(sessionPin, seed))
                 .putString("enc_priv", encryptPriv(sessionPin))
-                .putInt("acct_active", 0).putInt("acct_count", 1).apply();
+                .putInt("acct_active", 0).putInt("acct_count", 1).commit();
             boolean online = syncNode();
             runOnUiThread(() -> {
-                statusView.setText("Alamat frasa pemulihan aktif: " + address
+                statusView.setText(I18n.t("seed_active", address)
                     + (oldAddress != null && !oldAddress.equals(address)
-                        ? "\nAlamat lama " + oldAddress + " tetap ada; kirim dananya ke alamat baru bila mau pindah." : ""));
+                        ? I18n.t("seed_old_address_note", oldAddress) : ""));
                 refresh();
             });
         }).start();
@@ -2186,23 +2440,23 @@ public class MainActivity extends Activity {
             img.setImageBitmap(bmp);
             img.setPadding(dp(18), dp(10), dp(18), dp(4));
             img.setBackgroundColor(Color.WHITE);
-            img.setContentDescription("QR alamat penerimaan CT Anda");
+            img.setContentDescription(I18n.t("qr_desc"));
             img.setAdjustViewBounds(true);
             dlg()
-                .setTitle("Terima CT")
-                .setMessage("Tunjukkan QR ini ke pengirim, atau salin alamatnya:\n\n" + address)
+                .setTitle(I18n.t("receive_ct"))
+                .setMessage(I18n.t("receive_qr_msg", address))
                 .setView(img)
-                .setPositiveButton("Salin alamat", (d, w) -> copy("alamat", address, "Alamat tersalin"))
-                .setNegativeButton("Tutup", null)
+                .setPositiveButton(I18n.t("copy_address"), (d, w) -> copy("CT", address, I18n.t("address_copied")))
+                .setNegativeButton(I18n.t("close"), null)
                 .setOnDismissListener(d -> { if (navIndex == 2) selectNav(0); })
                 .show();
-        } catch (Exception e) { statusView.setText("QR gagal dibuat. Salin alamat dari beranda."); }
+        } catch (Exception e) { statusView.setText(I18n.t("qr_failed")); }
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == 7 && res == RESULT_OK && data != null) {
             String text = data.getStringExtra("result");
-            if (text != null) {
+            if (text != null && Crypto.validAddress(text.trim())) {
                 toView.setText(text.trim());
                 if (sendCardBox != null) {
                     sendCardBox.setVisibility(android.view.View.VISIBLE);
@@ -2210,7 +2464,9 @@ public class MainActivity extends Activity {
                         mainScroll.smoothScrollTo(0, sendCardBox.getTop()));
                 }
                 selectNav(1);
-                setSendStatus("Alamat dari QR telah dimasukkan ke formulir pengiriman. Periksa kembali sebelum mengirim.");
+                setSendStatus(I18n.t("qr_inserted"));
+            } else if (text != null) {
+                setSendStatus(I18n.t("destination_invalid"));
             }
         }
     }
@@ -2219,7 +2475,7 @@ public class MainActivity extends Activity {
         if (req == 8 && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
             startActivityForResult(new Intent(this, ScanActivity.class), 7);
         } else if (req == 8) {
-            setSendStatus("Izin kamera ditolak sehingga pemindaian QR tidak dapat dilakukan. Alamat dapat ditempel secara manual pada formulir pengiriman.");
+            setSendStatus(I18n.t("camera_permission_denied"));
         }
     }
 }
