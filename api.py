@@ -45,6 +45,7 @@ class H(BaseHTTPRequestHandler):
         self._headers(code, "application/json", len(body))
         self.wfile.write(body)
     def do_GET(self):
+        chain.reload_if_changed()  # ambil blok/tx terbaru dari proses P2P 8334
         if not rate_ok(self.client_address[0], 300):
             return self._send({"ok": False, "error": "rate limit"}, 429)
         path = urlsplit(self.path).path
@@ -74,10 +75,11 @@ class H(BaseHTTPRequestHandler):
             if not valid_address(addr):
                 return self._send({"ok": False, "error": "alamat tidak valid"}, 400)
             with chain.lock:
-                self._send({"balance": chain.balance(addr)})
+                self._send(chain.balance_detail(addr))
         else:
             self._send({"ok": False}, 404)
     def do_POST(self):
+        chain.reload_if_changed()
         if not rate_ok(self.client_address[0], 60):
             return self._send({"ok": False, "error": "rate limit"}, 429)
         path = urlsplit(self.path).path
@@ -102,21 +104,17 @@ class H(BaseHTTPRequestHandler):
             self._send({"ok": chain.add_tx(data)})
         else:
             with chain.lock:
-                blocks = chain.blocks + [data]
-                ok = chain.validate(blocks)
-                if ok:
-                    chain.blocks = blocks
-                    chain.mempool = [t for t in chain.mempool
-                                     if t["txid"] not in {x["txid"] for x in data["txs"]}]
-                    chain._cache_key = None
-                    chain.save()
-                self._send({"ok": ok, "height": chain.tip["index"]})
+                cand = chain.blocks + [data]
+            ok = chain.replace(cand)  # fork choice + bersih mempool, sama seperti P2P
+            self._send({"ok": ok, "height": chain.tip["index"]})
     def _method_not_allowed(self):
         self._send({"ok": False}, 405)
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _method_not_allowed
     def log_message(self, *a): pass
 if __name__ == "__main__":
-    print("API ChineseTahil di port 8333")
-    srv = ThreadingHTTPServer(("0.0.0.0", 8333), H)
+    bind = os.environ.get("CT_API_BIND", "127.0.0.1")  # di belakang Caddy HTTPS
+    port = int(os.environ.get("CT_API_PORT", "8333"))
+    print(f"API ChineseTahil di {bind}:{port} (P2P terpisah di 8334)")
+    srv = ThreadingHTTPServer((bind, port), H)
     srv.daemon_threads = True
     srv.serve_forever()

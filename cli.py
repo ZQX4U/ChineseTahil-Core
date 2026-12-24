@@ -27,7 +27,7 @@ def main():
     b = sub.add_parser("balance"); b.add_argument("address", nargs="?")
     sub.add_parser("explorer")
     sub.add_parser("validate")
-    n = sub.add_parser("node"); n.add_argument("--port", type=int, default=8333)
+    n = sub.add_parser("node"); n.add_argument("--port", type=int, default=8334)
     n.add_argument("--peer", help="host:port peer untuk sinkronisasi awal")
     args = p.parse_args()
     chain = Chain(CHAIN_FILE)
@@ -42,13 +42,15 @@ def main():
     elif args.cmd == "send":
         tx = make_tx(wallet, args.to, int(round(args.amount * UNIT)), chain.next_nonce(wallet.address))
         if not chain.add_tx(tx):
-            print("Transaksi ditolak: saldo kurang, alamat salah, atau nonce tidak cocok.")
+            print("Transaksi ditolak: saldo matang kurang (coinbase matang sesudah 100 blok), alamat salah, atau nonce tidak cocok.")
             return
         block = chain.mine(wallet.address)
         print(f"Terkirim {args.amount} CT ke {args.to}, terkonfirmasi di blok #{block['index']}")
     elif args.cmd == "balance":
         addr = args.address or wallet.address
-        print(addr, "=", fmt(chain.balance(addr)), "CT")
+        d = chain.balance_detail(addr)
+        print(addr, "=", fmt(d["balance"]), "CT (matang", fmt(d["spendable"]),
+              "CT, belum matang", fmt(d["immature"]), "CT)")
     elif args.cmd == "explorer":
         for b in chain.blocks:
             print(f"#{b['index']} {b['hash'][:16]}... prev {b['prev_hash'][:16]}... tx {len(b['txs'])} nonce {b['nonce']}")

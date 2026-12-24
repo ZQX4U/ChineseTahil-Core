@@ -1,0 +1,23 @@
+[Unit]
+Description=ChineseTahil P2P Node (port 8334)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/chinesetahil
+# P2P antar-node di 8334. API HTTP wallet/explorer tetap 8333 (localhost,
+# di belakang Caddy HTTPS node.zqx4u.biz.id). Tambahkan --peer host:8334
+# untuk peer awal bila ada node kedua.
+ExecStart=/usr/bin/python3 /home/ubuntu/chinesetahil/p2p.py --port 8334 --data-dir /home/ubuntu/chinesetahil/data
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/chinesetahil/data
+
+[Install]
+WantedBy=multi-user.target

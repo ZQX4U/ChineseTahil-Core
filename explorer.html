@@ -43,7 +43,7 @@ async function load(){
 async function cek(){
  const a=document.getElementById('addr').value.trim(); if(!a)return;
  const d=await (await fetch('/balance/'+encodeURIComponent(a))).json();
- document.getElementById('bal').innerHTML='Saldo: <b class="gold">'+fmt(d.balance)+'</b>';
+ document.getElementById('bal').innerHTML='Saldo: <b class="gold">'+fmt(d.balance)+'</b> (matang '+fmt(d.spendable||0)+', belum matang '+fmt(d.immature||0)+')';
 }
 load(); setInterval(load,15000);
 </script></body></html>
