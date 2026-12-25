@@ -37,7 +37,18 @@
 #include <sys/file.h>
 #include <deque>
 #include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <csignal>
+#include <random>
 using namespace std;
+// Termux/Bionic dan sebagian libc lain tidak selalu mendefinisikan
+// MSG_NOSIGNAL; tanpa itu send() ke soket tertutup memicu SIGPIPE yang
+// membunuh node, jadi main() juga mengabaikan SIGPIPE.
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
 
 static const long long UNIT = 1000, REWARD = 50 * UNIT, HALVING = 10000;
 static const long long MAX_SUPPLY = 1000000LL * UNIT;
@@ -68,7 +79,9 @@ static long long scheduled(long long h) { if (h < 0) return 0; long long x = h /
 static long long issuedBefore(long long h) {
     if (h <= 0) return 0;
     long long t = 0;
-    for (long long e = 0; e < h / HALVING; e++) t += (e < 16 ? (REWARD >> e) : 0) * HALVING;
+    // era >= 16 reward-nya 0: batasi loop (sama Python) supaya tinggi
+    // raksasa tidak membuat perhitungan berputar tanpa akhir
+    for (long long e = 0; e < min(h / HALVING, 16LL); e++) t += (REWARD >> e) * HALVING;
     return t + scheduled(h) * (h % HALVING);
 }
 static long long blockReward(long long h) {
@@ -1078,11 +1091,15 @@ static bool sendAll(int fd, const string& data) {
 static const size_t MAX_MSG = 10 * 1024 * 1024;
 static mutex g_rate_mu;
 static map<string, pair<long long,int>> g_rate;
-static bool rateOk(const string& ip, int limit, int cost = 1) {
+static bool rateOk(const string& ip, int limit, int cost = 1,
+                   const string& bucket = "") {
+    // bucket terpisah per jenis permintaan (sama Python): polling GET
+    // tidak boleh menghabiskan jatah POST, dan sinkron get_blocks
+    // ber-batch tidak boleh kena batas pesan P2P umum.
     lock_guard<mutex> lock(g_rate_mu);
     long long now = time(nullptr);
     if (g_rate.size() > 10000) g_rate.clear();
-    auto& e = g_rate[ip];
+    auto& e = g_rate[ip + "|" + bucket];
     if (now - e.first >= 60) e = {now, 0};
     e.second += cost;
     return e.second <= limit;
@@ -1192,7 +1209,13 @@ static bool seenRelay(const string& key) {
 static void broadcastMsg(const string& line, const string& excludeEndpoint) {
     vector<string> peers;
     { lock_guard<mutex> lock(g_ban_mu); peers.assign(g_peers.begin(), g_peers.end()); }
+    // fanout terbatas + acak (sama Python _relay_peers): menyambung 256
+    // peer berurutan per tx/blok adalah amplifikasi + stall oleh blackhole
+    peers.erase(remove(peers.begin(), peers.end(), excludeEndpoint), peers.end());
     if (peers.empty()) return;
+    static thread_local mt19937 rng{random_device{}()};
+    shuffle(peers.begin(), peers.end(), rng);
+    if (peers.size() > 8) peers.resize(8);
     thread([peers, line, excludeEndpoint] {
         for (auto& ep : peers) {
             if (ep == excludeEndpoint) continue;
@@ -1286,7 +1309,22 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
         if (ms == CT_MSG_BAD) { strikePeer(peerIp); break; }  // payload rusak = misbehavior
         auto* type = msg.get("type");
         string t = (type && type->type == Json::STR) ? type->s : "";
-        if (!rateOk(peerIp, 60, t == "get_chain" ? 10 : 1)) {
+        // biaya rate sama Python: get_blocks bucket sinkron sendiri
+        // (rantai >12 ribu blok butuh >60 batch/menit), pesan mahal
+        // (chain/mempool besar) membayar lebih dari ping/tx biasa.
+        bool rate;
+        if (t == "get_blocks") rate = rateOk(peerIp, 600, 1, "p2p-sync");
+        else if (t == "get_chain" || t == "chain")
+            rate = rateOk(peerIp, 60, 10, "p2p");
+        else if (t == "get_mempool" || t == "get_peers")
+            rate = rateOk(peerIp, 60, 5, "p2p");
+        else if (t == "mempool") {
+            auto* txs = msg.get("txs");
+            int cost = 1 + (txs && txs->type == Json::ARR
+                                ? (int)txs->a.size() / 100 : 10);
+            rate = rateOk(peerIp, 60, cost, "p2p");
+        } else rate = rateOk(peerIp, 60, 1, "p2p");
+        if (!rate) {
             strikePeer(peerIp); break;
         }
         bool ok = true; string reply;
@@ -1453,6 +1491,7 @@ static void handleConn(int fd, const string& peerIp) {
     string data; char buf[65536];
     size_t contentLen = 0, headerEnd = string::npos;
     map<string, string> headers;  // nama lowercase -> nilai (trim)
+    map<string, int> headerCounts;
     while (data.size() <= MAX_MSG) {
         auto remain = chrono::duration_cast<chrono::milliseconds>(
             deadline - chrono::steady_clock::now()).count();
@@ -1485,7 +1524,7 @@ static void handleConn(int fd, const string& peerIp) {
             for (unsigned char c : block)
                 if ((c < 0x20 && c != '\r' && c != '\n' && c != '\t')
                     || c == 0x7f) bad = true;
-            map<string, int> counts;
+            map<string, int>& counts = headerCounts;
             size_t pos = block.find("\r\n");
             if (pos == string::npos) pos = block.size();
             while (!bad && pos < block.size()) {
@@ -1508,9 +1547,12 @@ static void handleConn(int fd, const string& peerIp) {
                 size_t b = v.find_first_not_of(" \t");
                 size_t e = v.find_last_not_of(" \t");
                 v = b == string::npos ? "" : v.substr(b, e - b + 1);
+                // Origin ganda juga ditolak: tafsir ambigu antar-proxy
+                // bisa menghasilkan header CORS dobel/berbeda di browser
                 if (++counts[name] > 1 && (name == "host"
                         || name == "content-length"
-                        || name == "content-type")) bad = true;
+                        || name == "content-type"
+                        || name == "origin")) bad = true;
                 if (!headers.count(name)) headers[name] = v;
             }
             if (bad || headers.count("transfer-encoding")) {
@@ -1564,23 +1606,33 @@ static void handleConn(int fd, const string& peerIp) {
         }
     }
     string body = data.substr(headerEnd + 4, contentLen);
+    // Origin dari peta header tervalidasi (ganda sudah ditolak 400 di
+    // atas): tepat satu Access-Control-Allow-Origin yang diterbitkan.
     string origin;
-    {   // header Origin (nilai asli, nama case-insensitive)
-        string heads = data.substr(0, headerEnd);
-        string lowHeads = heads;
-        for (char& ch : lowHeads) ch = (char)tolower((unsigned char)ch);
-        size_t op = lowHeads.find("\r\norigin:");
-        if (op != string::npos) {
-            size_t vstart = op + 9;
-            size_t vend = heads.find("\r\n", vstart);
-            string v = heads.substr(vstart, (vend == string::npos
-                ? heads.size() : vend) - vstart);
-            size_t b = v.find_first_not_of(" \t");
-            size_t e = v.find_last_not_of(" \t\r");
-            if (b != string::npos) origin = v.substr(b, e - b + 1);
+    if (auto it = headers.find("origin"); it != headers.end()) origin = it->second;
+    bool cors = corsAllowed(origin);
+    // IP klien untuk rate limit: API hanya bind loopback di belakang
+    // Caddy, jadi tanpa X-Forwarded-For semua pengguna internet berbagi
+    // satu jatah 127.0.0.1. Sama api.py: hanya percaya XFF dari peer
+    // loopback, ambil entri terakhir (yang ditambahkan proxy lokal),
+    // wajib IP literal valid; header ganda diabaikan.
+    string clientIp = peerIp;
+    if ((peerIp == "127.0.0.1" || peerIp == "::1")
+        && headerCounts["x-forwarded-for"] == 1) {
+        string xff = headers["x-forwarded-for"];
+        size_t comma = xff.rfind(',');
+        string last = comma == string::npos ? xff : xff.substr(comma + 1);
+        size_t b = last.find_first_not_of(" \t");
+        size_t e = last.find_last_not_of(" \t");
+        if (b != string::npos) {
+            last = last.substr(b, e - b + 1);
+            in_addr a4; in6_addr a6;
+            if (inet_pton(AF_INET, last.c_str(), &a4) == 1
+                || inet_pton(AF_INET6, last.c_str(), &a6) == 1)
+                clientIp = last;
         }
     }
-    bool cors = corsAllowed(origin);
+    bool isGet = method == "GET" || method == "HEAD";
     Json resp; resp.type = Json::OBJ; int code = 200;
     if (method == "OPTIONS") {
         // preflight CORS: header izin hanya untuk origin terdaftar
@@ -1596,12 +1648,12 @@ static void handleConn(int fd, const string& peerIp) {
         close(fd);
         return;
     }
-    if (method == "GET" && (path == "/assets/ct-sycee.png"
+    if (isGet && (path == "/assets/ct-sycee.png"
                              || path == "/favicon.ico")) {
         // Aset logo explorer (+ favicon tab): PNG tertanam di binary,
         // setara route api.py; tanpa ini browser menampilkan ikon pecah.
         ostringstream out;
-        if (!rateOk(peerIp, 300)) {
+        if (!rateOk(clientIp, 300, 1, "api-get")) {
             string payload = "{\"ok\":false}";
             out << "HTTP/1.1 429 Too Many Requests\r\n"
                 << "Content-Type: application/json\r\n"
@@ -1616,21 +1668,25 @@ static void handleConn(int fd, const string& peerIp) {
                 out << "Access-Control-Allow-Origin: " << origin
                     << "\r\nVary: Origin\r\n";
             out << "Cache-Control: public, max-age=86400\r\nContent-Length: "
-                << png.size() << "\r\nConnection: close\r\n\r\n" << png;
+                << png.size() << "\r\nConnection: close\r\n\r\n"
+                << (method == "HEAD" ? string("") : png);
         }
         sendAll(fd, out.str());
         close(fd);
         return;
     }
-    if (!rateOk(peerIp, method == "POST" ? 60 : 300)) {
+    // bucket terpisah sama api.py: /chain 120, GET lain 300, POST 60
+    if (!rateOk(clientIp, method == "POST" ? 60 : path == "/chain" ? 120 : 300,
+                1, method == "POST" ? "api-post"
+                   : path == "/chain" ? "api-chain" : "api-get")) {
         resp.o["ok"] = Json::boolean(false); code = 429;
     } else {
         lock_guard<mutex> lock(g_mu);
         reloadLocked();
-        if (method == "GET" && path == "/chain") {
+        if (isGet && path == "/chain") {
             resp.o["blocks"] = chainToJson(g_chain);
             resp.o["height"] = Json::num(g_chain.back().index);
-        } else if (method == "GET" && path.rfind("/balance/", 0) == 0) {
+        } else if (isGet && path.rfind("/balance/", 0) == 0) {
             string addr = path.substr(9);
             if (!validAddress(addr)) { resp.o["ok"] = Json::boolean(false); code = 400; }
             else {
@@ -1645,7 +1701,7 @@ static void handleConn(int fd, const string& peerIp) {
                 resp.o["maturity_blocks"] = Json::num(COINBASE_MATURITY);
                 resp.o["height"] = Json::num(g_chain.back().index);
             }
-        } else if (method == "GET" && path == "/fee") {
+        } else if (isGet && path == "/fee") {
             resp.o["min_fee"] = Json::num(MIN_FEE);
             resp.o["recommended_fee"] =
                 Json::num(recommendedFee((long long)g_mempool.size()));
@@ -1657,7 +1713,7 @@ static void handleConn(int fd, const string& peerIp) {
                 tiers.a.push_back(pair);
             }
             resp.o["tiers"] = tiers;
-        } else if (method == "GET" && (path == "/" || path == "/explorer")) {
+        } else if (isGet && (path == "/" || path == "/explorer")) {
             resp.o["service"] = Json::str("ChineseTahil");
             resp.o["height"] = Json::num(g_chain.back().index);
         } else if (method == "POST" && path == "/tx") {
@@ -1675,7 +1731,7 @@ static void handleConn(int fd, const string& peerIp) {
             }
             resp.o["ok"] = Json::boolean(ok);
             resp.o["height"] = Json::num(g_chain.back().index);
-        } else if (method != "GET" && method != "POST") {
+        } else if (!isGet && method != "POST") {
             resp.o["ok"] = Json::boolean(false); code = 405;
         } else { resp.o["ok"] = Json::boolean(false); code = 404; }
     }
@@ -1696,6 +1752,9 @@ static void handleConn(int fd, const string& peerIp) {
     close(fd);
 }
 static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
+    // catat peer SEBELUM menyambung: sinkron berkala harus bisa mencoba
+    // lagi peer --peer yang sedang mati saat node start
+    addPeer(host, port);
     addrinfo hints{}, *res = nullptr; hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(host.c_str(), to_string(port).c_str(), &hints, &res) != 0)
         return false;
@@ -1717,36 +1776,60 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
     bool range = false;
     if (auto* caps = msg.get("caps"); caps && caps->type == Json::ARR)
         for (auto& c : caps->a) if (c.type == Json::STR && c.s == "range") range = true;
+    long long claimedHeight = msg.get("height")->n;
+    string claimedTip = msg.get("tip")->s;
     if (!readLineMsg(fd, buf, msg)) { close(fd); return false; }
     auto* at = msg.get("type"); auto* am = msg.get("magic");
     if (!at || at->s != "verack" || !am || am->s != NETWORK_MAGIC) {
         close(fd); return false;
     }
     vector<Block> cand; bool haveChain = false;
-    if (range) {
-        // Sinkron per-batch 200 blok: rantai besar tidak mentok batas pesan 10 MB
+    bool sameTip = false;
+    {
+        lock_guard<mutex> lock(g_mu); reloadLocked();
+        sameTip = claimedTip == g_chain.back().hash
+            && claimedHeight == g_chain.back().index;
+    }
+    if (sameTip) {
+        // sudah sinkron: jangan unduh+validasi ulang seluruh rantai
+        // tiap siklus berkala (sama Python sync_from)
+    } else if (range) {
+        // Sinkron per-batch 200 blok: rantai besar tidak mentok batas
+        // pesan 10 MB. Balasan dibatasi ketat sama Python: from harus
+        // persis yang diminta, total tidak melebihi tinggi yang diklaim
+        // di handshake, dan rantai hanya dipakai bila lengkap sampai
+        // tip yang diklaim (peer terputus di tengah tidak mengadopsi
+        // potongan fork; siklus berkala berikutnya mencoba lagi).
         long long start = 0;
-        while (true) {
+        bool bad = claimedHeight + 1 > 1000000;
+        while (!bad) {
             Json req; req.type = Json::OBJ;
             req.o["type"] = Json::str("get_blocks");
             req.o["from"] = Json::num(start); req.o["count"] = Json::num(200);
             if (!sendAll(fd, req.dump() + "\n") || !readLineMsg(fd, buf, msg, 60)) break;
             auto* rt = msg.get("type"); auto* bl = msg.get("blocks");
+            auto* rf = msg.get("from");
             if (!rt || rt->s != "blocks" || !bl || bl->type != Json::ARR
-                || bl->a.size() > 200) break;
+                || bl->a.size() > 200 || !rf || rf->type != Json::NUM
+                || rf->n != start
+                || (long long)(cand.size() + bl->a.size()) > claimedHeight + 1)
+                break;
             vector<Block> batch;
-            bool bad = false;
             for (auto& bj : bl->a) {
-                Block b; if (!blockFromJson(bj, b)) { bad = true; break; }
+                Block b;
+                if (!blockFromJson(bj, b)
+                    || b.index != start + (long long)batch.size()) {
+                    bad = true; break;
+                }
                 batch.push_back(b);
             }
             if (bad) break;
             cand.insert(cand.end(), batch.begin(), batch.end());
-            if (cand.size() > 1000000) { cand.clear(); break; }
-            haveChain = !cand.empty();
             if (batch.size() < 200) break;
             start += (long long)batch.size();
         }
+        haveChain = !bad && (long long)cand.size() == claimedHeight + 1
+            && !cand.empty() && cand.back().hash == claimedTip;
     } else {
         sendAll(fd, "{\"type\": \"get_chain\"}\n");
         if (readLineMsg(fd, buf, msg, 60)) {
@@ -1771,7 +1854,6 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
         }
     }
     close(fd);
-    addPeer(host, port);
     return changed;
 }
 static void serveListener(int port, bool p2p) {
@@ -1795,7 +1877,11 @@ static void serveListener(int port, bool p2p) {
     while (true) {
         sockaddr_in peer{}; socklen_t plen = sizeof(peer);
         int fd = ::accept(srv, (sockaddr*)&peer, &plen);
-        if (fd < 0) continue;
+        if (fd < 0) {
+            // EMFILE/ENFILE: jangan busy-spin membakar CPU selagi fd penuh
+            this_thread::sleep_for(chrono::milliseconds(10));
+            continue;
+        }
         char ipbuf[64] = {0};
         inet_ntop(AF_INET, &peer.sin_addr, ipbuf, sizeof(ipbuf));
         string ip = ipbuf;
@@ -1803,7 +1889,10 @@ static void serveListener(int port, bool p2p) {
         string connKey = (p2p ? "p2p:" : "api:") + ip;
         {
             lock_guard<mutex> lock(g_ban_mu);
-            if (g_conn_per_ip[connKey] >= 4) { close(fd); continue; }
+            // API di belakang Caddy: semua klien tampak 127.0.0.1, cap
+            // per-IP 4 akan membatasi seluruh internet; cap global 32
+            // di atas tetap berlaku. P2P langsung tetap 4 per IP.
+            if (g_conn_per_ip[connKey] >= (p2p ? 4 : 32)) { close(fd); continue; }
             g_conn_per_ip[connKey]++;
         }
         peers++;
@@ -1847,6 +1936,32 @@ static int runNode(int p2pPort, int apiPort, const string& peer) {
             syncFromPeer(peer.substr(0, c), (int)pp, p2pPort > 0 ? p2pPort : 8334);
         else cerr << "Format --peer tidak valid, sinkron awal dilewati\n";
     }
+    // Sinkron berkala sama p2p.py Python: tanpa ini node yang melewatkan
+    // blok (peer mati saat start, relay tidak sampai, fork) tertinggal
+    // selamanya sampai restart. Bergilir maks 8 peer per siklus 60 dtk;
+    // tip sama dilewati murah di syncFromPeer.
+    thread([p2pPort] {
+        long long cycle = 0;
+        while (true) {
+            this_thread::sleep_for(chrono::seconds(60));
+            vector<string> peers;
+            { lock_guard<mutex> lock(g_ban_mu);
+              peers.assign(g_peers.begin(), g_peers.end()); }
+            if (!peers.empty()) {
+                size_t start = (size_t)((cycle * 8) % (long long)peers.size());
+                for (size_t k = 0; k < peers.size() && k < 8; k++) {
+                    string ep = peers[(start + k) % peers.size()];
+                    size_t c = ep.rfind(':');
+                    long long pp;
+                    if (c != string::npos && parseLL(ep.substr(c + 1), pp)
+                        && pp >= 1 && pp <= 65535)
+                        syncFromPeer(ep.substr(0, c), (int)pp,
+                                     p2pPort > 0 ? p2pPort : 8334);
+                }
+            }
+            cycle++;
+        }
+    }).detach();
     if (apiPort > 0) thread([apiPort] { serveListener(apiPort, false); }).detach();
     if (p2pPort > 0) serveListener(p2pPort, true);
     else { while (true) this_thread::sleep_for(chrono::seconds(3600)); }
@@ -2021,6 +2136,7 @@ static MineResult mineOne(const string& addr, Block& mined, long long& tries,
 }
 
 int main(int argc, char** argv) {
+    signal(SIGPIPE, SIG_IGN);  // send ke soket tertutup = error, bukan mati
     string cmd = argc > 1 ? argv[1] : "help";
     if (cmd == "genesis") {
         Block g = genesis();
