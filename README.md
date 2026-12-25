@@ -1,17 +1,30 @@
 # ChineseTahil Core
 
-- Situs resmi: https://zqx4u.biz.id
-- Seed node: `node.zqx4u.biz.id:8334`
-- English: [README.en.md](README.en.md)
+ChineseTahil Core adalah jaringan blockchain Proof of Work mandiri (CT)
+yang dikembangkan oleh ZQ. ChineseTahil dibuat pada tahun 2026 dan dibangun
+ulang menjadi ChineseTahil Core pada 24 Desember 2026. Hak cipta (c) 2026
+ZQ dan para pengembang ChineseTahil. Lisensi MIT; lihat berkas `LICENSE`.
 
-ChineseTahil Core adalah implementasi referensi jaringan ChineseTahil (CT),
-dikembangkan oleh ZQ. ChineseTahil dibuat pada tahun 2026 dan dibangun ulang
-menjadi ChineseTahil Core pada 24 Desember 2026. Hak cipta (c) 2026 ZQ dan
-para pengembang ChineseTahil. Lisensi MIT; lihat berkas `LICENSE`.
+English version: [README.en.md](README.en.md)
 
-Implementasi ini ditulis dalam Python murni tanpa dependensi eksternal dan
-berisi node, penambang, antarmuka baris perintah, API HTTP, penjelajah blok,
-serta protokol antar-node (peer-to-peer).
+## Keadaan jaringan
+
+- Node utama jaringan publik berjalan dengan implementasi **C++ murni**
+  (`cpp/`, biner `chinesetahild`). Implementasi Python di direktori ini
+  adalah implementasi referensi dan pengujian paritas, **bukan** node
+  utama jaringan publik.
+- Penambangan (mining) jaringan publik sedang berjalan. Blok genesis
+  bersifat tetap dan imbalan blok dibayarkan kepada penambang yang
+  menemukan blok yang sah.
+- Seed node publik: `node.zqx4u.biz.id:8334` (protokol antar-node).
+- Penjelajah blok: https://node.zqx4u.biz.id
+- Situs web: https://zqx4u.biz.id
+- Dompet: CTWallet untuk Android (`wallet/`) dan CTWallet Desktop
+  (`wallet-desktop/`). Dompet tidak menambang; penambang adalah program
+  terpisah.
+- Biaya transaksi (fee) minimum 1 li sudah aktif pada node publik;
+  endpoint `GET /fee` pada node melaporkan fee yang direkomendasikan
+  saat ini.
 
 ## Ringkasan protokol
 
@@ -30,39 +43,84 @@ serta protokol antar-node (peer-to-peer).
   ECDSA, nonce deterministik RFC 6979, dan tanda tangan low-S.
 - Nonce pengirim yang berurutan mencegah pemutaran ulang transaksi dan
   pengeluaran ganda. Model saldo yang digunakan adalah model akun.
+- Setiap transaksi biasa membayar biaya transaksi (fee) minimal 1 li
+  (0,001 CT) menurut aturan konsensus. Pengirim membayar jumlah + fee,
+  penerima menerima jumlah penuh, dan fee masuk ke penambang bersama
+  imbalan blok: coinbase suatu blok adalah imbalan + total fee blok
+  tersebut dan matang 100 blok untuk seluruhnya. Fee adalah daur ulang
+  koin yang sudah beredar, bukan emisi baru, sehingga suplai maksimum
+  tetap 1.000.000 CT. Rekomendasi fee naik bertingkat menurut isi
+  mempool (kebijakan node anti-spam, bukan konsensus): di bawah
+  100 transaksi 1 li, 100–299 transaksi 2 li, 300–599 transaksi 5 li,
+  dan 600 transaksi atau lebih 10 li.
 - Mempool, validasi rantai secara menyeluruh, dan penyimpanan persisten.
 - Node antar-node melakukan sinkronisasi berdasarkan total kerja (total work)
   terbesar yang sah serta meneruskan transaksi dan blok yang valid.
+- Target waktu blok 60 detik; tingkat kesulitan disesuaikan setiap 10 blok
+  dan dibatasi pada rentang 3–8 digit nol heksadesimal.
 
 Spesifikasi konsensus yang mengikat seluruh implementasi tercantum dalam
 `docs/consensus-spec.md`, dengan nilai uji dalam
 `tests/golden_vectors.json`.
 
-## Penggunaan
+## Menjalankan node
+
+Pembangunan memerlukan g++ dan OpenSSL (`libssl-dev`).
+
+    cd cpp
+    make
+    ./chinesetahild node --port 8334 --api-port 8333 --peer node.zqx4u.biz.id:8334
+
+Node akan menyinkronkan rantai dari seed node publik. Pada server publik,
+hanya port 8334 yang perlu dibuka untuk protokol antar-node. Port 8333
+(API HTTP) hanya terikat pada `127.0.0.1` dan diterbitkan melalui HTTPS
+oleh reverse proxy; port tersebut tidak boleh dibuka langsung ke publik,
+dan node tidak boleh dijalankan sebagai root.
+
+## Menambang ke alamat sendiri
+
+Buat alamat dengan CTWallet (Android atau Desktop) dan cadangkan frasa
+pemulihan Anda di tempat yang aman. Frasa pemulihan dan kunci privat tidak
+pernah dikirim ke server. Kemudian jalankan penambang terpisah dengan
+alamat Anda sendiri:
+
+    cd cpp
+    ./chinesetahild miner <alamat-CT-Anda>
+
+Penambang harus terhubung ke node yang tersinkronisasi (node Anda sendiri
+atau seed node publik). Imbalan blok dan fee transaksi dibayarkan ke
+alamat penambang dan baru dapat digunakan sesudah 100 blok. Penambangan
+hanya boleh dilakukan pada perangkat atau server milik Anda sendiri, atau
+dengan izin tertulis pemilik layanan yang digunakan.
+
+## Dompet
+
+- **CTWallet (Android)** terhubung langsung ke jaringan melalui protokol
+  antar-node pada port 8334.
+- **CTWallet Desktop** menandatangani transaksi secara lokal dan
+  mengirimkannya melalui API HTTPS node, karena peramban tidak dapat
+  membuka koneksi antar-node mentah.
+- Kunci privat dibuat dan disimpan terenkripsi kata sandi pada perangkat
+  pengguna. Kehilangan frasa pemulihan berarti kehilangan akses atas dana
+  pada alamat terkait.
+
+## Implementasi referensi Python
+
+Implementasi Python digunakan untuk pengujian paritas dan pengembangan
+spesifikasi. Implementasi ini bukan node utama jaringan publik.
 
     python3 cli.py wallet
-    python3 cli.py mine
-    python3 cli.py send <alamat> <jumlah>
     python3 cli.py balance
-    python3 cli.py explorer
     python3 cli.py validate
-    python3 p2p.py --port 8334 --peer <host:8334>
-    python3 api.py
-
-Rantai disimpan dalam `data/chain.json`. Kunci privat antarmuka baris
-perintah disimpan dalam `data/wallet.json` dengan izin berkas 600 dan tidak
-boleh dibagikan.
 
 ## Pengujian
 
     python3 -m unittest discover -s tests
     python3 tests/aggressive_security_test.py
-    python3 tests/api_flood_test.py
-    python3 tests/shadow_node_test.py
+    cd cpp && ./tests/run_tests.sh
 
-Pengujian manual terakhir memeriksa paritas implementasi Python dan C++
-pada rantai uji lokal setinggi 501 blok. Seluruh pengujian berjalan pada
-data sementara atau rantai uji lokal, bukan jaringan yang sedang berjalan.
+Seluruh pengujian berjalan pada data sementara atau rantai uji lokal,
+bukan jaringan yang sedang berjalan.
 
 ## Port jaringan
 
@@ -71,18 +129,16 @@ data sementara atau rantai uji lokal, bukan jaringan yang sedang berjalan.
   mempool, sinkronisasi berdasarkan total kerja terbesar, pembatasan laju
   pesan, batas koneksi per alamat IP, dan pemblokiran sementara bagi peer
   yang berulang kali mengirim data tidak valid.
-- **8333 — API HTTP.** Layanan untuk CTWallet dan penjelajah blok. API hanya
-  terikat pada `127.0.0.1` dan diterbitkan melalui HTTPS oleh reverse proxy.
-
-Kedua layanan berbagi berkas rantai yang sama dengan penguncian antar-proses,
-penulisan atomik, dan pemuatan ulang apabila berkas berubah.
+- **8333 — API HTTP.** Layanan untuk CTWallet dan penjelajah blok, termasuk
+  `GET /chain`, `GET /balance/<alamat>`, dan `GET /fee`. API hanya terikat
+  pada `127.0.0.1` dan diterbitkan melalui HTTPS oleh reverse proxy.
 
 ## Batasan dan risiko
 
 ChineseTahil merupakan jaringan berskala kecil dengan aturan konsensus yang
 nyata dan teruji. Jaringan ini belum melalui audit keamanan oleh pihak
-independen, belum memiliki biaya transaksi, dan CT belum memiliki nilai
-pasar maupun likuiditas. Keamanan jaringan bergantung pada distribusi node
-dan penambang; selama jumlahnya masih sedikit, jaringan ini tidak layak
-digunakan untuk menyimpan nilai yang besar. Penambangan tidak boleh
-dilakukan pada layanan pihak lain tanpa izin pemilik layanan tersebut.
+independen. CT belum memiliki harga pasar, likuiditas, maupun pencatatan
+(listing) di bursa mana pun, dan tidak ada janji keuntungan, kenaikan
+harga, atau pencatatan di masa mendatang. Keamanan jaringan bergantung
+pada distribusi node dan penambang; selama jumlahnya masih sedikit,
+jaringan ini tidak layak digunakan untuk menyimpan nilai yang besar.

@@ -6,6 +6,10 @@
 set -eu
 
 ADDR="${1:-}"
+if [ "$#" -gt 1 ]; then
+  echo "Terlalu banyak argumen. Pakai: bash install-miner.sh ALAMAT_CT_KAMU"
+  exit 1
+fi
 
 if [ -z "$ADDR" ]; then
   echo "Alamat CT kosong. Contoh:"
@@ -28,8 +32,18 @@ case "$ADDR" in
     ;;
 esac
 
+# Alamat sah = "CT" + Base58Check 24 byte (umumnya 34-35 karakter).
+# Cek panjang di sini supaya alamat kepotong tidak baru ditolak miner
+# sesudah unduh dan bangun selesai; checksum tetap divalidasi miner.
+if [ "${#ADDR}" -lt 30 ] || [ "${#ADDR}" -gt 40 ]; then
+  echo "Alamat tidak valid: panjang alamat CT umumnya 34-35 karakter."
+  exit 1
+fi
+
 echo "Memasang alat yang dibutuhkan..."
-mkdir -p /data/data/com.termux/cache/apt/archives/partial "$PREFIX/var/cache/apt/archives/partial" "$PREFIX/tmp" 2>/dev/null || true
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+export TMPDIR="${TMPDIR:-$PREFIX/tmp}"
+mkdir -p /data/data/com.termux/cache/apt/archives/partial "$PREFIX/var/cache/apt/archives/partial" "$TMPDIR" 2>/dev/null || true
 pkg update -y
 pkg install -y git clang openssl curl
 
@@ -58,25 +72,30 @@ fi
 cleanup() {
   if [ -n "${NODE_PID:-}" ]; then
     kill "$NODE_PID" 2>/dev/null || true
+    wait "$NODE_PID" 2>/dev/null || true
+    NODE_PID=""
   fi
   if command -v termux-wake-unlock >/dev/null 2>&1; then
     termux-wake-unlock || true
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 echo "Menjalankan node dan menyinkronkan rantai dari node.zqx4u.biz.id:8334..."
 ./chinesetahild node --peer node.zqx4u.biz.id:8334 > node.log 2>&1 &
 NODE_PID=$!
 
 echo "Menunggu sinkronisasi rantai..."
+H=0
 for i in $(seq 1 60); do
   if ! kill -0 "$NODE_PID" 2>/dev/null; then
     echo "Node gagal jalan. Isi node.log:"
     cat node.log
     exit 1
   fi
-  H=$(curl -s http://127.0.0.1:8333/chain | grep -o '"height":[0-9]*' | head -1 | cut -d: -f2)
+  H=$(curl -s --max-time 3 http://127.0.0.1:8333/chain | grep -o '"height":[0-9]*' | head -1 | cut -d: -f2)
   echo "Tinggi blok lokal: ${H:-0}"
   if [ "${H:-0}" -gt 0 ] 2>/dev/null; then break; fi
   sleep 5
