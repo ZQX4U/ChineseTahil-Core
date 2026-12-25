@@ -31,7 +31,7 @@ esac
 echo "Memasang alat yang dibutuhkan..."
 mkdir -p /data/data/com.termux/cache/apt/archives/partial "$PREFIX/var/cache/apt/archives/partial" "$PREFIX/tmp" 2>/dev/null || true
 pkg update -y
-pkg install -y git clang openssl
+pkg install -y git clang openssl curl
 
 REPO_DIR="$HOME/ChineseTahil-Core"
 
@@ -69,10 +69,20 @@ echo "Menjalankan node dan menyinkronkan rantai dari node.zqx4u.biz.id:8334..."
 ./chinesetahild node --peer node.zqx4u.biz.id:8334 > node.log 2>&1 &
 NODE_PID=$!
 
-sleep 10
-
-if ! kill -0 "$NODE_PID" 2>/dev/null; then
-  echo "Node gagal jalan. Isi node.log:"
+echo "Menunggu sinkronisasi rantai..."
+for i in $(seq 1 60); do
+  if ! kill -0 "$NODE_PID" 2>/dev/null; then
+    echo "Node gagal jalan. Isi node.log:"
+    cat node.log
+    exit 1
+  fi
+  H=$(curl -s http://127.0.0.1:8333/chain | grep -o '"height":[0-9]*' | head -1 | cut -d: -f2)
+  echo "Tinggi blok lokal: ${H:-0}"
+  if [ "${H:-0}" -gt 0 ] 2>/dev/null; then break; fi
+  sleep 5
+done
+if [ "${H:-0}" -eq 0 ] 2>/dev/null; then
+  echo "Belum sinkron. Cek internet, lalu coba lagi. Isi node.log:"
   cat node.log
   exit 1
 fi
