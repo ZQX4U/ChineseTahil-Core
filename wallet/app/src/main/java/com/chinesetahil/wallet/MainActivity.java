@@ -56,56 +56,19 @@ public class MainActivity extends Activity {
     static final int COINBASE_MATURITY = Maturity.COINBASE_MATURITY;
     boolean nodeOnline = false;
     long pendingNonce = -1; // nonce sesudah tx kita yang masih di mempool node
+    // Fee rekomendasi dari isi mempool node pada sinkronisasi
+    // terakhir (tier Fee.recommendedFeeLi). Sebelum sinkron pertama
+    // dipakai fee minimum konsensus 1 li.
+    long recommendedFeeLi = Fee.MIN_FEE_LI;
+    long mempoolSize = -1; // -1 = belum pernah terbaca dari node
     String syncNoteKey = ""; // kunci I18n, diterjemahkan saat ditampilkan
-    String txCanonical(String tx, boolean withSig) {
-        String[] f = tx.split("[:>]", -1);
-        String pub = f.length > 5 ? f[5] : "";
-        String base = "{\"amount\":" + f[2] + ",\"nonce\":" + f[3] + ",\"pubkey\":\"" + pub
-            + "\",\"recipient\":\"" + f[1] + "\",\"sender\":\"" + f[0] + "\"";
-        if (!withSig) return base + "}";
-        String sig = f[0].equals("COINBASE") ? "[]" : "[\"" + f[4].split(",")[0] + "\",\"" + f[4].split(",")[1] + "\"]";
-        return base + ",\"sig\":" + sig + "}";
-    }
-    String txid(String tx) {
-        String[] f = tx.split("[:>]", -1);
-        String canon = f[0].equals("COINBASE") ? txCanonical(tx, true) : txCanonical(tx, false);
-        return Crypto.hex(Crypto.sha256(Crypto.sha256(canon.getBytes())));
-    }
-    byte[] unhex(String h) {
-        byte[] out = new byte[h.length() / 2];
-        for (int i = 0; i < out.length; i++) out[i] = (byte) Integer.parseInt(h.substring(i * 2, i * 2 + 2), 16);
-        return out;
-    }
-    String merkle(String txs) {
-        java.util.List<byte[]> layer = new java.util.ArrayList<>();
-        for (String tx : txs.split(";")) layer.add(unhex(txid(tx)));
-        while (layer.size() > 1) {
-            if (layer.size() % 2 == 1) layer.add(layer.get(layer.size() - 1));
-            java.util.List<byte[]> next = new java.util.ArrayList<>();
-            for (int i = 0; i < layer.size(); i += 2) {
-                byte[] both = new byte[64];
-                System.arraycopy(layer.get(i), 0, both, 0, 32);
-                System.arraycopy(layer.get(i + 1), 0, both, 32, 32);
-                next.add(Crypto.sha256(Crypto.sha256(both)));
-            }
-            layer = next;
-        }
-        return Crypto.hex(layer.get(0));
-    }
+    // Aturan rantai + fee ada di ChainRules/Fee (kelas murni yang
+    // dites di JVM); di sini hanya delegasi agar pemanggil lama tetap.
+    String txid(String tx) { return ChainRules.txid(tx); }
+    byte[] unhex(String h) { return ChainRules.unhex(h); }
+    String merkle(String txs) { return ChainRules.merkle(txs); }
     String blockHash(int idx, String prev, long nonce, String txs, long ts, int diff) {
-        String head = "{\"difficulty\":" + diff + ",\"index\":" + idx + ",\"merkle_root\":\"" + merkle(txs)
-            + "\",\"nonce\":" + nonce + ",\"prev_hash\":\"" + prev + "\",\"timestamp\":" + ts + "}";
-        return Crypto.hex(Crypto.sha256(Crypto.sha256(head.getBytes())));
-    }
-    long strictLong(java.util.Map<String, Object> o, String k) throws Exception {
-        Object v = o.get(k);
-        if (!(v instanceof Long)) throw new Exception("bukan integer");
-        return (Long) v;  // parser P2P menolak float, tidak dipotong diam-diam
-    }
-    String strictStr(java.util.Map<String, Object> o, String k) throws Exception {
-        Object v = o.get(k);
-        if (!(v instanceof String)) throw new Exception("bukan string");
-        return (String) v;
+        return ChainRules.blockHash(idx, prev, nonce, txs, ts, diff);
     }
     java.math.BigInteger workOf(java.util.List<String[]> chain) {
         java.math.BigInteger w = java.math.BigInteger.ZERO;
@@ -117,57 +80,8 @@ public class MainActivity extends Activity {
         }
         return w;
     }
-    static final java.util.Set<String> BLOCK_KEYS = new java.util.HashSet<>(java.util.Arrays.asList(
-            "index", "timestamp", "prev_hash", "txs", "merkle_root", "nonce", "difficulty", "hash"));
-    static final java.util.Set<String> TX_KEYS = new java.util.HashSet<>(java.util.Arrays.asList(
-            "sender", "recipient", "amount", "nonce", "pubkey", "sig", "txid"));
-    @SuppressWarnings("unchecked")
     java.util.List<String[]> parseChain(java.util.List<Object> arr) throws Exception {
-        if (arr.isEmpty() || arr.size() > 1000000) throw new Exception("panjang rantai tidak wajar");
-        java.util.List<String[]> fresh = new java.util.ArrayList<>();
-        for (Object bo : arr) {
-            if (!(bo instanceof java.util.Map)) throw new Exception("blok bukan objek");
-            java.util.Map<String, Object> bl = (java.util.Map<String, Object>) bo;
-            if (!bl.keySet().equals(BLOCK_KEYS)) throw new Exception("skema blok tidak persis");
-            if (!(bl.get("txs") instanceof java.util.List)) throw new Exception("txs bukan daftar");
-            java.util.List<Object> txs = (java.util.List<Object>) bl.get("txs");
-            if (txs.isEmpty() || txs.size() > 100) throw new Exception("jumlah tx tidak wajar");
-            StringBuilder ts = new StringBuilder();
-            for (int j = 0; j < txs.size(); j++) {
-                if (!(txs.get(j) instanceof java.util.Map)) throw new Exception("tx bukan objek");
-                java.util.Map<String, Object> t = (java.util.Map<String, Object>) txs.get(j);
-                if (!t.keySet().equals(TX_KEYS)) throw new Exception("skema tx tidak persis");
-                String sender = strictStr(t, "sender"), recipient = strictStr(t, "recipient");
-                String pubkey = strictStr(t, "pubkey"), txid = strictStr(t, "txid");
-                if (!P2pClient.isHex(txid, 64)) throw new Exception("txid rusak");
-                if (!(t.get("sig") instanceof java.util.List)) throw new Exception("sig bukan daftar");
-                java.util.List<Object> sig = (java.util.List<Object>) t.get("sig");
-                if (j > 0) ts.append(";");
-                ts.append(sender).append(">").append(recipient).append(":")
-                  .append(strictLong(t, "amount")).append(":").append(strictLong(t, "nonce")).append(":");
-                if (sig.size() == 2) {
-                    if (!(sig.get(0) instanceof String) || !(sig.get(1) instanceof String)
-                            || !P2pClient.isHex((String) sig.get(0), 64)
-                            || !P2pClient.isHex((String) sig.get(1), 64))
-                        throw new Exception("sig rusak");
-                    ts.append(sig.get(0)).append(",").append(sig.get(1));
-                } else if (!sig.isEmpty()) throw new Exception("sig rusak");
-                ts.append(":").append(pubkey);
-                // txid dari node harus sama dengan hitungan lokal kita
-                if (!txid(ts.toString().substring(ts.lastIndexOf(";") + 1)).equals(txid))
-                    throw new Exception("txid tidak cocok");
-            }
-            String prev = strictStr(bl, "prev_hash"), hash = strictStr(bl, "hash");
-            String root = strictStr(bl, "merkle_root");
-            if (!P2pClient.isHex(prev, 64) || !P2pClient.isHex(hash, 64)
-                    || !P2pClient.isHex(root, 64)) throw new Exception("hash blok rusak");
-            if (!merkle(ts.toString()).equals(root)) throw new Exception("merkle root tidak cocok");
-            fresh.add(new String[]{String.valueOf(strictLong(bl, "index")), prev, hash,
-                String.valueOf(strictLong(bl, "nonce")), ts.toString(),
-                String.valueOf(strictLong(bl, "timestamp")),
-                String.valueOf(strictLong(bl, "difficulty"))});
-        }
-        return fresh;
+        return ChainRules.parseChain(arr);
     }
     boolean syncNode() {
         syncOffline = false;
@@ -209,10 +123,15 @@ public class MainActivity extends Activity {
                 long chainNonce = 0;
                 for (String[] b : blocks) for (String tx : b[4].split(";")) {
                     String[] f = tx.split("[:>]", -1);
-                    if (f.length == 6 && f[0].equals(address))
-                        chainNonce = Math.max(chainNonce, Long.parseLong(f[3]) + 1);
+                    if (f.length == 7 && f[0].equals(address))
+                        chainNonce = Math.max(chainNonce, Long.parseLong(f[4]) + 1);
                 }
-                for (Object o : peer.getMempool()) {
+                // Isi mempool yang sama menentukan fee rekomendasi:
+                // tier menurut jumlah tx yang menunggu di node.
+                java.util.List<Object> mempool = peer.getMempool();
+                mempoolSize = mempool.size();
+                recommendedFeeLi = Fee.recommendedFeeLi(mempoolSize);
+                for (Object o : mempool) {
                     if (o instanceof java.util.Map) {
                         java.util.Map<?, ?> t = (java.util.Map<?, ?>) o;
                         if (address != null && address.equals(t.get("sender"))
@@ -232,17 +151,8 @@ public class MainActivity extends Activity {
             return false;
         }
     }
-    int scheduled(int height) { int h = height / 10000; return h < 16 ? REWARD >> h : 0; }
-    long issuedBefore(int height) {
-        long total = 0;
-        for (int era = 0; era < height / 10000; era++) total += (long) (era < 16 ? REWARD >> era : 0) * 10000;
-        return total + (long) scheduled(height) * (height % 10000);
-    }
-    int blockReward(int height) {
-        long remaining = 1000000000L - issuedBefore(height);
-        return (int) Math.max(0, Math.min(scheduled(height), remaining));
-    }
-    String coinbaseTx(String to, int height) { return "COINBASE>" + to + ":" + blockReward(height) + ":" + height + "::"; }
+    int blockReward(int height) { return ChainRules.blockReward(height); }
+    String coinbaseTx(String to, int height) { return ChainRules.coinbaseTx(to, height); }
     int nextDifficulty() {
         int n = blocks.size();
         if (n < 11 || n % 10 != 1) return Integer.parseInt(blocks.get(n - 1)[6]);
@@ -310,6 +220,12 @@ public class MainActivity extends Activity {
                 if (line.isEmpty()) continue;
                 String[] fields = line.split("\t", -1);
                 if (fields.length != 7) { chainOk = false; break; }
+                // Cache lama tanpa kolom fee: coinbase dimigrasi,
+                // tx biasa lama membuat cache dibuang dan sinkron
+                // ulang (fee tx lama tidak boleh dikarang).
+                String migrated = ChainRules.migrateCachedTxs(fields[4]);
+                if (migrated == null) { chainOk = false; break; }
+                fields[4] = migrated;
                 blocks.add(fields);
             }
             if (chainOk && !validate()) chainOk = false;
@@ -339,16 +255,7 @@ public class MainActivity extends Activity {
             return hex;
         } catch (Exception e) { return null; }
     }
-    Map<String, Long> balances() {
-        Map<String, Long> bal = new HashMap<>();
-        for (String[] b : blocks) for (String tx : b[4].split(";")) {
-            String[] f = tx.split("[:>]", -1);
-            long amt = Long.parseLong(f[2]);
-            if (!f[0].equals("COINBASE")) bal.put(f[0], bal.getOrDefault(f[0], 0L) - amt);
-            bal.put(f[1], bal.getOrDefault(f[1], 0L) + amt);
-        }
-        return bal;
-    }
+    Map<String, Long> balances() { return ChainRules.balances(blocks); }
     long totalBalance() { return totalBalanceOf(address); }
     long totalBalanceOf(String addr) { return balances().getOrDefault(addr, 0L); }
     // Coinbase blok j terkunci sampai blok j+100. Tx berikutnya paling cepat
@@ -361,7 +268,7 @@ public class MainActivity extends Activity {
             if (Maturity.isMature(i, blocks.size())) continue;
             String cb = blocks.get(i)[4].split(";", -1)[0];
             String[] f = cb.split("[:>]", -1);
-            if (f.length == 6 && f[0].equals("COINBASE") && f[1].equals(addr))
+            if (f.length == 7 && f[0].equals("COINBASE") && f[1].equals(addr))
                 locked += Long.parseLong(f[2]);
         }
         return locked;
@@ -376,83 +283,16 @@ public class MainActivity extends Activity {
         long n = Math.max(0, pendingNonce);
         for (String[] b : blocks) for (String tx : b[4].split(";")) {
             String[] f = tx.split("[:>]", -1);
-            if (f[0].equals(address)) n = Math.max(n, Long.parseLong(f[3]) + 1);
+            if (f.length == 7 && f[0].equals(address))
+                n = Math.max(n, Long.parseLong(f[4]) + 1);
         }
         return n;
     }
-    boolean validate() {
-        try {
-            if (blocks.isEmpty()) return false;
-            Map<String, Long> bal = new HashMap<>(), nonces = new HashMap<>();
-            Maturity.Tracker maturity = new Maturity.Tracker();
-            java.util.Set<String> seenTxids = new java.util.HashSet<>();
-            for (int i = 0; i < blocks.size(); i++) {
-                String[] b = blocks.get(i);
-                if (b.length != 7 || Integer.parseInt(b[0]) != i) return false;
-                long ts = Long.parseLong(b[5]), nonce = Long.parseLong(b[3]);
-                int diff = Integer.parseInt(b[6]);
-                if (diff < 3 || diff > 8 || nonce < 0 || ts < 1735689600L) return false;
-                if (ts > System.currentTimeMillis() / 1000 + 7200) return false;
-                if (i == 0 && !b[2].equals("00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18")) return false;
-                if (i > 0 && !b[1].equals(blocks.get(i - 1)[2])) return false;
-                if (i > 0) {
-                    java.util.List<Long> prev = new java.util.ArrayList<>();
-                    for (int j = Math.max(0, i - 11); j < i; j++) prev.add(Long.parseLong(blocks.get(j)[5]));
-                    java.util.Collections.sort(prev);
-                    if (ts < prev.get(prev.size() / 2)) return false;  // median-time-past
-                    int expect;
-                    if (i < 11 || i % 10 != 1) expect = Integer.parseInt(blocks.get(i - 1)[6]);
-                    else {
-                        long elapsed = Long.parseLong(blocks.get(i - 1)[5]) - Long.parseLong(blocks.get(i - 10)[5]);
-                        expect = Integer.parseInt(blocks.get(i - 1)[6]);
-                        if (elapsed < 270) expect++; else if (elapsed > 1080) expect--;
-                        expect = Math.max(3, Math.min(8, expect));
-                    }
-                    if (diff != expect) return false;
-                }
-                if (!blockHash(i, b[1], nonce, b[4], ts, diff).equals(b[2])) return false;
-                if (!b[2].startsWith(ZERO64.substring(0, diff))) return false;
-                maturity.beginBlock(i);
-                String[] txs = b[4].split(";", -1);
-                if (txs.length < 1 || txs.length > 100) return false;
-                for (int j = 0; j < txs.length; j++) {
-                    String[] f = txs[j].split("[:>]", -1);
-                    if (f.length != 6) return false;
-                    long amt = Long.parseLong(f[2]), tn = Long.parseLong(f[3]);
-                    if (!seenTxids.add(txid(txs[j]))) return false;
-                    if (j == 0) {
-                        if (!f[0].equals("COINBASE") || amt != blockReward(i) || tn != i
-                                || !f[4].isEmpty() || !f[5].isEmpty()) return false;
-                        if (i > 0 && !Crypto.validAddress(f[1])) return false;
-                        // coinbase dikreditkan SESUDAH tx blok ini (sama seperti node):
-                        // reward tidak bisa dibelanjakan di blok yang sama
-                    } else {
-                        if (f[0].equals("COINBASE") || !Crypto.validAddress(f[0]) || !Crypto.validAddress(f[1])) return false;
-                        if (amt <= 0 || amt > 1000000000L || tn < 0) return false;
-                        if (f[5].length() != 66 || !Crypto.addressOf(f[5]).equals(f[0])) return false;
-                        String[] sig = f[4].split(",", -1);
-                        if (sig.length != 2 || !Crypto.verify(f[5], unhex(txid(txs[j])), sig[0], sig[1])) return false;
-                        if (tn != nonces.getOrDefault(f[0], 0L)) return false;
-                        // hanya saldo matang yang bisa dibelanjakan: total
-                        // dikurangi coinbase yang belum 100 blok
-                        long spendable = maturity.spendable(f[0],
-                                bal.getOrDefault(f[0], 0L));
-                        if (spendable < amt) return false;
-                        bal.put(f[0], bal.get(f[0]) - amt);
-                        bal.put(f[1], bal.getOrDefault(f[1], 0L) + amt);
-                        nonces.put(f[0], tn + 1);
-                    }
-                }
-                String[] cb = txs[0].split("[:>]", -1);
-                long cbAmt = Long.parseLong(cb[2]);
-                bal.put(cb[1], bal.getOrDefault(cb[1], 0L) + cbAmt);
-                maturity.creditCoinbase(cb[1], i, cbAmt);
-            }
-            return true;
-        } catch (Exception e) { return false; }
-    }
+    boolean validate() { return ChainRules.validate(blocks); }
     // ---------- UI/UX v9.1: lega ala Coinbase Wallet tapi orisinal ChineseTahil (tanpa kartu sesak), identitas orisinal ChineseTahil Liquid Glass ----------
     LinearLayout activityBox, tokenBox, newsBox, sendCardBox;
+    boolean newsExpanded;
+    int historyLimit = 20;
     android.widget.FrameLayout frame;
     ScrollView newsReader;
     TextView newsReaderBody;
@@ -461,7 +301,13 @@ public class MainActivity extends Activity {
     TextView balanceSub, tokenBalance, networkDot;
     boolean balanceHidden = false;
     IconView balanceEye;
-    TextView sendStatus, sendBalance;
+    TextView sendStatus, sendBalance, feeView;
+    TextView addrCheck;
+    // Sumber alamat tujuan (tempel/scan/kontak/manual) untuk peringatan
+    // clipboard hijack: alamat hasil tempel dicatat, lalu papan klip
+    // dibaca ulang sebelum konfirmasi kirim.
+    String pastedAddress = null;
+    String addrSourceNote = "";
     ScrollView mainScroll;
     Button tabToken, tabActivity;
     LinearLayout[] navItems = new LinearLayout[4];
@@ -471,24 +317,63 @@ public class MainActivity extends Activity {
     android.widget.FrameLayout navBar;
     int navIndex = 0;
     boolean navDragging = false;
-    // Dialog adalah jendela terpisah dari activity: FLAG_SECURE di
-    // activity saja tidak menutup dialog frasa pemulihan/kata sandi
-    // dari screenshot dan perekaman layar, jadi tiap dialog dipasang
-    // FLAG_SECURE sendiri saat ditampilkan.
+    // Screenshot diizinkan di layar biasa (beranda, kirim, terima,
+    // riwayat, kontak, bahasa). Dialog sensitif saja yang dipasang
+    // FLAG_SECURE: kata sandi/PIN, frasa pemulihan, dan kunci privat,
+    // agar rahasia tidak ikut tertangkap screenshot/perekaman layar.
     static class SecureBuilder extends AlertDialog.Builder {
-        SecureBuilder(Context c) {
+        final boolean secure;
+        SecureBuilder(Context c, boolean secure) {
             super(c, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+            this.secure = secure;
         }
-        @Override public AlertDialog show() {
-            AlertDialog d = super.show();
-            if (d.getWindow() != null)
+        private AlertDialog applySecure(AlertDialog d) {
+            if (secure && d.getWindow() != null)
                 d.getWindow().setFlags(
                     android.view.WindowManager.LayoutParams.FLAG_SECURE,
                     android.view.WindowManager.LayoutParams.FLAG_SECURE);
             return d;
         }
+        // Dialog kata sandi/frasa dibuat lewat create() lalu show(),
+        // jadi FLAG_SECURE harus dipasang di kedua jalur.
+        @Override public AlertDialog create() { return applySecure(super.create()); }
+        @Override public AlertDialog show() { return applySecure(super.show()); }
     }
-    AlertDialog.Builder dlg() { return new SecureBuilder(this); }
+    AlertDialog.Builder dlg() { return new SecureBuilder(this, false); }
+    // Dialog daftar pilihan: pesan + tombol pilihan dalam satu tampilan.
+    // AlertDialog setMessage+setItems membuat daftar tidak tampil di
+    // Android, jadi semua menu pilihan memakai helper ini.
+    interface ChoiceAction { void run(int which); }
+    void choiceDialog(String title, String message, String[] items, ChoiceAction action) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        if (message != null && !message.isEmpty()) {
+            TextView msg = text(message, 14, MUTED, false);
+            msg.setLineSpacing(dp(3), 1.2f);
+            msg.setPadding(0, dp(6), 0, dp(14));
+            box.addView(msg);
+        }
+        final AlertDialog[] ref = new AlertDialog[1];
+        for (int i = 0; i < items.length; i++) {
+            final int idx = i;
+            Button b = pill(items[i], Color.rgb(34, 35, 40), INK);
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setMinHeight(dp(56));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            if (i > 0) lp.setMargins(0, dp(10), 0, 0);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); action.run(idx); });
+            box.addView(b);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        ref[0] = dlg().setTitle(title).setView(scroll)
+            .setNegativeButton(I18n.t("cancel"),
+                (d, w) -> statusView.setText(I18n.t("cancelled_no_change"))).create();
+        ref[0].show();
+    }
+    AlertDialog.Builder secureDlg() { return new SecureBuilder(this, true); }
     void roundClip(android.view.View v, final int radiusDp) {
         v.setClipToOutline(true);
         v.setOutlineProvider(new android.view.ViewOutlineProvider() {
@@ -512,6 +397,29 @@ public class MainActivity extends Activity {
         String s = String.format(java.util.Locale.US, "%.3f", li / 1000.0)
             .replaceAll("0+$", "").replaceAll("\\.$", "");
         return s + " CT";
+    }
+    // Jumlah polos tiga desimal untuk formulir/konfirmasi, misalnya
+    // 1501 li -> "1.501". Titik desimal di semua bahasa, sama seperti
+    // parser Amount, agar tidak berubah arti saat bahasa diganti.
+    String fmtPlainLi(long li) {
+        return (li / 1000) + "." + String.format("%03d", li % 1000);
+    }
+    // Baris biaya jaringan di formulir kirim: fee rekomendasi tier
+    // mempool terakhir, dan total dibayar begitu jumlah sah terisi.
+    // Jumlah dari QR/tempel adalah jumlah yang diterima penerima;
+    // fee selalu ditambah di atasnya, tidak memotong jumlah itu.
+    void updateFeeLine() {
+        if (feeView == null) return;
+        long fee = recommendedFeeLi;
+        long amt = amountView == null ? -1
+            : Amount.parseLi(amountView.getText().toString());
+        if (amt > 0) {
+            feeView.setText(I18n.t("fee_total_line", fmtCT(fee),
+                String.valueOf(fee), fmtCT(amt + fee)));
+        } else {
+            feeView.setText(I18n.t("fee_line", fmtCT(fee),
+                String.valueOf(fee)));
+        }
     }
 
     // Ikon garis digambar sendiri di Canvas (tanpa emoji, tanpa aset luar)
@@ -612,44 +520,81 @@ public class MainActivity extends Activity {
 
     void loadNews() {
         new Thread(() -> {
-            String xml = null;
-            try {
-                xml = fetchAllowed("https://cointelegraph.com/rss", 2000000,
-                        "application/rss+xml, application/xml, text/xml");
-                prefs.edit().putString("news_cache", xml).apply();
-            } catch (Exception e) {
-                xml = prefs.getString("news_cache", null);
+            // 25 sumber RSS publik diambil paralel (6 sekaligus),
+            // tiap feed dibatasi 350 KB dan 4 judul agar HP lama
+            // tidak lambat. Sumber yang gagal dilewati; yang berhasil
+            // digabung dan diurutkan terbaru.
+            java.util.List<NewsSources.Item> all =
+                java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+            java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(6);
+            java.util.List<java.util.concurrent.Future<?>> jobs = new java.util.ArrayList<>();
+            for (NewsSources.Source src : NewsSources.SOURCES) {
+                jobs.add(pool.submit(() -> {
+                    try {
+                        String xml = fetchAllowed(src.feed, 350000,
+                            "application/rss+xml, application/atom+xml, application/xml, text/xml");
+                        all.addAll(NewsSources.parse(xml, src));
+                    } catch (Exception ignored) {}
+                    return null;
+                }));
             }
-            final String data = xml;
+            for (java.util.concurrent.Future<?> j : jobs) {
+                try { j.get(25, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (Exception ignored) {}
+            }
+            pool.shutdownNow();
+            java.util.List<NewsSources.Item> merged = NewsSources.merge(all);
+            if (!merged.isEmpty()) {
+                StringBuilder cache = new StringBuilder();
+                for (NewsSources.Item it : merged) {
+                    if (cache.length() > 0) cache.append('\n');
+                    cache.append(enc(it.source)).append('\t').append(enc(it.title))
+                        .append('\t').append(enc(it.link)).append('\t')
+                        .append(enc(it.summary)).append('\t').append(it.time);
+                }
+                prefs.edit().putString("news_cache_v2", cache.toString()).apply();
+            } else {
+                merged = decodeNewsCache(prefs.getString("news_cache_v2", null));
+            }
+            final java.util.List<NewsSources.Item> data = merged;
             runOnUiThread(() -> showNews(data));
         }).start();
     }
-    // Tanpa regex .*? (kuadratik pada RSS rusak/tidak tertutup):
-    // cari tag pembuka/penutup secara linear, bersihkan sebagai teks.
-    String xmlTag(String item, String tag) {
-        String open = "<" + tag + ">", close = "</" + tag + ">";
-        int a = item.indexOf(open);
-        if (a < 0) return "";
-        a += open.length();
-        int b = item.indexOf(close, a);
-        if (b < 0) return "";
-        String inner = item.substring(a, b)
-            .replace("<![CDATA[", "").replace("]]>", "");
-        return NewsArticle.cleanText(inner);
+    static String enc(String v) {
+        return android.util.Base64.encodeToString(
+            (v == null ? "" : v).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+            android.util.Base64.NO_WRAP);
     }
-    String indoDate(String rss) {
+    static String dec(String v) {
         try {
-            java.text.SimpleDateFormat in = new java.text.SimpleDateFormat(
-                "EEE, dd MMM yyyy HH:mm:ss Z", java.util.Locale.US);
-            java.text.SimpleDateFormat out = new java.text.SimpleDateFormat(
-                "d MMM yyyy", I18n.locale());
-            return out.format(in.parse(rss.trim()));
+            return new String(android.util.Base64.decode(v, android.util.Base64.NO_WRAP),
+                java.nio.charset.StandardCharsets.UTF_8);
         } catch (Exception e) { return ""; }
     }
-    void showNews(String xml) {
+    java.util.List<NewsSources.Item> decodeNewsCache(String cache) {
+        java.util.List<NewsSources.Item> out = new java.util.ArrayList<>();
+        if (cache == null) return out;
+        for (String line : cache.split("\n")) {
+            String[] f = line.split("\t", -1);
+            if (f.length != 5) continue;
+            long t = 0;
+            try { t = Long.parseLong(f[4]); } catch (Exception ignored) {}
+            NewsSources.Item it = new NewsSources.Item(
+                dec(f[0]), dec(f[1]), dec(f[2]), dec(f[3]), t);
+            if (!it.title.isEmpty() && NewsArticle.allowedUrl(it.link)) out.add(it);
+        }
+        return out;
+    }
+    String indoDate(long time) {
+        if (time <= 0) return "";
+        return new java.text.SimpleDateFormat("d MMM yyyy", I18n.locale())
+            .format(new java.util.Date(time));
+    }
+    void showNews(java.util.List<NewsSources.Item> items) {
         if (newsBox == null) return;
         newsBox.removeAllViews();
-        if (xml == null || !xml.contains("<item>")) {
+        if (items == null || items.isEmpty()) {
             TextView err = text(I18n.t("news_load_failed"), 13, MUTED, false);
             err.setPadding(0, dp(12), 0, dp(12)); err.setMinimumHeight(dp(52));
             err.setOnClickListener(v -> { newsBox.removeAllViews();
@@ -657,39 +602,27 @@ public class MainActivity extends Activity {
             newsBox.addView(err);
             return;
         }
-        String[] items = xml.split("<item>");
         int shown = 0;
-        for (int i = 1; i < items.length && shown < 6; i++) {
-            String title = NewsArticle.cleanText(xmlTag(items[i], "title"));
-            String link = xmlTag(items[i], "link");
-            String date = xmlTag(items[i], "pubDate");
-            String summary = NewsArticle.cleanText(xmlTag(items[i], "description"));
-            if (title.isEmpty() || !NewsArticle.allowedUrl(link)) continue;
+        for (NewsSources.Item it : items) {
             LinearLayout rowBox = new LinearLayout(this);
             rowBox.setOrientation(LinearLayout.VERTICAL);
-            rowBox.setPadding(0, dp(18), 0, dp(18));
+            rowBox.setPadding(0, dp(16), 0, dp(16));
             rowBox.setMinimumHeight(dp(72));
-            rowBox.addView(text(title, 16, INK, true));
-            String when = indoDate(date);
-            TextView meta = text("Cointelegraph" + (when.isEmpty() ? "" : " · " + when), 13, MUTED, false);
+            rowBox.addView(text(it.title, 16, INK, true));
+            String when = indoDate(it.time);
+            TextView meta = text(it.source + (when.isEmpty() ? "" : " \u00b7 " + when),
+                13, MUTED, false);
             meta.setPadding(0, dp(6), 0, 0);
             rowBox.addView(meta);
-            final String url = link, fTitle = title, fDate = when, fSummary = summary;
-            rowBox.setOnClickListener(v -> openNewsReader(fTitle, url, fDate, fSummary));
+            rowBox.setOnClickListener(v ->
+                openNewsReader(it.title, it.link, when, it.summary, it.source));
             newsBox.addView(rowBox);
-            if (shown < 5) {
+            shown++;
+            if (shown < items.size()) {
                 android.view.View div = new android.view.View(this);
                 div.setBackgroundColor(Color.argb(40, 255, 255, 255));
                 newsBox.addView(div, new LinearLayout.LayoutParams(-1, 1));
             }
-            shown++;
-        }
-        if (shown == 0) {
-            TextView err = text(I18n.t("news_load_failed"), 13, MUTED, false);
-            err.setPadding(0, dp(12), 0, dp(12)); err.setMinimumHeight(dp(52));
-            err.setOnClickListener(v -> { newsBox.removeAllViews();
-                newsBox.addView(text(I18n.t("loading_news"), 13, MUTED, false)); loadNews(); });
-            newsBox.addView(err);
         }
     }
 
@@ -697,7 +630,7 @@ public class MainActivity extends Activity {
     // Artikel ditampilkan sebagai teks polos native. Tidak ada WebView,
     // tidak ada JavaScript dari situs berita, dan halaman berita tidak
     // punya akses apa pun ke wallet.
-    void openNewsReader(String title, String url, String date, String summary) {
+    void openNewsReader(String title, String url, String date, String summary, String source) {
         if (frame == null) return;
         closeNewsReader();
         final int gen = ++newsReaderGen;
@@ -716,7 +649,7 @@ public class MainActivity extends Activity {
         back.setOnClickListener(v -> closeNewsReader());
         page.addView(back);
 
-        TextView meta = text("Cointelegraph" + (date == null || date.isEmpty() ? "" : "  ·  " + date),
+        TextView meta = text(source + (date == null || date.isEmpty() ? "" : "  \u00b7  " + date),
             12, MUTED, false);
         meta.setPadding(0, dp(18), 0, dp(10));
         page.addView(meta);
@@ -737,16 +670,16 @@ public class MainActivity extends Activity {
         retryLp.setMargins(0, dp(22), 0, 0);
         newsReaderRetry.setLayoutParams(retryLp);
         newsReaderRetry.setVisibility(android.view.View.GONE);
-        newsReaderRetry.setOnClickListener(v -> loadNewsArticle(gen, url, summary));
+        newsReaderRetry.setOnClickListener(v -> loadNewsArticle(gen, url, summary, source));
         page.addView(newsReaderRetry);
-        TextView note = text(I18n.t("article_source_note"), 12, MUTED, false);
+        TextView note = text(I18n.t("article_source_note", source), 12, MUTED, false);
         note.setPadding(0, dp(36), 0, 0);
         page.addView(note);
 
         frame.addView(newsReader, new android.widget.FrameLayout.LayoutParams(-1, -1));
         newsReader.setAlpha(0f);
         newsReader.animate().alpha(1f).setDuration(220).start();
-        loadNewsArticle(gen, url, summary);
+        loadNewsArticle(gen, url, summary, source);
     }
     void closeNewsReader() {
         newsReaderGen++;
@@ -757,7 +690,7 @@ public class MainActivity extends Activity {
         if (newsReader != null) { closeNewsReader(); return; }
         super.onBackPressed();
     }
-    void loadNewsArticle(final int gen, final String url, final String summary) {
+    void loadNewsArticle(final int gen, final String url, final String summary, final String source) {
         if (newsReaderBody != null) {
             newsReaderBody.setText(I18n.t("loading_article"));
             newsReaderBody.setTextColor(MUTED);
@@ -778,7 +711,7 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
             if (body == null && summary != null && summary.length() >= 80)
-                body = summary + I18n.t("article_summary_note");
+                body = summary + I18n.t("article_summary_note", source);
             final String result = body;
             runOnUiThread(() -> {
                 if (gen != newsReaderGen || newsReaderBody == null) return;
@@ -797,7 +730,7 @@ public class MainActivity extends Activity {
         }).start();
     }
     // Satu-satunya jalur ambil berita (RSS + artikel): hanya HTTPS
-    // Cointelegraph, pengalihan diperiksa ulang tiap hop, ukuran
+    // host sumber berita, pengalihan diperiksa ulang tiap hop, ukuran
     // dibatasi keras. Tidak ada WebView/JavaScript sama sekali.
     String fetchAllowed(String url, int maxBytes, String accept) throws Exception {
         String current = url;
@@ -869,45 +802,71 @@ public class MainActivity extends Activity {
             I18n.t("language_status", I18n.nativeName(I18n.getLang())));
         if (tokenBalance != null) tokenBalance.setText(balanceHidden ? "****** CT" : fmtCT(bal));
         if (sendBalance != null) sendBalance.setText(I18n.t("sendable_balance", balanceHidden ? "****** CT" : fmtCT(bal)));
+        updateFeeLine();
         if (activityBox != null) {
             activityBox.removeAllViews();
-            boolean ada = false; int shown = 0;
-            for (int i = blocks.size() - 1; i >= 0 && shown < 50; i--) {
+            // Kumpulkan seluruh riwayat dulu agar jumlahnya jujur dan
+            // tidak ada transaksi yang hilang kepotong batas tampil.
+            java.util.List<Object[]> entries = new java.util.ArrayList<>();
+            for (int i = blocks.size() - 1; i >= 0; i--) {
                 for (String tx : blocks.get(i)[4].split(";")) {
                     String[] f = tx.split("[:>]", -1);
-                    long amt = Long.parseLong(f[2]);
+                    if (f.length != 7) continue;
+                    long amt, txFee;
+                    try {
+                        amt = Long.parseLong(f[2]);
+                        txFee = ChainRules.feeOf(f);
+                    } catch (Exception e) { continue; }
                     String title = null, sub = null, sign = "", kind = "receive";
                     int amtColor = Color.rgb(120, 220, 160);
                     if (f[0].equals("COINBASE") && f[1].equals(address)) {
                         title = I18n.t("block_reward"); sub = I18n.t("block_n", i); sign = "+";
                     } else if (f[0].equals(address)) {
-                        title = I18n.t("send"); sub = I18n.t("to_block", shortAddr(f[1]), i);
-                        sign = "−"; kind = "send"; amtColor = INK;
+                        // Tx keluar: fee yang kita bayar selalu tampil.
+                        title = I18n.t("send");
+                        sub = I18n.t("to_block", shortAddr(f[1]), i)
+                            + " · " + I18n.t("history_fee",
+                                balanceHidden ? "****** CT" : fmtCT(txFee));
+                        sign = "\u2212"; kind = "send"; amtColor = INK;
                     } else if (f[1].equals(address)) {
-                        title = I18n.t("receive"); sub = I18n.t("from_block", shortAddr(f[0]), i); sign = "+";
+                        // Tx masuk: fee dibayar pengirim, tampil sebagai
+                        // info; jumlah yang diterima tetap utuh.
+                        title = I18n.t("receive");
+                        sub = I18n.t("from_block", shortAddr(f[0]), i)
+                            + " · " + I18n.t("history_fee",
+                                balanceHidden ? "****** CT" : fmtCT(txFee));
+                        sign = "+";
                     }
                     if (title == null) continue;
-                    ada = true; shown++;
-                    LinearLayout line = row();
-                    line.setPadding(0, dp(16), 0, dp(16));
-                    android.widget.FrameLayout badge = new android.widget.FrameLayout(this);
-                    badge.setBackground(solid(Color.rgb(34, 35, 40), dp(24)));
-                    IconView ic = new IconView(kind, GOLD);
-                    android.widget.FrameLayout.LayoutParams ilp =
-                        new android.widget.FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER);
-                    badge.addView(ic, ilp);
-                    line.addView(badge, new LinearLayout.LayoutParams(dp(46), dp(46)));
-                    LinearLayout lt = new LinearLayout(this);
-                    lt.setOrientation(LinearLayout.VERTICAL);
-                    lt.setPadding(dp(14), 0, 0, 0);
-                    lt.addView(text(title, 15, INK, true));
-                    lt.addView(text(sub, 13, MUTED, false));
-                    line.addView(lt, new LinearLayout.LayoutParams(0, -2, 1f));
-                    line.addView(text(balanceHidden ? "****** CT" : sign + fmtCT(amt), 15, amtColor, true));
-                    activityBox.addView(line);
+                    entries.add(new Object[]{title, sub, sign, kind, amtColor, amt});
                 }
             }
-            if (!ada) {
+            int total = entries.size();
+            int shown = Math.min(historyLimit, total);
+            for (int n = 0; n < shown; n++) {
+                Object[] e = entries.get(n);
+                LinearLayout line = row();
+                line.setPadding(0, dp(16), 0, dp(16));
+                android.widget.FrameLayout badge = new android.widget.FrameLayout(this);
+                badge.setBackground(solid(Color.rgb(34, 35, 40), dp(24)));
+                IconView ic = new IconView((String) e[3], GOLD);
+                android.widget.FrameLayout.LayoutParams ilp =
+                    new android.widget.FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER);
+                badge.addView(ic, ilp);
+                line.addView(badge, new LinearLayout.LayoutParams(dp(46), dp(46)));
+                LinearLayout lt = new LinearLayout(this);
+                lt.setOrientation(LinearLayout.VERTICAL);
+                lt.setPadding(dp(14), 0, dp(10), 0);
+                lt.addView(text((String) e[0], 15, INK, true));
+                lt.addView(text((String) e[1], 13, MUTED, false));
+                line.addView(lt, new LinearLayout.LayoutParams(0, -2, 1f));
+                TextView amtView = text(balanceHidden ? "****** CT"
+                    : e[2] + fmtCT((Long) e[5]), 15, (Integer) e[4], true);
+                amtView.setGravity(Gravity.END);
+                line.addView(amtView);
+                activityBox.addView(line);
+            }
+            if (total == 0) {
                 LinearLayout empty = new LinearLayout(this);
                 empty.setOrientation(LinearLayout.VERTICAL);
                 empty.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -917,10 +876,32 @@ public class MainActivity extends Activity {
                 TextView t = text(I18n.t("no_activity"), 16, INK, true);
                 t.setPadding(0, dp(12), 0, dp(4));
                 empty.addView(t);
-                TextView s = text(I18n.t("no_activity_sub"), 13, MUTED, false);
-                s.setGravity(Gravity.CENTER);
-                empty.addView(s);
+                TextView s2 = text(I18n.t("no_activity_sub"), 13, MUTED, false);
+                s2.setGravity(Gravity.CENTER);
+                empty.addView(s2);
                 activityBox.addView(empty);
+            } else {
+                TextView count = text(I18n.t("history_showing", shown, total), 12, MUTED, false);
+                count.setPadding(0, dp(14), 0, dp(6));
+                activityBox.addView(count);
+                if (shown < total) {
+                    Button more = pill(I18n.t("show_more_history"),
+                        Color.rgb(34, 35, 40), GOLD);
+                    more.setMinHeight(dp(52));
+                    more.setOnClickListener(v -> { historyLimit += 20; refresh(); });
+                    activityBox.addView(more, new LinearLayout.LayoutParams(-1, -2));
+                    Button all = pill(I18n.t("show_all_history"),
+                        Color.TRANSPARENT, MUTED);
+                    all.setMinHeight(dp(52));
+                    all.setOnClickListener(v -> { historyLimit = Integer.MAX_VALUE; refresh(); });
+                    activityBox.addView(all, new LinearLayout.LayoutParams(-1, -2));
+                } else if (total > 20) {
+                    Button less = pill(I18n.t("show_less_history"),
+                        Color.TRANSPARENT, MUTED);
+                    less.setMinHeight(dp(52));
+                    less.setOnClickListener(v -> { historyLimit = 20; refresh(); });
+                    activityBox.addView(less, new LinearLayout.LayoutParams(-1, -2));
+                }
             }
             TextView foot = text(I18n.t("chain_height", blocks.size() - 1,
                 I18n.t(validateCached() ? "valid" : "invalid")), 12, MUTED, false);
@@ -1011,9 +992,9 @@ public class MainActivity extends Activity {
         cm.setPrimaryClip(ClipData.newPlainText(label, value));
         Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
     }
-    // Kunci privat di papan klip: tandai sensitif (Android 13+ tidak
-    // menampilkan pratinjau) dan hapus otomatis sesudah 60 detik bila
-    // isinya masih kunci yang sama.
+    // Rahasia di papan klip (kunci privat/frasa pemulihan): tandai
+    // sensitif (Android 13+ tidak menampilkan pratinjau) dan hapus
+    // otomatis sesudah 60 detik bila isinya masih rahasia yang sama.
     void copySensitive(String value, String toast) {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         ClipData clip = ClipData.newPlainText("CT", value);
@@ -1143,8 +1124,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE,
-                             android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        // Tanpa FLAG_SECURE di activity: screenshot layar biasa boleh.
+        // Layar kata sandi/frasa/kunci privat diamankan per dialog.
         prefs = getSharedPreferences("ctwallet", MODE_PRIVATE);
         // Hanya nama kelas pengecualian yang disimpan/ditampilkan:
         // pesan pengecualian bisa memuat potongan masukan pengguna.
@@ -1163,6 +1144,7 @@ public class MainActivity extends Activity {
         accountIndex = Math.max(0, Math.min(accountCount - 1,
             prefs.getInt("acct_active", 0)));
         balanceHidden = prefs.getBoolean("hide_balance", false);
+        newsExpanded = prefs.getBoolean("news_expanded", false);
         buildUi();
         String lastCrash = prefs.getString("last_crash", null);
         if (lastCrash != null) {
@@ -1183,7 +1165,7 @@ public class MainActivity extends Activity {
         scroll.setBackground(bgGrad);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(40), dp(20), dp(132));
+        root.setPadding(dp(20), dp(40), dp(20), dp(96));
         mainScroll = scroll;
         scroll.addView(root);
 
@@ -1342,16 +1324,47 @@ public class MainActivity extends Activity {
         newsCard.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams newsLp = new LinearLayout.LayoutParams(-1, -2);
         newsLp.setMargins(0, dp(48), 0, dp(8)); newsCard.setLayoutParams(newsLp);
-        newsCard.addView(text(I18n.t("crypto_news"), 20, INK, true));
+        LinearLayout newsHead = row();
+        newsHead.setMinimumHeight(dp(52));
+        TextView newsTitle = text(I18n.t("crypto_news"), 20, INK, true);
+        newsHead.addView(newsTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView newsChevron = text("\u2304", 22, GOLD, true);
+        newsChevron.setGravity(Gravity.CENTER);
+        newsChevron.setRotation(newsExpanded ? 180f : 0f);
+        newsHead.addView(newsChevron, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        newsHead.setContentDescription(I18n.t(newsExpanded ? "collapse_news" : "expand_news"));
+        newsCard.addView(newsHead);
+        LinearLayout newsBody = new LinearLayout(this);
+        newsBody.setOrientation(LinearLayout.VERTICAL);
         TextView newsSub = text(I18n.t("news_subtitle"), 13, MUTED, false);
         newsSub.setPadding(0, dp(8), 0, dp(10));
-        newsCard.addView(newsSub);
+        newsBody.addView(newsSub);
         newsBox = new LinearLayout(this);
         newsBox.setOrientation(LinearLayout.VERTICAL);
         TextView newsLoading = text(I18n.t("loading_news"), 13, MUTED, false);
         newsLoading.setPadding(0, dp(14), 0, dp(14));
         newsBox.addView(newsLoading);
-        newsCard.addView(newsBox);
+        newsBody.addView(newsBox);
+        newsBody.setVisibility(newsExpanded
+            ? android.view.View.VISIBLE : android.view.View.GONE);
+        newsCard.addView(newsBody);
+        newsHead.setOnClickListener(v -> {
+            newsExpanded = !newsExpanded;
+            prefs.edit().putBoolean("news_expanded", newsExpanded).apply();
+            newsChevron.animate().rotation(newsExpanded ? 180f : 0f)
+                .setDuration(220).start();
+            newsHead.setContentDescription(
+                I18n.t(newsExpanded ? "collapse_news" : "expand_news"));
+            if (newsExpanded) {
+                newsBody.setAlpha(0f);
+                newsBody.setVisibility(android.view.View.VISIBLE);
+                newsBody.animate().alpha(1f).setDuration(220).start();
+            } else {
+                newsBody.animate().alpha(0f).setDuration(160)
+                    .withEndAction(() -> newsBody.setVisibility(
+                        android.view.View.GONE)).start();
+            }
+        });
         root.addView(newsCard);
         loadNews();
 
@@ -1384,6 +1397,19 @@ public class MainActivity extends Activity {
         paste.setPadding(dp(16), dp(13), dp(16), dp(13));
         toRow.addView(paste);
         sendCard.addView(toRow);
+        TextView sendHint = text(I18n.t("send_check_hint"), 12, MUTED, false);
+        sendHint.setPadding(0, dp(8), 0, 0);
+        sendHint.setLineSpacing(dp(2), 1.1f);
+        sendCard.addView(sendHint);
+        addrCheck = text("", 13, MUTED, false);
+        addrCheck.setPadding(0, dp(8), 0, 0);
+        addrCheck.setLineSpacing(dp(2), 1.15f);
+        sendCard.addView(addrCheck);
+        toView.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+            public void onTextChanged(CharSequence c, int a, int b, int d) {}
+            public void afterTextChanged(android.text.Editable e) { updateAddrCheck(); }
+        });
         LinearLayout contactRow = row();
         TextView pickContact = text(I18n.t("pick_from_contacts"), 14, GOLD, true);
         pickContact.setPadding(0, dp(12), dp(20), dp(12));
@@ -1398,15 +1424,24 @@ public class MainActivity extends Activity {
         contactRow.addView(saveContact);
         sendCard.addView(contactRow);
         paste.setOnClickListener(v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
-                CharSequence t = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
-                if (t != null && !t.toString().trim().isEmpty()
-                        && t.toString().trim().length() <= 64) {
-                    toView.setText(t.toString().trim());
-                    setSendStatus(I18n.t("clipboard_inserted"));
-                } else setSendStatus(I18n.t("clipboard_empty"));
-            } else setSendStatus(I18n.t("clipboard_empty"));
+            String clip = clipboardText();
+            if (clip == null || clip.trim().isEmpty()) {
+                setSendStatus(I18n.t("clipboard_empty")); return;
+            }
+            // Anti clipboard hijack + alamat salah: hanya alamat CT sah
+            // (atau permintaan chinesetahil:...?amount=) yang dimasukkan.
+            // Isi papan klip lain ditolak seluruhnya, tidak pernah
+            // dimasukkan sebagian ke formulir.
+            SendGuard.Request payReq = SendGuard.parse(clip);
+            if (payReq == null) { setSendStatus(I18n.t("addr_invalid_paste")); return; }
+            pastedAddress = payReq.address;
+            addrSourceNote = I18n.t("addr_source_paste");
+            toView.setText(payReq.address);
+            if (payReq.amountLi > 0)
+                amountView.setText((payReq.amountLi / 1000) + "."
+                    + String.format("%03d", payReq.amountLi % 1000));
+            updateAddrCheck();
+            setSendStatus(I18n.t(payReq.amountLi > 0 ? "qr_amount_inserted" : "clipboard_inserted"));
         });
         LinearLayout amtHead = row();
         TextView amtLabel = text(I18n.t("amount"), 13, MUTED, false);
@@ -1426,10 +1461,27 @@ public class MainActivity extends Activity {
         amountView.setMinHeight(dp(56));
         if (!draftAmount.isEmpty()) amountView.setText(draftAmount);
         sendCard.addView(amountView);
+        // Biaya jaringan tegak dan jelas di bawah jumlah: fee tier
+        // mempool terakhir plus total dibayar (jumlah + fee).
+        feeView = text("", 13, MUTED, false);
+        feeView.setPadding(0, dp(10), 0, 0);
+        feeView.setLineSpacing(dp(2), 1.15f);
+        sendCard.addView(feeView);
+        amountView.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+            public void onTextChanged(CharSequence c, int a, int b, int d) {}
+            public void afterTextChanged(android.text.Editable e) { updateFeeLine(); }
+        });
+        updateFeeLine();
         maxBtn.setOnClickListener(v -> {
             if (address == null) return;
-            long b = balance();
-            amountView.setText((b / 1000) + "." + String.format("%03d", b % 1000));
+            // Maks = saldo matang dikurangi fee, agar total dibayar
+            // (jumlah + fee) tidak pernah melebihi saldo matang.
+            long max = Fee.maxAmountLi(balance(), recommendedFeeLi);
+            amountView.setText(fmtPlainLi(max));
+            if (max <= 0)
+                setSendStatus(I18n.t("insufficient_balance_fee",
+                    fmtCT(recommendedFeeLi), fmtCT(recommendedFeeLi)));
         });
         Button scan = pill(I18n.t("scan_qr_address"), Color.rgb(34, 35, 40), INK);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
@@ -1533,6 +1585,20 @@ public class MainActivity extends Activity {
         watchRow.addView(text("›", 22, MUTED, false));
         watchRow.setOnClickListener(v -> watchOnlyMenu());
         secCard.addView(watchRow);
+        LinearLayout acctRow = row();
+        acctRow.setPadding(0, dp(12), 0, dp(8));
+        acctRow.setMinimumHeight(dp(60));
+        acctRow.addView(new IconView("contact", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        LinearLayout acctText = new LinearLayout(this);
+        acctText.setOrientation(LinearLayout.VERTICAL);
+        acctText.setPadding(dp(14), 0, 0, 0);
+        acctText.addView(text(I18n.t("accounts_title"), 15, INK, true));
+        acctText.addView(text(I18n.t("accounts_sub"), 13, MUTED, false));
+        acctRow.addView(acctText, new LinearLayout.LayoutParams(0, -2, 1f));
+        acctRow.addView(text("›", 22, MUTED, false));
+        acctRow.setContentDescription(I18n.t("accounts_title"));
+        acctRow.setOnClickListener(v -> accountMenu());
+        secCard.addView(acctRow);
         LinearLayout langRow = row();
         langRow.setPadding(0, dp(12), 0, dp(8));
         langRow.setMinimumHeight(dp(60));
@@ -1577,21 +1643,21 @@ public class MainActivity extends Activity {
         GradientDrawable navGlass = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{Color.argb(222, 52, 52, 58), Color.argb(205, 30, 30, 36),
                       Color.argb(215, 20, 20, 24)});
-        navGlass.setCornerRadius(dp(34));
+        navGlass.setCornerRadius(dp(26));
         navGlass.setStroke(1, Color.argb(120, 255, 255, 255));
         navBar.setBackground(navGlass);
-        navBar.setElevation(dp(18));
-        navBar.setPadding(dp(10), dp(10), dp(10), dp(10));
+        navBar.setElevation(dp(10));
+        navBar.setPadding(dp(6), dp(6), dp(6), dp(6));
         // Penanda kaca cair di belakang ikon: gradasi emas tembus cahaya,
         // tepi cahaya putih, sudut sangat membulat seperti tetes air.
         navIndicator = new android.view.View(this);
         GradientDrawable drop = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{Color.argb(120, 255, 226, 140), Color.argb(72, 212, 175, 55),
                       Color.argb(46, 212, 175, 55)});
-        drop.setCornerRadius(dp(28));
+        drop.setCornerRadius(dp(21));
         drop.setStroke(1, Color.argb(150, 255, 240, 190));
         navIndicator.setBackground(drop);
-        navBar.addView(navIndicator, new android.widget.FrameLayout.LayoutParams(dp(60), dp(56)));
+        navBar.addView(navIndicator, new android.widget.FrameLayout.LayoutParams(dp(56), dp(44)));
         LinearLayout nav = row();
         String[][] navDef = {{"home", I18n.t("home")}, {"send", I18n.t("send")}, {"receive", I18n.t("receive")}, {"history", I18n.t("history")}};
         final Runnable[] navAction = new Runnable[4];
@@ -1599,13 +1665,13 @@ public class MainActivity extends Activity {
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
-            item.setPadding(0, dp(7), 0, dp(7));
-            item.setMinimumHeight(dp(56));
+            item.setPadding(0, dp(4), 0, dp(4));
+            item.setMinimumHeight(dp(48));
             item.setContentDescription(navDef[i][1]);
             navIcons[i] = new IconView(navDef[i][0], i == 0 ? GOLD : MUTED);
-            item.addView(navIcons[i], new LinearLayout.LayoutParams(dp(22), dp(22)));
-            TextView nl = text(navDef[i][1], 12, i == 0 ? GOLD : MUTED, i == 0);
-            nl.setPadding(0, dp(4), 0, 0);
+            item.addView(navIcons[i], new LinearLayout.LayoutParams(dp(20), dp(20)));
+            TextView nl = text(navDef[i][1], 11, i == 0 ? GOLD : MUTED, i == 0);
+            nl.setPadding(0, dp(2), 0, 0);
             navLabels[i] = nl;
             item.addView(nl);
             final int idx = i;
@@ -1677,7 +1743,7 @@ public class MainActivity extends Activity {
         selectNav(0);
         android.widget.FrameLayout.LayoutParams nlp =
             new android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        nlp.setMargins(dp(12), 0, dp(12), dp(16));
+        nlp.setMargins(dp(18), 0, dp(18), dp(12));
         frame.addView(navBar, nlp);
         setContentView(frame);
 
@@ -1719,22 +1785,56 @@ public class MainActivity extends Activity {
             long amt = Amount.parseLi(amountView.getText().toString());
             if (amt < 0) { setSendStatus(I18n.t("amount_invalid")); return; }
             if (!Crypto.validAddress(to)) { setSendStatus(I18n.t("destination_invalid")); return; }
-            if (amt <= 0 || amt > balance()) {
-                setSendStatus(immatureBalance() > 0
-                        ? I18n.t("insufficient_mature", balanceHidden ? "****** CT" : fmtCT(immatureBalance()))
-                        : I18n.t("insufficient_balance"));
+            // Saldo matang harus menutup jumlah + biaya jaringan.
+            // Jumlah yang diterima penerima tetap amt utuh.
+            final long fee = recommendedFeeLi;
+            if (!Fee.canAfford(balance(), amt, fee)) {
+                String msg = I18n.t("insufficient_balance_fee",
+                    fmtCT(fee), fmtCT(amt + fee));
+                if (immatureBalance() > 0)
+                    msg += " " + I18n.t("insufficient_mature",
+                        balanceHidden ? "****** CT" : fmtCT(immatureBalance()));
+                setSendStatus(msg);
                 return;
+            }
+            // Anti clipboard hijack: alamat hasil tempel yang masih sama
+            // dengan isi formulir, tetapi papan klip sekarang berisi
+            // alamat sah lain = salinan diganti aplikasi lain. Batalkan.
+            if (pastedAddress != null && pastedAddress.equals(to)
+                    && SendGuard.clipboardHijacked(pastedAddress, clipboardText())) {
+                pastedAddress = null; addrSourceNote = "";
+                dlg().setTitle(I18n.t("clipboard_changed_title"))
+                    .setMessage(I18n.t("clipboard_changed_msg"))
+                    .setPositiveButton(I18n.t("close"), null).show();
+                return;
+            }
+            StringBuilder note = new StringBuilder();
+            String cname = contactNameFor(to);
+            if (cname != null) note.append(I18n.t("addr_source_contact", cname));
+            else if (!addrSourceNote.isEmpty()) note.append(addrSourceNote);
+            String similar = similarKnown(to);
+            if (similar != null) {
+                if (note.length() > 0) note.append("\n\n");
+                note.append(I18n.t("addr_similar_warn", similar));
+            }
+            if (to.equals(address)) {
+                if (note.length() > 0) note.append("\n\n");
+                note.append(I18n.t("self_send_warn"));
             }
             dlg()
                 .setTitle(I18n.t("confirm_send"))
-                .setMessage(I18n.t("confirm_send_msg", (amt / 1000) + "." + String.format("%03d", amt % 1000), to))
-                .setPositiveButton(I18n.t("yes_send"), (d, w) -> doSend(to, amt, send))
+                .setMessage(I18n.t("confirm_send_full",
+                    fmtPlainLi(amt), String.valueOf(amt),
+                    fmtPlainLi(fee), String.valueOf(fee),
+                    fmtPlainLi(amt + fee), String.valueOf(amt + fee),
+                    SendGuard.grouped(to), note.toString()))
+                .setPositiveButton(I18n.t("yes_send"), (d, w) -> doSend(to, amt, fee, send))
                 .setNegativeButton(I18n.t("cancel"), null)
                 .show();
         });
         keyRow.setOnClickListener(v -> {
             if (priv == null) { statusView.setText(I18n.t("wait_wallet")); return; }
-            requirePassword(() -> dlg().setTitle(I18n.t("copy_private_key_title"))
+            requirePassword(() -> secureDlg().setTitle(I18n.t("copy_private_key_title"))
                 .setMessage(I18n.t("copy_private_key_msg"))
                 .setPositiveButton(I18n.t("yes_copy"), (d, w) ->
                     copySensitive(String.format("%064x", priv), I18n.t("private_key_copied")))
@@ -1752,9 +1852,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < items.length; i++)
             items[i] = (I18n.CODES[i].equals(I18n.getLang()) ? "✓ " : "")
                 + I18n.nativeName(I18n.CODES[i]);
-        dlg().setTitle(I18n.t("language"))
-            .setMessage(I18n.t("language_msg"))
-            .setItems(items, (d, w) -> {
+        choiceDialog(I18n.t("language"), I18n.t("language_msg"), items, w -> {
                 String code = I18n.CODES[w];
                 if (code.equals(I18n.getLang())) return;
                 if (toView != null) draftTo = toView.getText().toString();
@@ -1763,29 +1861,116 @@ public class MainActivity extends Activity {
                 I18n.setLang(code);
                 closeNewsReader();
                 buildUi();
-            })
-            .setNegativeButton(I18n.t("cancel"), null).show();
+            });
     }
-    void doSend(String to, long amt, Button send) {
-            long nonce = nextNonce();
-            String body = address + ">" + to + ":" + amt + ":" + nonce + ":," + ":" + pub;
-            byte[] digest = unhex(txid(body));
-            String[] sig = Crypto.sign(priv, digest);
-            if (!Crypto.verify(pub, digest, sig[0], sig[1])) { setSendStatus(I18n.t("tx_sign_failed")); return; }
-            String tx = address + ">" + to + ":" + amt + ":" + nonce + ":" + sig[0] + "," + sig[1] + ":" + pub;
+    String clipboardText() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence t = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                return t == null ? null : t.toString();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+    // Nama kontak untuk alamat ini, atau null. Kontak dimuat ulang dari
+    // prefs agar selalu mutakhir sesudah tambah/hapus kontak.
+    String contactNameFor(String addr) {
+        try {
+            Contacts c = Contacts.parse(prefs.getString("contacts", null));
+            for (Contacts.Entry e : c.all()) if (e.address.equals(addr)) return e.name;
+        } catch (Exception ignored) {}
+        return null;
+    }
+    // Alamat dikenal yang mirip berbahaya (awal+akhir sama, beda alamat)
+    // dari kontak dan riwayat rantai: pola address poisoning.
+    String similarKnown(String addr) {
+        try {
+            Contacts c = Contacts.parse(prefs.getString("contacts", null));
+            for (Contacts.Entry e : c.all())
+                if (SendGuard.looksSimilar(addr, e.address)) return e.name + " (" + shortAddr(e.address) + ")";
+        } catch (Exception ignored) {}
+        for (String[] b : blocks) {
+            if (b.length < 5 || b[4] == null) continue;
+            for (String tx : b[4].split(";", -1)) {
+                String[] f = tx.split("[:>]", -1);
+                if (f.length < 2) continue;
+                for (String known : new String[]{f[0], f[1]})
+                    if (Crypto.validAddress(known) && SendGuard.looksSimilar(addr, known))
+                        return shortAddr(known);
+            }
+        }
+        return null;
+    }
+    // Baris pemeriksaan langsung di bawah alamat: checksum, alamat
+    // berkelompok 4-4, sumber, dan peringatan mirip/ke diri sendiri.
+    void updateAddrCheck() {
+        if (addrCheck == null || toView == null) return;
+        String to = toView.getText().toString().trim();
+        if (to.isEmpty()) { addrCheck.setText(""); return; }
+        if (!Crypto.validAddress(to)) {
+            addrCheck.setTextColor(Color.rgb(255, 150, 120));
+            addrCheck.setText(I18n.t("addr_checksum_bad"));
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(I18n.t("addr_checksum_ok")).append("\n").append(SendGuard.grouped(to));
+        String name = contactNameFor(to);
+        if (name != null) sb.append("\n").append(I18n.t("addr_source_contact", name));
+        else if (!addrSourceNote.isEmpty()) sb.append("\n").append(addrSourceNote);
+        String similar = similarKnown(to);
+        if (similar != null) sb.append("\n").append(I18n.t("addr_similar_warn", similar));
+        if (to.equals(address)) sb.append("\n").append(I18n.t("self_send_warn"));
+        addrCheck.setTextColor(similar != null ? Color.rgb(255, 150, 120) : MUTED);
+        addrCheck.setText(sb.toString());
+    }
+    void doSend(String to, long amt, long fee, Button send) {
             send.setEnabled(false); setSendStatus(I18n.t("sending_node"));
             new Thread(() -> {
               try {
-                String[] f = tx.split("[:>]", -1);
-                String json = "{\"sender\":\"" + f[0] + "\",\"recipient\":\"" + f[1] + "\",\"amount\":" + f[2]
-                    + ",\"nonce\":" + f[3] + ",\"pubkey\":\"" + f[5] + "\",\"sig\":[\"" + f[4].split(",")[0]
-                    + "\",\"" + f[4].split(",")[1] + "\"],\"txid\":\"" + txid(tx) + "\"}";
                 boolean ok;
+                long nonce = nextNonce();
                 try (P2pClient peer = P2pClient.seed()) {
                     long myHeight = blocks.isEmpty() ? 0 : blocks.size() - 1;
                     String myTip = blocks.isEmpty() ? ZERO64 : blocks.get(blocks.size() - 1)[2];
                     peer.connect(myHeight, myTip);
-                    ok = peer.sendTx(json, txid(tx));
+                    // Periksa tier fee mempool sesaat sebelum kirim:
+                    // node menolak tx di bawah tier saat itu. Bila
+                    // tier naik di atas yang sudah dikonfirmasi
+                    // pengguna, batalkan dan minta konfirmasi ulang
+                    // dengan total terbaru; fee tidak pernah dinaikkan
+                    // diam-diam di atas persetujuan pengguna.
+                    java.util.List<Object> mempool = peer.getMempool();
+                    mempoolSize = mempool.size();
+                    recommendedFeeLi = Fee.recommendedFeeLi(mempoolSize);
+                    if (recommendedFeeLi > fee) {
+                        long newFee = recommendedFeeLi;
+                        runOnUiThread(() -> {
+                            send.setEnabled(true);
+                            setSendStatus(I18n.t("fee_changed", fmtCT(newFee)));
+                            updateFeeLine();
+                        });
+                        return;
+                    }
+                    // Tanda tangan atas tx_digest yang memuat fee
+                    // (RFC6979 low-S, sama seperti sebelumnya).
+                    byte[] digest = Fee.txDigest(address, to, amt, fee, nonce, pub);
+                    String[] sig = Crypto.sign(priv, digest);
+                    if (!Crypto.verify(pub, digest, sig[0], sig[1])) {
+                        runOnUiThread(() -> {
+                            send.setEnabled(true);
+                            setSendStatus(I18n.t("tx_sign_failed"));
+                        });
+                        return;
+                    }
+                    String txid = Crypto.hex(digest);
+                    String json = "{\"sender\":\"" + address
+                        + "\",\"recipient\":\"" + to
+                        + "\",\"amount\":" + amt + ",\"fee\":" + fee
+                        + ",\"nonce\":" + nonce + ",\"pubkey\":\"" + pub
+                        + "\",\"sig\":[\"" + sig[0] + "\",\"" + sig[1]
+                        + "\"],\"txid\":\"" + txid + "\"}";
+                    ok = peer.sendTx(json, txid);
                 }
                 if (ok) pendingNonce = Math.max(pendingNonce, nonce + 1);
                 runOnUiThread(() -> { send.setEnabled(true); setSendStatus(ok ? I18n.t("tx_mempool") : I18n.t("tx_rejected")); refresh(); });
@@ -1895,6 +2080,10 @@ public class MainActivity extends Activity {
         return g;
     }
     AlertDialog authDialogRef;
+    // Aksi aman saat tombol Batal dialog kata sandi ditekan. Diisi
+    // pemanggil yang dialognya wajib (buka/buat/migrasi) agar batal
+    // kembali tanpa mengubah data; dialog lain cukup tertutup.
+    Runnable authOnCancel;
     void showAuthDialog(String title, String message, String[] labels,
                         EditText[] inputs, boolean pinDots, EditText strengthInput,
                         String primaryLabel, boolean cancelable,
@@ -2110,7 +2299,7 @@ public class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.addView(card, new ScrollView.LayoutParams(-1, -2));
 
-        AlertDialog dialog = dlg().setView(scroll).setCancelable(cancelable).create();
+        AlertDialog dialog = secureDlg().setView(scroll).setCancelable(cancelable).create();
         authDialogRef = dialog;
         Runnable submit = () -> {
             String err = action.run();
@@ -2142,18 +2331,35 @@ public class MainActivity extends Activity {
                 return false;
             });
         }
-        if (cancelable) {
+        // Tombol Batal SELALU tampil jelas di semua dialog kata sandi,
+        // termasuk yang tidak bisa ditutup lewat tombol kembali/ketuk
+        // luar. Batal tidak pernah menjalankan aksi utama dan tidak
+        // mengubah data; pemanggil wajib mengisi authOnCancel bila
+        // perlu pesan/kembali yang aman.
+        {
             Button cancel = new Button(this);
             cancel.setText(I18n.t("cancel"));
             cancel.setAllCaps(false);
-            cancel.setTextSize(15);
-            cancel.setTextColor(MUTED);
-            cancel.setBackground(solid(Color.TRANSPARENT, dp(24)));
-            cancel.setMinHeight(dp(52));
+            cancel.setTextSize(16);
+            cancel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            cancel.setTextColor(INK);
+            GradientDrawable cancelBg = new GradientDrawable();
+            cancelBg.setColor(Color.argb(38, 255, 255, 255));
+            cancelBg.setCornerRadius(dp(28));
+            cancelBg.setStroke(1, Color.argb(150, 255, 255, 255));
+            cancel.setBackground(cancelBg);
+            cancel.setMinHeight(dp(56));
             cancel.setStateListAnimator(null);
-            cancel.setOnClickListener(v -> dialog.dismiss());
+            cancel.setContentDescription(I18n.t("cancel"));
+            final Runnable onCancel = authOnCancel;
+            authOnCancel = null;
+            cancel.setOnClickListener(v -> {
+                dialog.dismiss();
+                if (onCancel != null) onCancel.run();
+                else statusView.setText(I18n.t("cancelled_no_change"));
+            });
             LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(-1, -2);
-            cancelLp.setMargins(0, dp(6), 0, 0);
+            cancelLp.setMargins(0, dp(12), 0, 0);
             card.addView(cancel, cancelLp);
         }
         dialog.show();
@@ -2207,8 +2413,9 @@ public class MainActivity extends Activity {
         if (enc == null) { createPasswordDialog(); return; }
         boolean pwMode = passwordMode();
         EditText input = secretInput(pwMode ? "••••••••" : "••••••", !pwMode);
+        authOnCancel = () -> { statusView.setText(I18n.t("cancelled_still_locked")); finish(); };
         showAuthDialog(
-            I18n.t("welcome_back"),
+            I18n.t("login_wallet"),
             I18n.t(pwMode ? "unlock_password_msg" : "unlock_old_pin_msg"),
             new String[]{I18n.t(pwMode ? "wallet_password" : "old_pin_hint")},
             new EditText[]{input},
@@ -2228,6 +2435,7 @@ public class MainActivity extends Activity {
     void createPasswordDialog() {
         EditText pw = secretInput("••••••••", false);
         EditText confirm = secretInput("••••••••", false);
+        authOnCancel = () -> { statusView.setText(I18n.t("cancelled_still_locked")); finish(); };
         showAuthDialog(I18n.t("create_wallet_password"), I18n.t("create_password_msg"),
             new String[]{I18n.t("new_password_label"), I18n.t("repeat_password")},
             new EditText[]{pw, confirm},
@@ -2250,6 +2458,7 @@ public class MainActivity extends Activity {
     void migrateToPasswordDialog(String oldPin, String initialError) {
         EditText pw = secretInput("••••••••", false);
         EditText confirm = secretInput("••••••••", false);
+        authOnCancel = () -> { priv = null; sessionPin = null; recreate(); };
         showAuthDialog(I18n.t("pin_to_password_title"), I18n.t("pin_to_password_msg"),
             new String[]{I18n.t("new_password_label"), I18n.t("repeat_password")},
             new EditText[]{pw, confirm},
@@ -2345,12 +2554,12 @@ public class MainActivity extends Activity {
                 shortAddr(all.get(i).address),
                 balanceHidden ? "****** CT" : fmtCT(balanceOf(all.get(i).address)));
         items[all.size()] = I18n.t("add_watch_address");
-        dlg().setTitle(I18n.t("watch_address"))
-            .setMessage(I18n.t("watch_menu_msg") + (all.isEmpty() ? I18n.t("watch_none_suffix") : ""))
-            .setItems(items, (d, w) -> {
+        choiceDialog(I18n.t("watch_address"),
+            I18n.t("watch_menu_msg") + (all.isEmpty() ? I18n.t("watch_none_suffix") : ""),
+            items, w -> {
                 if (w == all.size()) { addWatchOnlyDialog(); return; }
                 watchOnlyDetail(all.get(w));
-            }).show();
+            });
     }
     void addWatchOnlyDialog() {
         LinearLayout form = new LinearLayout(this);
@@ -2393,18 +2602,20 @@ public class MainActivity extends Activity {
             sb.append("\n").append(balanceHidden ? "****** CT"
                     : (h.incoming ? "+" : "−") + fmtCT(h.amount))
               .append(" · ").append(h.title).append(" · ").append(I18n.t("block_n", h.block));
+            if (h.fee > 0)
+                sb.append(" · ").append(I18n.t("history_fee",
+                    balanceHidden ? "****** CT" : fmtCT(h.fee)));
             if (!h.other.equals("COINBASE"))
                 sb.append(I18n.t(h.incoming ? "from_addr" : "to_addr", shortAddr(h.other)));
         }
-        dlg().setTitle(I18n.t("watch_mode_title", e.name))
-            .setMessage(sb.toString())
-            .setItems(new String[]{I18n.t("copy_address"), I18n.t("delete_watch")}, (d, w) -> {
+        choiceDialog(I18n.t("watch_mode_title", e.name), sb.toString(),
+            new String[]{I18n.t("copy_address"), I18n.t("delete_watch")}, w -> {
                 if (w == 0) copy("CT", e.address, I18n.t("watch_address_copied"));
                 else {
                     watchOnly.remove(e.address); saveWatchOnly();
                     statusView.setText(I18n.t("watch_deleted", e.name));
                 }
-            }).show();
+            });
     }
     long pausedAt = 0;
     @Override protected void onPause() { super.onPause(); pausedAt = System.currentTimeMillis(); }
@@ -2463,17 +2674,16 @@ public class MainActivity extends Activity {
         for (int i = 0; i < all.size(); i++)
             items[i] = all.get(i).name + "  ·  " + shortAddr(all.get(i).address);
         items[all.size()] = I18n.t("add_contact_item");
-        dlg().setTitle(I18n.t("contacts_title"))
-            .setMessage(all.isEmpty() ? I18n.t("no_contacts_msg") : null)
-            .setItems(items, (d, w) -> {
+        choiceDialog(I18n.t("contacts_title"),
+            all.isEmpty() ? I18n.t("no_contacts_msg") : null, items, w -> {
                 if (w == all.size()) { addContactDialog(""); return; }
                 Contacts.Entry e = all.get(w);
-                dlg().setTitle(e.name)
-                    .setMessage(e.address)
-                    .setItems(new String[]{I18n.t("send_to_contact"), I18n.t("copy_address"), I18n.t("delete_contact")},
-                        (d2, w2) -> {
+                choiceDialog(e.name, e.address,
+                    new String[]{I18n.t("send_to_contact"), I18n.t("copy_address"), I18n.t("delete_contact")},
+                        w2 -> {
                             if (w2 == 0) {
-                                toView.setText(e.address);
+                                pastedAddress = null; addrSourceNote = I18n.t("addr_source_contact", e.name);
+                                    toView.setText(e.address); updateAddrCheck();
                                 if (sendCardBox != null) {
                                     sendCardBox.setVisibility(android.view.View.VISIBLE);
                                     if (mainScroll != null) mainScroll.post(() ->
@@ -2486,8 +2696,8 @@ public class MainActivity extends Activity {
                                 contacts.remove(e.address); saveContacts();
                                 statusView.setText(I18n.t("contact_deleted", e.name));
                             }
-                        }).show();
-            }).show();
+                        });
+            });
     }
     void pickContact() {
         List<Contacts.Entry> all = contacts.all();
@@ -2498,11 +2708,11 @@ public class MainActivity extends Activity {
         String[] items = new String[all.size()];
         for (int i = 0; i < all.size(); i++)
             items[i] = all.get(i).name + "  ·  " + shortAddr(all.get(i).address);
-        dlg().setTitle(I18n.t("choose_contact"))
-            .setItems(items, (d, w) -> {
-                toView.setText(all.get(w).address);
+        choiceDialog(I18n.t("choose_contact"), null, items, w -> {
+                pastedAddress = null; addrSourceNote = I18n.t("addr_source_contact", all.get(w).name);
+                    toView.setText(all.get(w).address); updateAddrCheck();
                 statusView.setText(I18n.t("address_inserted_name", all.get(w).name));
-            }).show();
+            });
     }
     void addContactDialog(String prefillAddress) {
         LinearLayout form = new LinearLayout(this);
@@ -2530,7 +2740,8 @@ public class MainActivity extends Activity {
             dlg().setTitle(I18n.t("multi_account"))
                 .setMessage(I18n.t("multi_account_msg"))
                 .setPositiveButton(I18n.t("go_seed_menu"), (d, w) -> seedMenu())
-                .setNegativeButton(I18n.t("close"), null).show();
+                .setNegativeButton(I18n.t("cancel"),
+                    (d, w) -> statusView.setText(I18n.t("cancelled_no_change"))).show();
             return;
         }
         statusView.setText(I18n.t("loading_accounts"));
@@ -2557,9 +2768,8 @@ public class MainActivity extends Activity {
                         + (balanceHidden ? "****** CT" : fmtCT(balanceOf(addrs[i])));
                 if (canAdd) items[accountCount] = I18n.t("new_account_item");
                 statusView.setText("");
-                dlg().setTitle(I18n.t("choose_account"))
-                    .setMessage(I18n.t("choose_account_msg"))
-                    .setItems(items, (d, w) -> {
+                choiceDialog(I18n.t("choose_account"),
+                    I18n.t("choose_account_msg"), items, w -> {
                         if (canAdd && w == accountCount) {
                             accountCount++;
                             prefs.edit().putInt("acct_count", accountCount).apply();
@@ -2567,7 +2777,7 @@ public class MainActivity extends Activity {
                         } else if (w != accountIndex) {
                             switchAccount(w);
                         }
-                    }).show();
+                    });
             });
         }).start();
     }
@@ -2715,13 +2925,33 @@ public class MainActivity extends Activity {
         toggle.setGravity(Gravity.CENTER);
         toggle.setPadding(0, dp(16), 0, dp(8));
         toggle.setMinHeight(dp(52));
+        // Menyalin hanya sesudah kata sandi ulang (requirePassword
+        // sebelum layar ini), peringatan di atas, dan frasa benar-benar
+        // ditampilkan. Dialog konfirmasi kedua menjelaskan risiko papan
+        // klip; salinan memakai jalur sensitif yang sama seperti kunci
+        // privat (tanda sensitif Android 13+, hapus otomatis 60 detik).
+        Button copySeed = pill(I18n.t("copy_seed"), Color.rgb(34, 35, 40), GOLD);
+        copySeed.setContentDescription(I18n.t("copy_seed"));
+        copySeed.setEnabled(false);
+        copySeed.setAlpha(0.45f);
+        copySeed.setOnClickListener(v -> secureDlg()
+            .setTitle(I18n.t("copy_seed_title"))
+            .setMessage(I18n.t("copy_seed_msg"))
+            .setPositiveButton(I18n.t("yes_copy"), (d, w) ->
+                copySensitive(String.join(" ", words), I18n.t("seed_copied")))
+            .setNegativeButton(I18n.t("cancel"), null).show());
         toggle.setOnClickListener(v -> {
             revealed[0] = !revealed[0];
             for (int i = 0; i < words.length; i++)
                 wordViews[i].setText(revealed[0] ? words[i] : "••••••");
             toggle.setText(I18n.t(revealed[0] ? "hide_seed" : "reveal_seed"));
+            copySeed.setEnabled(revealed[0]);
+            copySeed.setAlpha(revealed[0] ? 1f : 0.45f);
         });
         box.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(-1, -2);
+        copyLp.setMargins(0, dp(4), 0, dp(8));
+        box.addView(copySeed, copyLp);
         return box;
     }
     void seedMenu() {
@@ -2871,9 +3101,12 @@ public class MainActivity extends Activity {
             });
         }).start();
     }
-    void showQr() {
+    void showQr() { showQr(-1); }
+    void showQr(long amountLi) {
         try {
-            BitMatrix matrix = new QRCodeWriter().encode(address, BarcodeFormat.QR_CODE, 640, 640);
+            String uri = SendGuard.paymentUri(address, amountLi);
+            if (uri == null) { statusView.setText(I18n.t("amount_invalid")); return; }
+            BitMatrix matrix = new QRCodeWriter().encode(uri, BarcodeFormat.QR_CODE, 640, 640);
             Bitmap bmp = Bitmap.createBitmap(640, 640, Bitmap.Config.RGB_565);
             for (int x = 0; x < 640; x++) for (int y = 0; y < 640; y++)
                 bmp.setPixel(x, y, matrix.get(x, y) ? Color.BLACK : Color.WHITE);
@@ -2883,11 +3116,31 @@ public class MainActivity extends Activity {
             img.setBackgroundColor(Color.WHITE);
             img.setContentDescription(I18n.t("qr_desc"));
             img.setAdjustViewBounds(true);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.addView(img);
+            EditText amtIn = dialogInput(I18n.t("receive_amount_hint"));
+            amtIn.setInputType(8194);
+            if (amountLi > 0) amtIn.setText((amountLi / 1000) + "."
+                + String.format("%03d", amountLi % 1000));
+            formField(box, amtIn);
+            String msg = amountLi > 0
+                ? I18n.t("receive_qr_amount_msg",
+                    (amountLi / 1000) + "." + String.format("%03d", amountLi % 1000),
+                    SendGuard.grouped(address))
+                : I18n.t("receive_qr_msg", SendGuard.grouped(address));
             dlg()
                 .setTitle(I18n.t("receive_ct"))
-                .setMessage(I18n.t("receive_qr_msg", address))
-                .setView(img)
+                .setMessage(msg)
+                .setView(box)
                 .setPositiveButton(I18n.t("copy_address"), (d, w) -> copy("CT", address, I18n.t("address_copied")))
+                .setNeutralButton(I18n.t("receive_make_qr"), (d, w) -> {
+                    String t = amtIn.getText().toString().trim();
+                    if (t.isEmpty()) { showQr(-1); return; }
+                    long a = Amount.parseLi(t);
+                    if (a < 0) { statusView.setText(I18n.t("amount_invalid")); showQr(-1); }
+                    else showQr(a);
+                })
                 .setNegativeButton(I18n.t("close"), null)
                 .setOnDismissListener(d -> { if (navIndex == 2) selectNav(0); })
                 .show();
@@ -2897,15 +3150,22 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (req == 7 && res == RESULT_OK && data != null) {
             String text = data.getStringExtra("result");
-            if (text != null && Crypto.validAddress(text.trim())) {
-                toView.setText(text.trim());
+            SendGuard.Request payReq = text == null ? null : SendGuard.parse(text);
+            if (payReq != null) {
+                pastedAddress = null;
+                addrSourceNote = I18n.t("addr_source_scan");
+                toView.setText(payReq.address);
+                if (payReq.amountLi > 0 && amountView != null)
+                    amountView.setText((payReq.amountLi / 1000) + "."
+                        + String.format("%03d", payReq.amountLi % 1000));
+                updateAddrCheck();
                 if (sendCardBox != null) {
                     sendCardBox.setVisibility(android.view.View.VISIBLE);
                     if (mainScroll != null) mainScroll.post(() ->
                         mainScroll.smoothScrollTo(0, sendCardBox.getTop()));
                 }
                 selectNav(1);
-                setSendStatus(I18n.t("qr_inserted"));
+                setSendStatus(I18n.t(payReq.amountLi > 0 ? "qr_amount_inserted" : "qr_inserted"));
             } else if (text != null) {
                 setSendStatus(I18n.t("destination_invalid"));
             }
