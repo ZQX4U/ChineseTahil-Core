@@ -1,5 +1,9 @@
 # ChineseTahil Core
 
+- Situs resmi: https://zqx4u.biz.id
+- Seed node: `node.zqx4u.biz.id:8334`
+- English: [README.en.md](README.en.md)
+
 ChineseTahil Core adalah implementasi referensi jaringan ChineseTahil (CT),
 dikembangkan oleh ZQ. ChineseTahil dibuat pada tahun 2026 dan dibangun ulang
 menjadi ChineseTahil Core pada 24 Desember 2026. Hak cipta (c) 2026 ZQ dan
