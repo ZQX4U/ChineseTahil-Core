@@ -95,7 +95,9 @@ for i in $(seq 1 60); do
     cat node.log
     exit 1
   fi
-  H=$(curl -s --max-time 3 http://127.0.0.1:8333/chain | grep -o '"height":[0-9]*' | head -1 | cut -d: -f2)
+  # JSON node menulis "height": 684 (ada spasi sesudah titik dua),
+  # jadi pola harus mengizinkan spasi atau hasilnya selalu kosong.
+  H=$(curl -s --max-time 10 http://127.0.0.1:8333/chain | grep -o '"height": *[0-9]*' | head -1 | grep -o '[0-9]*$' || true)
   echo "Tinggi blok lokal: ${H:-0}"
   if [ "${H:-0}" -gt 0 ] 2>/dev/null; then break; fi
   sleep 5
