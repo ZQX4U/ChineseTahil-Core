@@ -1200,12 +1200,12 @@ static void broadcastMsg(const string& line, const string& excludeEndpoint) {
             string host = ep.substr(0, c), port = ep.substr(c + 1);
             addrinfo hints{}, *res = nullptr; hints.ai_socktype = SOCK_STREAM;
             if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0) continue;
-            int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+            int fd = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
             if (fd >= 0) {
                 timeval tv{5, 0};
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-                if (connect(fd, res->ai_addr, res->ai_addrlen) == 0
+                if (::connect(fd, res->ai_addr, res->ai_addrlen) == 0
                     && sendAll(fd, versionMsg(g_myP2pPort).dump() + "\n")) {
                     string buf; Json m;
                     if (readLineMsg(fd, buf, m) && validVersion(m)
@@ -1701,12 +1701,12 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
         return false;
     int fd = -1;
     for (addrinfo* ai = res; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) continue;
         timeval tv{10, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        if (::connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
         close(fd); fd = -1;
     }
     freeaddrinfo(res);
@@ -1775,13 +1775,13 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
     return changed;
 }
 static void serveListener(int port, bool p2p) {
-    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    int srv = ::socket(AF_INET, SOCK_STREAM, 0);
     int on = 1; setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     sockaddr_in addr{}; addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = p2p ? INADDR_ANY : htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((uint16_t)port);
-    if (srv < 0 || bind(srv, (sockaddr*)&addr, sizeof(addr)) != 0
-        || listen(srv, 16) != 0) {
+    if (srv < 0 || ::bind(srv, (sockaddr*)&addr, sizeof(addr)) != 0
+        || ::listen(srv, 16) != 0) {
         cerr << "Gagal bind port " << port << ": " << strerror(errno) << "\n" << flush;
         exit(1);  // jangan jalan setengah: API/P2P mati harus ketahuan
     }
@@ -1794,7 +1794,7 @@ static void serveListener(int port, bool p2p) {
     atomic<int> peers{0};
     while (true) {
         sockaddr_in peer{}; socklen_t plen = sizeof(peer);
-        int fd = accept(srv, (sockaddr*)&peer, &plen);
+        int fd = ::accept(srv, (sockaddr*)&peer, &plen);
         if (fd < 0) continue;
         char ipbuf[64] = {0};
         inet_ntop(AF_INET, &peer.sin_addr, ipbuf, sizeof(ipbuf));
