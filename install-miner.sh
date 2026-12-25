@@ -29,6 +29,7 @@ case "$ADDR" in
 esac
 
 echo "Memasang alat yang dibutuhkan..."
+mkdir -p /data/data/com.termux/cache/apt/archives/partial "$PREFIX/var/cache/apt/archives/partial" 2>/dev/null || true
 pkg update -y
 pkg install -y git clang openssl
 
