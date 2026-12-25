@@ -10,9 +10,7 @@ English version: [README.en.md](README.en.md)
 ## Keadaan jaringan
 
 - Node utama jaringan publik berjalan dengan implementasi **C++ murni**
-  (`cpp/`, biner `chinesetahild`). Implementasi Python di direktori ini
-  adalah implementasi referensi dan pengujian paritas, **bukan** node
-  utama jaringan publik.
+  (`cpp/`, biner `chinesetahild`).
 - Penambangan (mining) jaringan publik sedang berjalan. Blok genesis
   bersifat tetap dan imbalan blok dibayarkan kepada penambang yang
   menemukan blok yang sah.
@@ -103,15 +101,6 @@ dengan izin tertulis pemilik layanan yang digunakan.
 - Kunci privat dibuat dan disimpan terenkripsi kata sandi pada perangkat
   pengguna. Kehilangan frasa pemulihan berarti kehilangan akses atas dana
   pada alamat terkait.
-
-## Implementasi referensi Python
-
-Implementasi Python digunakan untuk pengujian paritas dan pengembangan
-spesifikasi. Implementasi ini bukan node utama jaringan publik.
-
-    python3 cli.py wallet
-    python3 cli.py balance
-    python3 cli.py validate
 
 ## Pengujian
 

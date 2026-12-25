@@ -102,15 +102,6 @@ service owner.
   device. Losing the recovery phrase means losing access to the funds
   at that address.
 
-## Python reference implementation
-
-The Python implementation is used for parity testing and specification
-development. It is not the public network's main node.
-
-    python3 cli.py wallet
-    python3 cli.py balance
-    python3 cli.py validate
-
 ## Testing
 
     python3 -m unittest discover -s tests
