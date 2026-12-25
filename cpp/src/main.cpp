@@ -1154,31 +1154,31 @@ static bool validVersion(const Json& m) {
         && h && h->type == Json::NUM && h->n >= 0
         && tip && tip->type == Json::STR && isHex(tip->s, 64);
 }
-enum MsgStatus { MSG_OK, MSG_EOF, MSG_BAD };
+enum MsgStatus { CT_MSG_OK, CT_MSG_EOF, CT_MSG_BAD };
 // Deadline absolut per pesan (anti slowloris drip 1 byte/detik):
 // timeout per-recv saja tidak cukup karena tiap byte me-reset timer.
 static MsgStatus readLineMsgStatus(int fd, string& buf, Json& out,
                                    int deadlineSec = 10) {
     auto end = chrono::steady_clock::now() + chrono::seconds(deadlineSec);
     while (buf.find('\n') == string::npos) {
-        if (buf.size() > MAX_MSG) return MSG_BAD;
+        if (buf.size() > MAX_MSG) return CT_MSG_BAD;
         auto remain = chrono::duration_cast<chrono::milliseconds>(
             end - chrono::steady_clock::now()).count();
-        if (remain <= 0) return MSG_EOF;  // deadline lewat: putus
+        if (remain <= 0) return CT_MSG_EOF;  // deadline lewat: putus
         timeval tv{(time_t)(remain / 1000), (suseconds_t)((remain % 1000) * 1000)};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         char tmp[65536]; ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
-        if (n <= 0) return MSG_EOF;
+        if (n <= 0) return CT_MSG_EOF;
         buf.append(tmp, n);
     }
     size_t pos = buf.find('\n');
     string line = buf.substr(0, pos); buf.erase(0, pos + 1);
-    if (line.size() > MAX_MSG) return MSG_BAD;
+    if (line.size() > MAX_MSG) return CT_MSG_BAD;
     out = Json();  // reset: parser menolak duplicate key pada objek bekas
-    return (parseJson(line, out) && out.type == Json::OBJ) ? MSG_OK : MSG_BAD;
+    return (parseJson(line, out) && out.type == Json::OBJ) ? CT_MSG_OK : CT_MSG_BAD;
 }
 static bool readLineMsg(int fd, string& buf, Json& out, int deadlineSec = 10) {
-    return readLineMsgStatus(fd, buf, out, deadlineSec) == MSG_OK;
+    return readLineMsgStatus(fd, buf, out, deadlineSec) == CT_MSG_OK;
 }
 static bool seenRelay(const string& key) {
     lock_guard<mutex> lock(g_ban_mu);
@@ -1282,8 +1282,8 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
     while (true) {
         // deadline absolut 60 dtk per pesan P2P (handshake di atas 10 dtk)
         MsgStatus ms = readLineMsgStatus(fd, buf, msg, 60);
-        if (ms == MSG_EOF) break;
-        if (ms == MSG_BAD) { strikePeer(peerIp); break; }  // payload rusak = misbehavior
+        if (ms == CT_MSG_EOF) break;
+        if (ms == CT_MSG_BAD) { strikePeer(peerIp); break; }  // payload rusak = misbehavior
         auto* type = msg.get("type");
         string t = (type && type->type == Json::STR) ? type->s : "";
         if (!rateOk(peerIp, 60, t == "get_chain" ? 10 : 1)) {
