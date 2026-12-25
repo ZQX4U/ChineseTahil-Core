@@ -1756,8 +1756,9 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
     // lagi peer --peer yang sedang mati saat node start
     addPeer(host, port);
     addrinfo hints{}, *res = nullptr; hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host.c_str(), to_string(port).c_str(), &hints, &res) != 0)
-        return false;
+    hints.ai_family = AF_INET;  // P2P IPv4; IPv6 bikin connect HP menggantung
+    if (getaddrinfo(host.c_str(), to_string(port).c_str(), &hints, &res) != 0) {
+        cerr << "[P2P] DNS peer gagal: " << host << "\n" << flush; return false; }
     int fd = -1;
     for (addrinfo* ai = res; ai; ai = ai->ai_next) {
         fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
@@ -1765,11 +1766,24 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
         timeval tv{10, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (::connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        int flags = fcntl(fd, F_GETFL, 0);
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        int cr = ::connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (cr != 0 && errno == EINPROGRESS) {
+            fd_set wf; FD_ZERO(&wf); FD_SET(fd, &wf);
+            timeval ct{10, 0};
+            if (select(fd + 1, nullptr, &wf, nullptr, &ct) > 0) {
+                int err = 0; socklen_t el = sizeof(err);
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0) cr = 0;
+            }
+        }
+        fcntl(fd, F_SETFL, flags);
+        if (cr == 0) break;
         close(fd); fd = -1;
     }
     freeaddrinfo(res);
-    if (fd < 0) return false;
+    if (fd < 0) { cerr << "[P2P] Gagal sambung peer " << host << ":" << port << "\n" << flush; return false; }
+    cerr << "[P2P] Tersambung peer " << host << ":" << port << ", sinkron...\n" << flush;
     sendAll(fd, versionMsg(myPort).dump() + "\n");
     string buf; Json msg;
     if (!readLineMsg(fd, buf, msg) || !validVersion(msg)) { close(fd); return false; }
@@ -1933,7 +1947,7 @@ static int runNode(int p2pPort, int apiPort, const string& peer) {
         long long pp;
         if (c != string::npos && parseLL(peer.substr(c + 1), pp)
             && pp >= 1 && pp <= 65535)
-            syncFromPeer(peer.substr(0, c), (int)pp, p2pPort > 0 ? p2pPort : 8334);
+            thread([peer, pp, p2pPort] { syncFromPeer(peer.substr(0, peer.rfind(':')), (int)pp, p2pPort > 0 ? p2pPort : 8334); }).detach();
         else cerr << "Format --peer tidak valid, sinkron awal dilewati\n";
     }
     // Sinkron berkala sama p2p.py Python: tanpa ini node yang melewatkan
