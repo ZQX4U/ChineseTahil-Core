@@ -1,0 +1,37 @@
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'wallet-ios/**'
+      - '.github/workflows/ios.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and build CTWallet (iOS Simulator)
+    runs-on: macos-15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+          xcodebuild -list -project wallet-ios/CTWallet.xcodeproj
+
+      - name: Run Swift package tests
+        working-directory: wallet-ios
+        run: swift test
+
+      - name: Build CTWallet for iOS Simulator
+        run: >-
+          xcodebuild build
+          -project wallet-ios/CTWallet.xcodeproj
+          -scheme CTWallet
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO
