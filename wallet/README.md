@@ -1,6 +1,6 @@
 # CTWallet untuk Android
 
-Versi 1.0.0.
+Versi 2.0.0.
 
 CTWallet adalah dompet resmi jaringan ChineseTahil (CT) untuk Android,
 dikembangkan oleh ZQ sebagai bagian dari project ChineseTahil Core.
@@ -20,6 +20,11 @@ ChineseTahil. Lisensi MIT; lihat berkas `LICENSE`.
 - Saldo yang dapat digunakan dan saldo coinbase yang belum matang
   ditampilkan terpisah. Imbalan blok baru dapat digunakan setelah matang
   100 blok.
+- Setiap pengiriman membayar fee transaksi minimal 0,001 CT (1 li) di
+  atas jumlah yang diterima penerima; fee rekomendasi diambil dari node
+  dan naik bertingkat saat mempool ramai (0,002/0,005/0,01 CT), masuk ke
+  penambang bersama imbalan blok. Jumlah pada permintaan pembayaran QR
+  adalah jumlah yang diterima penerima, fee dibayar pengirim di atasnya.
 - Pengiriman CT dengan konfirmasi alamat dan jumlah, penerimaan melalui kode
   QR, pemindaian kode QR, kontak alamat, alamat pantauan (watch-only),
   riwayat transaksi, dan tombol untuk menyembunyikan saldo.

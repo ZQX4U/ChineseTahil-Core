@@ -46,6 +46,12 @@ public class TestHardening {
                 check(!Crypto.verify(pub.toUpperCase(), digest,
                         s1[0].toUpperCase(), s1[1].toUpperCase()),
                       "hex huruf besar harus ditolak");
+                check(!Crypto.verify(pub.toUpperCase(), digest, s1[0], s1[1]),
+                      "pubkey huruf besar harus ditolak");
+                check(!Crypto.verify(pub, digest, s1[0].toUpperCase(), s1[1]),
+                      "sig r huruf besar harus ditolak");
+                check(!Crypto.verify(pub, digest, s1[0], s1[1].toUpperCase()),
+                      "sig s huruf besar harus ditolak");
             }
         }
         // Jacobian mulSecret harus identik dengan mul affine lama.
@@ -64,9 +70,9 @@ public class TestHardening {
                      + "0123456789abcdef0123456789abcdef";
         String enc = Vault.encrypt(pw, plain);
         check(plain.equals(Vault.decrypt(pw, enc)), "vault membuka data sah");
-        check(Vault.decrypt(pw, enc.replace("v2:60000:", "v2:060000:")) == null,
+        check(Vault.decrypt(pw, enc.replace("v2:" + Vault.ITERATIONS + ":", "v2:0" + Vault.ITERATIONS + ":")) == null,
               "iterasi nol di depan harus ditolak");
-        check(Vault.decrypt(pw, enc.replace("v2:60000:", "v2:+60000:")) == null,
+        check(Vault.decrypt(pw, enc.replace("v2:" + Vault.ITERATIONS + ":", "v2:+" + Vault.ITERATIONS + ":")) == null,
               "iterasi tanda plus harus ditolak");
         // Bit padding base64 tak terpakai tidak boleh bisa diubah.
         String[] parts = enc.split(":");

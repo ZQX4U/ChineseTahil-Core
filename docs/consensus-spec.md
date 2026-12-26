@@ -11,7 +11,8 @@ Project: ChineseTahil Core. Pembuat: ZQ. Dompet: CTWallet.
 ## Jaringan dan satuan
 
 - Mekanisme konsensus Proof of Work dengan SHA-256 ganda (SHA256d), model
-  akun, dan tanpa biaya transaksi.
+  akun, dan biaya transaksi (fee) minimum 1 li (0,001 CT) untuk setiap
+  transaksi biasa.
 - Magic jaringan `CTAHIL`, versi protokol 1.
 - Port antar-node 8334; port API HTTP untuk CTWallet dan penjelajah blok
   8333, diterbitkan melalui HTTPS oleh reverse proxy.
@@ -32,8 +33,15 @@ Project: ChineseTahil Core. Pembuat: ZQ. Dompet: CTWallet.
 - Imbalan coinbase blok N baru dapat digunakan pada blok N+100 atau
   sesudahnya. Dana yang diterima melalui transaksi biasa dapat digunakan
   tanpa masa kematangan.
+- Coinbase suatu blok adalah imbalan blok ditambah total fee seluruh
+  transaksi biasa di blok tersebut, dan masa kematangan 100 blok berlaku
+  untuk seluruh jumlah coinbase itu, termasuk bagian fee-nya. Coinbase
+  tidak memuat kolom fee tersendiri. Fee merupakan daur ulang koin yang
+  sudah beredar, bukan emisi baru: suplai maksimum tetap 1.000.000 CT dan
+  jadwal emisi imbalan tidak berubah.
 - Saldo yang dapat digunakan adalah saldo total dikurangi imbalan coinbase
-  yang belum matang dan transaksi keluar yang masih berada dalam mempool.
+  yang belum matang dan transaksi keluar yang masih berada dalam mempool
+  (jumlah + fee setiap transaksi keluar tersebut).
 
 ## Blok dan tingkat kesulitan
 
@@ -69,14 +77,22 @@ Project: ChineseTahil Core. Pembuat: ZQ. Dompet: CTWallet.
 - Tanda tangan menggunakan ECDSA secp256k1 dengan nonce deterministik
   RFC 6979 dan kewajiban low-S. Kunci publik wajib merupakan titik yang sah
   pada kurva dan wajib sesuai dengan alamat pengirim.
-- Digest transaksi adalah SHA256d atas JSON kanonik `sender`, `recipient`,
-  `amount`, `nonce`, dan `pubkey`; ID transaksi sama dengan digest
-  tersebut. ID transaksi coinbase adalah SHA256d atas JSON kanonik seluruh
+- Skema transaksi biasa adalah persis `sender`, `recipient`, `amount`,
+  `fee`, `nonce`, `pubkey`, `sig`, dan `txid`, dengan `fee` bilangan bulat
+  dalam li. Digest transaksi adalah SHA256d atas JSON kanonik `sender`,
+  `recipient`, `amount`, `fee`, `nonce`, dan `pubkey`; ID transaksi sama
+  dengan digest tersebut, sehingga fee terikat tanda tangan dan tidak
+  dapat diubah setelah transaksi ditandatangani. ID transaksi coinbase adalah SHA256d atas JSON kanonik seluruh
   transaksi coinbase, dengan tanda tangan dan kunci publik kosong serta
   nonce sama dengan tinggi blok.
 - Nonce pengirim berurutan mulai dari 0 untuk mencegah pemutaran ulang dan
   pengeluaran ganda. ID transaksi wajib unik secara global, jumlah wajib
   berupa bilangan bulat positif, dan saldo matang pengirim wajib mencukupi.
+- Fee minimum konsensus adalah 1 li (0,001 CT). Transaksi biasa dengan
+  fee di bawah 1 li, fee bukan bilangan bulat, atau jumlah + fee melampaui
+  suplai maksimum adalah tidak sah dan blok yang memuatnya ditolak.
+  Pengirim membayar jumlah + fee dan penerima menerima jumlah penuh.
+  Blok genesis tidak berubah oleh aturan fee ini.
 - Skema JSON bersifat persis. Kolom tambahan, tipe data yang salah, nilai
   boolean atau bilangan pecahan sebagai jumlah, kunci duplikat, serta nilai
   NaN dan Infinity ditolak pada seluruh implementasi.
@@ -87,6 +103,19 @@ Ketentuan pada bagian ini merupakan kebijakan node, bukan aturan konsensus.
 
 - Mempool menampung paling banyak 1.000 transaksi, paling banyak 25
   transaksi per pengirim, dengan masa berlaku 72 jam.
+- Tier fee rekomendasi menurut isi mempool adalah kebijakan node
+  anti-spam, bukan aturan konsensus: isi mempool di bawah 100 transaksi
+  merekomendasikan fee 1 li (0,001 CT), 100–299 transaksi 2 li
+  (0,002 CT), 300–599 transaksi 5 li (0,005 CT), dan 600 transaksi atau
+  lebih 10 li (0,01 CT). Node menolak transaksi yang masuk mempool
+  dengan fee di bawah tier yang berlaku, tetapi blok yang memuat
+  transaksi ber-fee sekurang-kurangnya 1 li tetap sah menurut konsensus
+  walaupun fee-nya di bawah tier saat itu.
+- Node menyediakan `GET /fee` yang mengembalikan `min_fee` (fee minimum
+  konsensus dalam li), `recommended_fee` (fee tier yang berlaku dalam
+  li), `mempool` (jumlah transaksi dalam mempool), dan `tiers` (daftar
+  tier rekomendasi). Dompet mengambil fee rekomendasi dari endpoint ini
+  sebelum mengirim.
 - Jabat tangan `version` memuat magic jaringan, versi protokol, tinggi
   blok, hash blok terakhir, dan port, kemudian dibalas dengan `version` dan
   `verack`. Jenis pesan yang didukung adalah `get_chain`, `chain`,
@@ -102,11 +131,12 @@ Ketentuan pada bagian ini merupakan kebijakan node, bukan aturan konsensus.
   peer eksplisit operator dan alamat sumber jabat tangan langsung boleh
   berupa alamat privat untuk jaringan lokal.
 
-## Node bayangan C++
+## Implementasi node utama
 
-Node bayangan adalah node C++ yang berjalan sejajar dengan node Python dan
-menyinkronkan rantai yang sama melalui protokol antar-node pada port 8334
-tanpa melakukan penambangan. Peralihan node utama ke implementasi C++ hanya
-boleh dilakukan setelah tinggi blok, hash blok terakhir, dan saldo alamat
-uji terbukti identik dengan node Python melalui
-`tests/shadow_node_test.py`.
+Node utama jaringan adalah implementasi C++ (`cpp/`), yang melayani
+protokol antar-node pada port 8334 dan API HTTP pada port 8333.
+Implementasi Python adalah implementasi referensi untuk pengujian paritas
+dan pengembangan spesifikasi, bukan node utama jaringan publik. Paritas
+kedua implementasi dibuktikan oleh `tests/shadow_node_test.py`, yang
+menyinkronkan rantai uji yang sama dan membandingkan tinggi blok, hash
+blok terakhir, dan saldo alamat uji.

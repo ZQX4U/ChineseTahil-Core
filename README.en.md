@@ -10,17 +10,16 @@ Versi Bahasa Indonesia: [README.md](README.md)
 ## Network status
 
 - The public network's main node runs the **pure C++ implementation**
-  (`cpp/`, binary `chinesetahild`). The Python implementation in this
-  directory is a reference and parity-testing implementation; it is
-  **not** the public network's main node.
+  (`cpp/`, binary `chinesetahild`).
 - Mining on the public network is live. The genesis block is fixed, and
   the block reward is paid to the miner who finds a valid block.
 - Public seed node: `node.zqx4u.biz.id:8334` (peer-to-peer protocol).
 - Block explorer: https://node.zqx4u.biz.id
 - Website: https://zqx4u.biz.id
-- Wallets: CTWallet for Android (`wallet/`) and CTWallet Desktop
-  (`wallet-desktop/`). The wallets do not mine; the miner is a separate
-  program.
+- Wallets: CTWallet for Android 2.0.0 (`wallet/`), CTWallet Desktop
+  (`wallet-desktop/`), and CTWallet for iPhone 1.0.0 source
+  (`wallet-ios/`, built with Xcode on macOS). The wallets do not mine;
+  the miner is a separate program.
 - The minimum transaction fee of 1 li is live on the public node;
   the node's `GET /fee` endpoint reports the currently recommended fee.
 

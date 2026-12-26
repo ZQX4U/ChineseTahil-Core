@@ -1,0 +1,204 @@
+// ChineseTahil Core — CTWallet Desktop
+// Copyright (c) 2026 The ChineseTahil developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or https://opensource.org/licenses/MIT.
+// Smoke test UI di Electron sungguhan (bukan node):
+//   xvfb-run -a windows-build/node_modules/electron/dist/electron --no-sandbox --disable-gpu test-smoke.js
+"use strict";
+const {app,BrowserWindow}=require('electron');
+const assert=require('assert');
+app.whenReady().then(async()=>{
+ const win=new BrowserWindow({show:false,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true}});
+ const errors=[];
+ win.webContents.on('console-message',(e,l,m)=>{if(l>=2)errors.push(m);});
+ await win.loadFile(require('path').join(__dirname,'index.html'));
+ const run=s=>win.webContents.executeJavaScript(s);
+ await new Promise(r=>setTimeout(r,1500));
+ const out=await run(`(async()=>{
+  const $=id=>document.getElementById(id);const res={};
+  localStorage.clear();location.reload();return 'reloaded';})()`);
+ await new Promise(r=>setTimeout(r,1500));
+ const res=await run(`(async()=>{
+  const $=id=>document.getElementById(id);const r={};
+  window.confirm=()=>true;
+  // buat dompet dari seed
+  document.querySelector('[data-p="keamanan"]').click();
+  $('password').value='kata-sandi-panjang-123';
+  $('confirmPassword').value='kata-sandi-panjang-123';
+  $('authBtn').click();
+  await new Promise(x=>setTimeout(x,2500));
+  r.seedWords=$('seedWords').textContent.trim().split(/\\s+/).length;
+  r.seedVisible=!$('seedBox').hidden;
+  r.addr1=$('addr').textContent;
+  $('seedSavedBtn').click();
+  r.seedHiddenAfter=$('seedBox').hidden;
+  // mata saldo
+  $('eyeBtn').click();r.balMasked=$('bal').textContent;
+  r.eyeLabel=$('eyeBtn').getAttribute('aria-label');
+  $('eyeBtn').click();
+  // tiga bahasa + jumlah tidak berubah
+  document.querySelector('[data-p="kirim"]').click();
+  $('amount').value='1,5';
+  document.querySelector('[data-lang="en"]').click();
+  r.navEn=document.querySelector('[data-p="beranda"]').textContent.trim();
+  r.amountAfterEn=$('amount').value;
+  document.querySelector('[data-lang="zh"]').click();
+  r.navZh=document.querySelector('[data-p="beranda"]').textContent.trim();
+  r.amountAfterZh=$('amount').value;
+  r.hintZh=document.querySelector('[data-i18n="amountHint"]').textContent;
+  document.querySelector('[data-lang="id"]').click();
+  r.navId=document.querySelector('[data-p="beranda"]').textContent.trim();
+  // kunci lalu buka salah/benar
+  document.querySelector('[data-p="keamanan"]').click();
+  $('authBtn').click(); // kunci
+  $('password').value='salah-salah-salah';
+  $('authBtn').click();
+  await new Promise(x=>setTimeout(x,2500));
+  r.wrongMsg=$('authMsg').textContent;
+  $('password').value='kata-sandi-panjang-123';
+  $('authBtn').click();
+  await new Promise(x=>setTimeout(x,2500));
+  r.addrUnlocked=$('addr').textContent;
+  // pulihkan seed Android (abandon...about) menimpa
+  document.querySelector('[data-p="keamanan"]').click();
+  $('seedBtn').click();
+  $('password').value='kata-sandi-baru-456';
+  $('confirmPassword').value='kata-sandi-baru-456';
+  $('seedInput').value='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+  $('doSeedBtn').click();
+  await new Promise(x=>setTimeout(x,2500));
+  r.addrRestored=$('addr').textContent;
+  r.fontStyle=getComputedStyle(document.body).fontStyle;
+  r.vaultV=JSON.parse(localStorage.getItem('ct_vault')).v;
+  r.vaultIter=JSON.parse(localStorage.getItem('ct_vault')).iter;
+  return r;})()`);
+ console.log(JSON.stringify(res,null,1));
+ console.log('console errors:',errors);
+ assert.strictEqual(res.seedWords,12);
+ assert.strictEqual(res.seedVisible,true);
+ assert.strictEqual(res.seedHiddenAfter,true);
+ assert.ok(['****** CT','— CT'].includes(res.balMasked));assert.strictEqual(res.eyeLabel,'Tampilkan saldo');
+ assert.strictEqual(res.amountAfterEn,'1,5');
+ assert.strictEqual(res.amountAfterZh,'1,5');
+ assert.strictEqual(res.addrUnlocked,res.addr1);
+ assert.strictEqual(res.addrRestored,'CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94');
+ assert.strictEqual(res.fontStyle,'normal');
+ assert.strictEqual(res.vaultV,2);assert.strictEqual(res.vaultIter,600000);
+ assert.ok(res.wrongMsg.length>0);
+
+ // Fase 2: semua fitur dengan rantai tiruan + pemulihan dari data rusak.
+ const res2=await run(`(async()=>{
+  const $=id=>document.getElementById(id);const r={};
+  window.confirm=()=>true;window.alert=()=>{};
+  const addr=$('addr').textContent;
+  const txid=n=>n.toString(16).padStart(64,'0');
+  const blocks=Array.from({length:101},(_,i)=>({index:i,txs:[
+   {sender:'COINBASE',recipient:i===0?addr:'CT2Qew9628up4XwNAGWsP66GfaBhicW973g',
+    amount:50000,nonce:0,pubkey:'',sig:[],txid:txid(i+1)}]}));
+  let sentTx=null;
+  window.fetch=async(url,opts)=>{
+   if(String(url).endsWith('/tx')){sentTx=JSON.parse(opts.body);
+    return new Response(JSON.stringify({ok:true}),{status:200});}
+   if(String(url).endsWith('/chain'))
+    return new Response(JSON.stringify({blocks}),{status:200});
+   return new Response('<rss><channel></channel></rss>',{status:200});};
+  $('refresh').click();
+  await new Promise(x=>setTimeout(x,800));
+  r.balance=$('bal').textContent;               // 50 CT matang (blok 0 di tinggi 100)
+  r.height=$('stHeight').textContent;
+  r.historyRows=document.querySelectorAll('#history li').length;
+  // kontak: tambah, pakai, hapus
+  document.querySelector('[data-p="kontak"]').click();
+  $('contactName').value='Uji <b>XSS</b>';
+  $('contactAddr').value='CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94';
+  $('addContact').click();
+  await new Promise(x=>setTimeout(x,500));
+  r.contactEscaped=!document.querySelector('#contacts b').innerHTML.includes('<b>XSS');
+  document.querySelector('[data-use]').click();
+  r.contactUsedTo=$('to').value;
+  document.querySelector('[data-p="kontak"]').click();
+  document.querySelector('[data-del-contact]').click();
+  r.contactsAfterDelete=JSON.parse(localStorage.getItem('ct_contacts')).length;
+  // pantauan: tambah + hapus
+  document.querySelector('[data-p="pantauan"]').click();
+  $('watchAddr').value='CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94';
+  $('addWatch').click();
+  await new Promise(x=>setTimeout(x,500));
+  r.watchRows=document.querySelectorAll('#watchList li').length;
+  document.querySelector('[data-del-watch]').click();
+  r.watchAfterDelete=JSON.parse(localStorage.getItem('ct_watch')).length;
+  // kirim 1,5 dalam bahasa Mandarin: harus 1500 li, nonce 0, low-S
+  document.querySelector('[data-lang="zh"]').click();
+  document.querySelector('[data-p="kirim"]').click();
+  $('to').value='CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94';
+  $('amount').value='1,5';
+  $('sendBtn').click();
+  await new Promise(x=>setTimeout(x,1200));
+  r.sentAmount=sentTx&&sentTx.amount;r.sentNonce=sentTx&&sentTx.nonce;
+  r.sentLowS=sentTx&&BigInt('0x'+sentTx.sig[1])<=
+   0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0n;
+  r.sendMsg=$('sendMsg').textContent;
+  // jumlah buruk ditolak di UI
+  $('amount').value='1.000.000';sentTx=null;
+  $('sendBtn').click();
+  await new Promise(x=>setTimeout(x,500));
+  r.badAmountSent=sentTx!==null;r.badAmountMsg=$('sendMsg').textContent;
+  document.querySelector('[data-lang="id"]').click();
+  // lihat frasa: kata sandi salah ditolak, benar menampilkan 12 kata
+  document.querySelector('[data-p="keamanan"]').click();
+  $('password').value='salah-salah-salah';$('showSeedBtn').click();
+  await new Promise(x=>setTimeout(x,7000));
+  r.showSeedWrongHidden=$('seedBox').hidden;
+  $('password').value='kata-sandi-baru-456';$('showSeedBtn').click();
+  await new Promise(x=>setTimeout(x,7000));
+  r.showSeedWords=$('seedWords').textContent.trim().split(/\\s+/).length;r.showSeedMsg=$('authMsg').textContent;r.showSeedHidden=$('seedBox').hidden;
+  $('seedSavedBtn').click();
+  return r;})()`);
+ console.log(JSON.stringify(res2,null,1));
+ assert.ok(res2.balance.includes('50'),res2.balance);
+ assert.strictEqual(res2.height,'#100');
+ assert.ok(res2.historyRows>=1);
+ assert.strictEqual(res2.contactEscaped,true);
+ assert.strictEqual(res2.contactUsedTo,'CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94');
+ assert.strictEqual(res2.contactsAfterDelete,0);
+ assert.strictEqual(res2.watchRows,1);
+ assert.strictEqual(res2.watchAfterDelete,0);
+ assert.strictEqual(res2.sentAmount,1500);
+ assert.strictEqual(res2.sentNonce,0);
+ assert.strictEqual(res2.sentLowS,true);
+ assert.strictEqual(res2.badAmountSent,false);
+ assert.ok(res2.badAmountMsg.length>0);
+ assert.strictEqual(res2.showSeedWrongHidden,true);
+ assert.strictEqual(res2.showSeedWords,12);
+ // Fase 3: crash recovery — penyimpanan rusak tidak boleh membuat aplikasi
+ // blank; jalur pulihkan seed harus tetap bisa dipakai.
+ await run(`localStorage.setItem('ct_contacts','{rusak');
+  localStorage.setItem('ct_watch','bukan json');
+  localStorage.setItem('ct_lang','xx');
+  localStorage.setItem('ct_vault','{"v":2,"iter":999999999}');
+  location.reload();'ok'`);
+ await new Promise(r=>setTimeout(r,1800));
+ const res3=await run(`(async()=>{
+  const $=id=>document.getElementById(id);const r={};
+  window.confirm=()=>true;
+  r.navRendered=document.querySelector('[data-p="beranda"]').textContent.trim();
+  document.querySelector('[data-p="keamanan"]').click();
+  $('password').value='kata-sandi-apa-saja';$('authBtn').click();
+  await new Promise(x=>setTimeout(x,600));
+  r.corruptVaultMsg=$('authMsg').textContent;
+  $('seedBtn').click();
+  $('password').value='kata-sandi-pulih-789';
+  $('confirmPassword').value='kata-sandi-pulih-789';
+  $('seedInput').value='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+  $('doSeedBtn').click();
+  await new Promise(x=>setTimeout(x,2500));
+  r.recoveredAddr=$('addr').textContent;
+  return r;})()`);
+ console.log(JSON.stringify(res3,null,1));
+ assert.ok(res3.navRendered.length>0);
+ assert.ok(res3.corruptVaultMsg.length>0);
+ assert.strictEqual(res3.recoveredAddr,'CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94');
+ console.log('console errors fase 2-3:',errors);
+ console.log('SMOKE UI OK');
+ app.exit(0);
+}).catch(e=>{console.error(e);app.exit(1);});

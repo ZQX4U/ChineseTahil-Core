@@ -17,6 +17,10 @@ import java.util.Map;
  */
 public class TestP2p {
     public static void main(String[] a) throws Exception {
+        if (a.length < 3) {
+            System.err.println("Penggunaan: TestP2p <host|offline> <port> <alamatPenerima>");
+            System.exit(2);
+        }
         String host = a[0];
         int port = Integer.parseInt(a[1]);
         String recipient = a[2];
@@ -35,14 +39,12 @@ public class TestP2p {
         if (host.equals("offline")) {
             // Mode tanpa socket: cetak tx bertanda tangan persis seperti yang
             // dikirim wallet, untuk dibuktikan diterima node P2P Python asli.
-            long amount = 12345, nonce = 0;
-            String canon = "{\"amount\":" + amount + ",\"nonce\":" + nonce + ",\"pubkey\":\"" + pub
-                    + "\",\"recipient\":\"" + recipient + "\",\"sender\":\"" + address + "\"}";
-            byte[] digest = Crypto.sha256(Crypto.sha256(canon.getBytes(StandardCharsets.UTF_8)));
+            long amount = 12345, fee = 1, nonce = 0;
+            byte[] digest = Fee.txDigest(address, recipient, amount, fee, nonce, pub);
             String[] sig = Crypto.sign(priv, digest);
             System.out.println("TXID=" + Crypto.hex(digest));
             System.out.println("TXJSON={\"sender\":\"" + address + "\",\"recipient\":\"" + recipient
-                    + "\",\"amount\":" + amount + ",\"nonce\":" + nonce + ",\"pubkey\":\"" + pub
+                    + "\",\"amount\":" + amount + ",\"fee\":" + fee + ",\"nonce\":" + nonce + ",\"pubkey\":\"" + pub
                     + "\",\"sig\":[\"" + sig[0] + "\",\"" + sig[1] + "\"],\"txid\":\""
                     + Crypto.hex(digest) + "\"}");
             System.out.println("P2P WALLET OFFLINE OK");
@@ -69,21 +71,20 @@ public class TestP2p {
                 for (Object to : (List<?>) ((Map<?, ?>) bo).get("txs")) {
                     Map<?, ?> t = (Map<?, ?>) to;
                     long amt = (Long) t.get("amount");
-                    if (address.equals(t.get("sender"))) balance -= amt;
+                    long txFee = t.get("fee") instanceof Long ? (Long) t.get("fee") : 0;
+                    if (address.equals(t.get("sender"))) balance -= amt + txFee;
                     if (address.equals(t.get("recipient"))) balance += amt;
                 }
             }
             if (balance != 50000) throw new AssertionError("saldo lokal harus 50000, dapat " + balance);
             System.out.println("saldo lokal OK: " + balance + " li");
 
-            long amount = 12345, nonce = 0;
-            String canon = "{\"amount\":" + amount + ",\"nonce\":" + nonce + ",\"pubkey\":\"" + pub
-                    + "\",\"recipient\":\"" + recipient + "\",\"sender\":\"" + address + "\"}";
-            byte[] digest = Crypto.sha256(Crypto.sha256(canon.getBytes(StandardCharsets.UTF_8)));
+            long amount = 12345, fee = 1, nonce = 0;
+            byte[] digest = Fee.txDigest(address, recipient, amount, fee, nonce, pub);
             String txid = Crypto.hex(digest);
             String[] sig = Crypto.sign(priv, digest);
             String txJson = "{\"sender\":\"" + address + "\",\"recipient\":\"" + recipient
-                    + "\",\"amount\":" + amount + ",\"nonce\":" + nonce + ",\"pubkey\":\"" + pub
+                    + "\",\"amount\":" + amount + ",\"fee\":" + fee + ",\"nonce\":" + nonce + ",\"pubkey\":\"" + pub
                     + "\",\"sig\":[\"" + sig[0] + "\",\"" + sig[1] + "\"],\"txid\":\"" + txid + "\"}";
             if (!peer.sendTx(txJson, txid))
                 throw new AssertionError("tx tidak masuk mempool node");

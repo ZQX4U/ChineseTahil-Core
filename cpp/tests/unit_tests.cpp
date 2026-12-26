@@ -23,8 +23,10 @@ static vector<Block> buildChain(const string& miner, const string& sink,
         b.index = i; b.prevHash = blocks.back().hash;
         b.timestamp = 1735689600 + step * i;
         b.difficulty = nextDifficulty(blocks);
-        b.txs = {coinbase(coinbaseTo.empty() ? (i == 1 ? miner : sink) : coinbaseTo, i)};
         auto it = extra.find(i);
+        long long fees = 0;
+        if (it != extra.end()) for (auto& t : it->second) fees += t.fee;
+        b.txs = {coinbase(coinbaseTo.empty() ? (i == 1 ? miner : sink) : coinbaseTo, i, fees)};
         if (it != extra.end())
             b.txs.insert(b.txs.end(), it->second.begin(), it->second.end());
         b.merkle = merkleRoot(b.txs);
@@ -38,8 +40,9 @@ static vector<Block> buildChain(const string& miner, const string& sink,
     }
     return blocks;
 }
-static Tx signedTx(Wallet& w, const string& to, long long amount, long long nonce) {
-    Tx t; t.sender = w.address; t.recipient = to; t.amount = amount;
+static Tx signedTx(Wallet& w, const string& to, long long amount, long long nonce,
+                   long long fee = MIN_FEE) {
+    Tx t; t.sender = w.address; t.recipient = to; t.amount = amount; t.fee = fee;
     t.nonce = nonce; t.pubkey = hexOf(w.pub);
     signTx(w, t);
     return t;
@@ -68,10 +71,26 @@ int main() {
         "0000000000000000000000000000000000000000000000000000000000000002");
     Tx golden = signedTx(w1, "CTLoDDFaA7ynCsR28K4XgTRQVnkPUxcmzQ6", 12345, 0);
     check("tx bertanda tangan golden (RFC6979 deterministik)",
-          golden.txid() == "19b2a9b56b22c1f0e5e4f797979690c823e2c627be0879d88db53556a696c8f0"
-          && golden.sig[0] == "e63bb26a1ade6dafd2bac65a64e1b513d440abf9c4c7394cf762fa29ebd38057"
-          && golden.sig[1] == "2d340b79dc61cc746650bea3d2f090720edb1650b03bcf1a0e615111496c2841");
+          golden.fee == 1
+          && golden.txid() == "4a6ed49267d114a5ddca2a1c8f60c4d0b898071d05f448ed103fff77df450889"
+          && golden.sig[0] == "0c976cbf5e8b798101a1f3f74c3fd4931fcc7f6e84bb69332f908722809bff03"
+          && golden.sig[1] == "421d57b866dee979c104c713292fddf03b47ee3150964889640b454ac2596902");
     check("verify tx golden", verifyTx(golden));
+    {
+        auto upper = [](string v) {
+            for (char& c : v) c = (char)toupper((unsigned char)c);
+            return v;
+        };
+        Tx upperPub = golden; upperPub.pubkey = upper(upperPub.pubkey);
+        Tx upperR = golden; upperR.sig[0] = upper(upperR.sig[0]);
+        Tx upperS = golden; upperS.sig[1] = upper(upperS.sig[1]);
+        Tx mixedPub = golden; mixedPub.pubkey[2] = 'B';
+        check("pubkey/sig hex huruf besar non-kanonik ditolak",
+              upperPub.pubkey != golden.pubkey && upperR.sig[0] != golden.sig[0]
+              && upperS.sig[1] != golden.sig[1]
+              && !verifyTx(upperPub) && !verifyTx(upperR)
+              && !verifyTx(upperS) && !verifyTx(mixedPub));
+    }
     check("alamat kanonik saja",
           validAddress(w1.address) && !validAddress("CT1" + w1.address.substr(2))
           && !validAddress("CT" + string(38, '1')) && !validAddress("bukanalamat"));
@@ -253,9 +272,9 @@ int main() {
                                 {{101, {spend}}});
         check("rantai 520 blok valid", validateChain(chain));
         check("saldo rantai 520 persis",
-              balances(chain)[miner.address] == 49000
+              balances(chain)[miner.address] == 48999
               && balances(chain)[recv.address] == 1000
-              && balances(chain)[sink.address] == 519LL * 50000);
+              && balances(chain)[sink.address] == 519LL * 50000 + 1);
         auto tampered = chain;
         tampered[300].txs[0].recipient = recv.address;
         check("blok tengah dirusak ditolak", !validateChain(tampered));
@@ -357,12 +376,12 @@ int main() {
         many[101].txs.insert(many[101].txs.end(), 100, spend);
         check("blok >100 tx ditolak", !validateChain(many));
         Tx selfSpend = signedTx(miner, miner.address, 1000, 0);
-        check("self-spend sah nonce naik saldo tetap",
+        check("self-spend sah nonce naik saldo kurang fee",
               validateChain(buildChain(miner.address, sink.address, 101, 200,
                                        {{101, {selfSpend}}})));
-        Tx exact = signedTx(miner, recv.address, 50000, 0);
-        Tx exactPlus = signedTx(miner, recv.address, 50001, 0);
-        check("spend persis saldo diterima, saldo+1 ditolak",
+        Tx exact = signedTx(miner, recv.address, 49999, 0);  // +fee 1 = pas saldo
+        Tx exactPlus = signedTx(miner, recv.address, 50000, 0);  // amount pas, fee kurang
+        check("spend amount+fee persis saldo diterima, kurang fee ditolak",
               validateChain(buildChain(miner.address, sink.address, 101, 200,
                                        {{101, {exact}}}))
               && !validateChain(buildChain(miner.address, sink.address, 101, 200,
@@ -505,8 +524,88 @@ int main() {
                                 {{101, {spend}}});
         check("skala rantai 1200 blok valid + saldo persis",
               validateChain(chain)
-              && balances(chain)[sink.address] == 1199LL * 50000
+              && balances(chain)[sink.address] == 1199LL * 50000 + 1
               && chain.size() == 1201);
+    }
+
+    // ---- fee transaksi: konsensus + kebijakan mempool + prioritas miner ----
+    {
+        check("tier fee rekomendasi batas 99/100/299/300/599/600",
+              MIN_FEE == 1 && recommendedFee(0) == 1 && recommendedFee(99) == 1
+              && recommendedFee(100) == 2 && recommendedFee(299) == 2
+              && recommendedFee(300) == 5 && recommendedFee(599) == 5
+              && recommendedFee(600) == 10 && recommendedFee(1000) == 10);
+        check("genesis coinbase tanpa fee",
+              genesis().txs[0].fee == 0
+              && txToJson(genesis().txs[0]).get("fee") == nullptr
+              && txToJson(golden).get("fee") != nullptr);
+        auto base = buildChain(miner.address, sink.address, 101);
+        g_chain = base; g_mempool.clear(); g_mempoolSeen.clear();
+        Tx feeZero = signedTx(miner, recv.address, 1000, 0, 0);
+        Tx feeNeg = signedTx(miner, recv.address, 1000, 0, -5);
+        Tx feeHuge = signedTx(miner, recv.address, 1000, 0, MAX_SUPPLY);
+        check("fee nol/negatif/amount+fee>suplai ditolak",
+              addTxReasonLocked(feeZero, false) == TX_REJECT
+              && addTxReasonLocked(feeNeg, false) == TX_REJECT
+              && addTxReasonLocked(feeHuge, false) == TX_REJECT);
+        // JSON tx tanpa fee / fee float ditolak parser+skema
+        Json noFee; Tx parsed;
+        string goldenJson = txToJson(golden).dump();
+        check("JSON tx ber-fee terbaca, tanpa fee ditolak",
+              parseJson(goldenJson, noFee) && txFromJson(noFee, parsed)
+              && parsed.fee == 1
+              && (!parseJson("{\"sender\":\"x\",\"fee\":1.5}", noFee)));
+        // coinbase reward+fee diterima; digelembungkan/dikurangi ditolak
+        Tx withFee = signedTx(miner, recv.address, 1000, 0, 250);
+        auto feeChain = buildChain(miner.address, sink.address, 101, 200,
+                                   {{101, {withFee}}});
+        check("coinbase reward+fee diterima",
+              validateChain(feeChain)
+              && feeChain[101].txs[0].amount == blockReward(101) + 250
+              && balances(feeChain)[miner.address] == 50000 - 1250
+              && balances(feeChain)[recv.address] == 1000);
+        auto inflatedFee = feeChain; inflatedFee[101].txs[0].amount += 1;
+        auto deflatedFee = feeChain; deflatedFee[101].txs[0].amount -= 1;
+        auto noFeeCb = feeChain; noFeeCb[101].txs[0].amount -= 250;
+        check("coinbase fee digelembungkan/dikurangi/tanpa fee ditolak",
+              !validateChain(inflatedFee) && !validateChain(deflatedFee)
+              && !validateChain(noFeeCb));
+        // suplai: total saldo = emisi terjadwal, fee hanya daur ulang
+        long long sumBal = 0;
+        for (auto& kv : balances(feeChain)) sumBal += kv.second;
+        long long issued = 0;
+        for (auto& b : feeChain) issued += blockReward(b.index);
+        check("fee tidak mengubah suplai/emisi", sumBal == issued);
+        // kebijakan: mempool ramai 100 -> fee 1 ditolak biasa, fee 2 diterima
+        g_chain = base; g_mempool.clear(); g_mempoolSeen.clear();
+        for (int i = 0; i < 100; i++) {
+            Tx dummy; dummy.sender = sink.address; dummy.recipient = recv.address;
+            dummy.amount = 1; dummy.fee = 1; dummy.nonce = i;
+            dummy.pubkey = string(66, '0'); dummy.sig = {string(64, '0'), string(64, '0')};
+            // txid unik lewat nonce; isi mempool langsung untuk uji tier
+            g_mempool.push_back(dummy);
+        }
+        Tx lowFee = signedTx(miner, recv.address, 1000, 0, 1);
+        check("add_tx fee di bawah tier saat ramai ditolak biasa",
+              addTxReasonLocked(lowFee, false) == TX_REJECT);
+        g_mempool.clear(); g_mempoolSeen.clear();
+        check("add_tx fee minimum saat sepi diterima",
+              addTxReasonLocked(lowFee, false) == TX_OK);
+        // miner prioritas fee + urutan nonce per pengirim
+        auto funded = buildChain(miner.address, sink.address, 101, 200,
+            {{101, {signedTx(miner, recv.address, 10000, 0, 1)}}});
+        map<string,long long> bal = spendableBalances(funded, 102);
+        map<string,long long> nonces;
+        for (auto& b : funded) for (auto& t : b.txs)
+            if (t.sender != "COINBASE") nonces[t.sender] = t.nonce + 1;
+        Tx low = signedTx(miner, sink.address, 100, 1, 1);
+        Tx mid = signedTx(miner, sink.address, 100, 2, 50);
+        Tx high = signedTx(recv, sink.address, 100, 0, 500);
+        auto chosen = selectMempoolTxs({low, mid, high}, bal, nonces, 99);
+        check("miner prioritas fee + urutan nonce",
+              chosen.size() == 3 && chosen[0].txid() == high.txid()
+              && chosen[1].txid() == low.txid()
+              && chosen[2].txid() == mid.txid());
     }
 
     cout << "== unit: " << PASS << " lolos, " << FAIL << " gagal ==\n";

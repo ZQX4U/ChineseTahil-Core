@@ -1,0 +1,326 @@
+#pragma once
+// Modul: API HTTP/explorer 8333 di belakang Caddy, CORS, logo tertanam.
+// Kode dipindahkan apa adanya dari main.cpp (refactor struktur,
+// tanpa perubahan konsensus/perilaku).
+#include "p2p.h"
+#include "json.h"
+static bool corsAllowed(const string& origin) {
+    static const set<string> allowed = {"https://node.zqx4u.biz.id",
+        "https://zqx4u.biz.id", "https://www.zqx4u.biz.id", "null"};
+    if (allowed.count(origin)) return true;
+    for (const char* scheme : {"http://", "https://"})
+        for (const char* host : {"localhost", "127.0.0.1"}) {
+            string prefix = string(scheme) + host;
+            if (origin.rfind(prefix, 0) != 0) continue;
+            string rest = origin.substr(prefix.size());
+            if (rest.empty()) return true;
+            if (rest[0] == ':' && rest.size() > 1
+                && rest.find_first_not_of("0123456789", 1) == string::npos)
+                return true;
+        }
+    return false;
+}
+// Logo explorer tertanam (logo_png.h): explorer.html meminta
+// /assets/ct-sycee.png; api.py dulu menyajikannya dari berkas, node C++
+// harus menyajikannya sendiri agar ikon tidak pecah sesudah cutover.
+static const string& logoPng() {
+    static const string png = [] {
+        string out; int val = 0, bits = -8;
+        for (const char* p = LOGO_PNG_B64; *p; p++) {
+            int v;
+            if (*p >= 'A' && *p <= 'Z') v = *p - 'A';
+            else if (*p >= 'a' && *p <= 'z') v = *p - 'a' + 26;
+            else if (*p >= '0' && *p <= '9') v = *p - '0' + 52;
+            else if (*p == '+') v = 62;
+            else if (*p == '/') v = 63;
+            else continue;  // '=' padding
+            val = (val << 6) | v; bits += 6;
+            if (bits >= 0) { out += (char)((val >> bits) & 0xFF); bits -= 8; }
+        }
+        return out;
+    }();
+    return png;
+}
+// Error HTTP JSON seragam; tidak pernah memantulkan input klien (method/header).
+static void sendHttpJsonError(int fd, int code, const char* reason,
+                              const string& extra = "") {
+    string payload = "{\"ok\": false}";
+    ostringstream out;
+    out << "HTTP/1.1 " << code << " " << reason << "\r\n"
+        << "Content-Type: application/json\r\n"
+        << "X-Content-Type-Options: nosniff\r\n"
+        << "Cache-Control: no-store\r\n" << extra
+        << "Content-Length: " << payload.size()
+        << "\r\nConnection: close\r\n\r\n" << payload;
+    sendAll(fd, out.str());
+}
+static void handleConn(int fd, const string& peerIp) {
+    // API HTTP saja (localhost belakang Caddy); JSON mentah tanpa handshake
+    // tidak dilayani di port ini, P2P wajib lewat 8334 bermagic.
+    timeval tv{10, 0}; setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    // Deadline absolut 15 dtk untuk header+body (anti slowloris drip):
+    // SO_RCVTIMEO per-recv saja me-reset tiap byte yang masuk.
+    auto deadline = chrono::steady_clock::now() + chrono::seconds(15);
+    string data; char buf[65536];
+    size_t contentLen = 0, headerEnd = string::npos;
+    map<string, string> headers;  // nama lowercase -> nilai (trim)
+    map<string, int> headerCounts;
+    while (data.size() <= MAX_MSG) {
+        auto remain = chrono::duration_cast<chrono::milliseconds>(
+            deadline - chrono::steady_clock::now()).count();
+        if (remain <= 0) { close(fd); return; }  // slowloris diputus
+        timeval rtv{(time_t)(remain / 1000),
+                    (suseconds_t)((remain % 1000) * 1000)};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) { close(fd); return; }
+        data.append(buf, n);
+        size_t hp = data.find("\r\n\r\n");
+        if (hp == string::npos) {
+            if (data.size() > 32 * 1024) {
+                sendHttpJsonError(fd, 431, "Request Header Fields Too Large");
+                close(fd); return;
+            }
+            continue;
+        }
+        if (headerEnd == string::npos) {
+            if (hp > 32 * 1024) {
+                sendHttpJsonError(fd, 431, "Request Header Fields Too Large");
+                close(fd); return;
+            }
+            headerEnd = hp;
+            // Validasi header ketat: NUL/kontrol, obs-fold, tanpa colon,
+            // nama non-token, Host/Content-Length/Content-Type ganda,
+            // Transfer-Encoding -> 400 (anti request smuggling).
+            string block = data.substr(0, hp);
+            bool bad = false;
+            for (unsigned char c : block)
+                if ((c < 0x20 && c != '\r' && c != '\n' && c != '\t')
+                    || c == 0x7f) bad = true;
+            map<string, int>& counts = headerCounts;
+            size_t pos = block.find("\r\n");
+            if (pos == string::npos) pos = block.size();
+            while (!bad && pos < block.size()) {
+                size_t eol = block.find("\r\n", pos + 2);
+                if (eol == string::npos) eol = block.size();
+                string line = block.substr(pos + 2, eol - pos - 2);
+                pos = eol;
+                if (line.empty()) continue;
+                if (line[0] == ' ' || line[0] == '\t') { bad = true; break; }
+                size_t colon = line.find(':');
+                if (colon == string::npos || colon == 0) { bad = true; break; }
+                string name = line.substr(0, colon);
+                for (char& ch : name) {
+                    unsigned char c = (unsigned char)ch;
+                    if (!(isalnum(c) || strchr("!#$%&'*+-.^_`|~", c))) bad = true;
+                    ch = (char)tolower(c);
+                }
+                if (bad) break;
+                string v = line.substr(colon + 1);
+                size_t b = v.find_first_not_of(" \t");
+                size_t e = v.find_last_not_of(" \t");
+                v = b == string::npos ? "" : v.substr(b, e - b + 1);
+                // Origin ganda juga ditolak: tafsir ambigu antar-proxy
+                // bisa menghasilkan header CORS dobel/berbeda di browser
+                if (++counts[name] > 1 && (name == "host"
+                        || name == "content-length"
+                        || name == "content-type"
+                        || name == "origin")) bad = true;
+                if (!headers.count(name)) headers[name] = v;
+            }
+            if (bad || headers.count("transfer-encoding")) {
+                sendHttpJsonError(fd, 400, "Bad Request");
+                close(fd); return;
+            }
+            auto cl = headers.find("content-length");
+            if (cl != headers.end()) {
+                long long parsed;
+                if (!parseLL(cl->second, parsed) || parsed < 0) {
+                    sendHttpJsonError(fd, 400, "Bad Request");
+                    close(fd); return;
+                }
+                if (parsed > 256 * 1024) {
+                    sendHttpJsonError(fd, 413, "Payload Too Large");
+                    close(fd); return;
+                }
+                contentLen = (size_t)parsed;
+            }
+        }
+        if (data.size() >= headerEnd + 4 + contentLen) break;
+    }
+    if (headerEnd == string::npos || data.size() > MAX_MSG) { close(fd); return; }
+    istringstream hs(data.substr(0, data.find("\r\n")));
+    string method, path, proto, extra;
+    hs >> method >> path >> proto >> extra;
+    if (method.empty() || path.empty() || !extra.empty()
+        || path[0] != '/' || (proto != "HTTP/1.1" && proto != "HTTP/1.0")) {
+        sendHttpJsonError(fd, 400, "Bad Request");
+        close(fd); return;
+    }
+    static const set<string> METHODS = {"GET", "POST", "OPTIONS", "HEAD"};
+    if (!METHODS.count(method)) {
+        // Method asing: 405 JSON + Allow, method tidak dipantulkan.
+        sendHttpJsonError(fd, 405, "Method Not Allowed",
+                          "Allow: GET, POST, OPTIONS, HEAD\r\n");
+        close(fd); return;
+    }
+    path = path.substr(0, path.find('?'));  // query string diabaikan, sama Python
+    if (method == "POST" && (path == "/tx" || path == "/block")) {
+        string ct;
+        auto it = headers.find("content-type");
+        if (it != headers.end()) {
+            ct = it->second;
+            for (char& ch : ct) ch = (char)tolower((unsigned char)ch);
+        }
+        if (ct != "application/json"
+            && ct.rfind("application/json;", 0) != 0) {
+            sendHttpJsonError(fd, 415, "Unsupported Media Type");
+            close(fd); return;
+        }
+    }
+    string body = data.substr(headerEnd + 4, contentLen);
+    // Origin dari peta header tervalidasi (ganda sudah ditolak 400 di
+    // atas): tepat satu Access-Control-Allow-Origin yang diterbitkan.
+    string origin;
+    if (auto it = headers.find("origin"); it != headers.end()) origin = it->second;
+    bool cors = corsAllowed(origin);
+    // IP klien untuk rate limit: API hanya bind loopback di belakang
+    // Caddy, jadi tanpa X-Forwarded-For semua pengguna internet berbagi
+    // satu jatah 127.0.0.1. Sama api.py: hanya percaya XFF dari peer
+    // loopback, ambil entri terakhir (yang ditambahkan proxy lokal),
+    // wajib IP literal valid; header ganda diabaikan.
+    string clientIp = peerIp;
+    if ((peerIp == "127.0.0.1" || peerIp == "::1")
+        && headerCounts["x-forwarded-for"] == 1) {
+        string xff = headers["x-forwarded-for"];
+        size_t comma = xff.rfind(',');
+        string last = comma == string::npos ? xff : xff.substr(comma + 1);
+        size_t b = last.find_first_not_of(" \t");
+        size_t e = last.find_last_not_of(" \t");
+        if (b != string::npos) {
+            last = last.substr(b, e - b + 1);
+            in_addr a4; in6_addr a6;
+            if (inet_pton(AF_INET, last.c_str(), &a4) == 1
+                || inet_pton(AF_INET6, last.c_str(), &a6) == 1)
+                clientIp = last;
+        }
+    }
+    bool isGet = method == "GET" || method == "HEAD";
+    Json resp; resp.type = Json::OBJ; int code = 200;
+    if (method == "OPTIONS") {
+        // preflight CORS: header izin hanya untuk origin terdaftar
+        ostringstream out;
+        out << "HTTP/1.1 204 No Content\r\n";
+        if (cors)
+            out << "Access-Control-Allow-Origin: " << origin << "\r\n"
+                << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                << "Access-Control-Allow-Headers: Content-Type\r\n"
+                << "Access-Control-Max-Age: 600\r\nVary: Origin\r\n";
+        out << "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        sendAll(fd, out.str());
+        close(fd);
+        return;
+    }
+    if (isGet && (path == "/assets/ct-sycee.png"
+                             || path == "/favicon.ico")) {
+        // Aset logo explorer (+ favicon tab): PNG tertanam di binary,
+        // setara route api.py; tanpa ini browser menampilkan ikon pecah.
+        ostringstream out;
+        if (!rateOk(clientIp, 300, 1, "api-get")) {
+            string payload = "{\"ok\":false}";
+            out << "HTTP/1.1 429 Too Many Requests\r\n"
+                << "Content-Type: application/json\r\n"
+                << "X-Content-Type-Options: nosniff\r\n"
+                << "Cache-Control: no-store\r\nContent-Length: "
+                << payload.size() << "\r\nConnection: close\r\n\r\n" << payload;
+        } else {
+            const string& png = logoPng();
+            out << "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+                << "X-Content-Type-Options: nosniff\r\n";
+            if (cors)
+                out << "Access-Control-Allow-Origin: " << origin
+                    << "\r\nVary: Origin\r\n";
+            out << "Cache-Control: public, max-age=86400\r\nContent-Length: "
+                << png.size() << "\r\nConnection: close\r\n\r\n"
+                << (method == "HEAD" ? string("") : png);
+        }
+        sendAll(fd, out.str());
+        close(fd);
+        return;
+    }
+    // bucket terpisah sama api.py: /chain 120, GET lain 300, POST 60
+    if (!rateOk(clientIp, method == "POST" ? 60 : path == "/chain" ? 120 : 300,
+                1, method == "POST" ? "api-post"
+                   : path == "/chain" ? "api-chain" : "api-get")) {
+        resp.o["ok"] = Json::boolean(false); code = 429;
+    } else {
+        lock_guard<mutex> lock(g_mu);
+        reloadLocked();
+        if (isGet && path == "/chain") {
+            resp.o["blocks"] = chainToJson(g_chain);
+            resp.o["height"] = Json::num(g_chain.back().index);
+        } else if (isGet && path.rfind("/balance/", 0) == 0) {
+            string addr = path.substr(9);
+            if (!validAddress(addr)) { resp.o["ok"] = Json::boolean(false); code = 400; }
+            else {
+                long long total = balances(g_chain)[addr];
+                long long spendableChain =
+                    spendableBalances(g_chain, g_chain.back().index + 1)[addr];
+                long long spendable = spendableChain;
+                for (auto& t : g_mempool) if (t.sender == addr) spendable -= t.amount + t.fee;
+                resp.o["balance"] = Json::num(total);
+                resp.o["spendable"] = Json::num(max(0LL, spendable));
+                resp.o["immature"] = Json::num(max(0LL, total - spendableChain));
+                resp.o["maturity_blocks"] = Json::num(COINBASE_MATURITY);
+                resp.o["height"] = Json::num(g_chain.back().index);
+            }
+        } else if (isGet && path == "/fee") {
+            resp.o["min_fee"] = Json::num(MIN_FEE);
+            resp.o["recommended_fee"] =
+                Json::num(recommendedFee((long long)g_mempool.size()));
+            resp.o["mempool"] = Json::num((long long)g_mempool.size());
+            Json tiers; tiers.type = Json::ARR;
+            for (auto& tier : FEE_TIERS) {
+                Json pair; pair.type = Json::ARR;
+                pair.a = {Json::num(tier[0]), Json::num(tier[1])};
+                tiers.a.push_back(pair);
+            }
+            resp.o["tiers"] = tiers;
+        } else if (isGet && (path == "/" || path == "/explorer")) {
+            resp.o["service"] = Json::str("ChineseTahil");
+            resp.o["height"] = Json::num(g_chain.back().index);
+        } else if (method == "POST" && path == "/tx") {
+            Json j; Tx t;
+            bool ok = parseJson(body, j) && txFromJson(j, t)
+                && addTxReasonLocked(t) == TX_OK;
+            if (ok) broadcastTx(t, "");
+            resp.o["ok"] = Json::boolean(ok);
+        } else if (method == "POST" && path == "/block") {
+            Json j; Block b; bool ok = false;
+            if (parseJson(body, j) && blockFromJson(j, b)) {
+                vector<Block> cand = g_chain; cand.push_back(b);
+                ok = replaceChainLocked(cand);
+                if (ok) { broadcastBlock(b, ""); tryOrphansLocked(""); }
+            }
+            resp.o["ok"] = Json::boolean(ok);
+            resp.o["height"] = Json::num(g_chain.back().index);
+        } else if (!isGet && method != "POST") {
+            resp.o["ok"] = Json::boolean(false); code = 405;
+        } else { resp.o["ok"] = Json::boolean(false); code = 404; }
+    }
+    string payload = resp.dump();
+    ostringstream out;
+    out << "HTTP/1.1 " << code
+        << (code == 200 ? " OK" : code == 400 ? " Bad Request"
+            : code == 404 ? " Not Found" : code == 405 ? " Method Not Allowed"
+            : " Too Many Requests")
+        << "\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\n";
+    if (cors)
+        out << "Access-Control-Allow-Origin: " << origin << "\r\nVary: Origin\r\n";
+    if (code == 405) out << "Allow: GET, POST, OPTIONS, HEAD\r\n";
+    out << "Cache-Control: no-store\r\nContent-Length: " << payload.size()
+        << "\r\nConnection: close\r\n\r\n"
+        << (method == "HEAD" ? string("") : payload);
+    sendAll(fd, out.str());  // di luar lock: klien lambat tidak memblokir node
+    close(fd);
+}

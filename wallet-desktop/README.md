@@ -43,6 +43,16 @@ Paket aplikasi Windows berbasis Electron tersedia dalam `windows-build/`.
   yang dikirim. Jumlah negatif, nol, pecahan di bawah 1 li, dan jumlah yang
   melampaui suplai maksimum ditolak. Imbalan blok baru dapat digunakan
   setelah matang 100 blok.
+- Setiap pengiriman membayar fee transaksi di atas jumlah yang diterima
+  penerima. Fee rekomendasi diambil dari `GET /fee` node sebelum
+  pengiriman dan naik bertingkat menurut isi mempool (minimum konsensus
+  0,001 CT atau 1 li; 0,002/0,005/0,01 CT saat mempool ramai), masuk ke
+  penambang bersama imbalan blok. Apabila node tidak terjangkau, fee
+  minimum 1 li digunakan dan keadaan itu ditampilkan apa adanya pada
+  formulir. Formulir dan konfirmasi menampilkan fee serta total yang
+  dibayar (jumlah + fee), tombol Maks mengisi saldo dapat digunakan
+  dikurangi fee, dan riwayat menampilkan fee setiap transaksi. Jumlah
+  pada URI permintaan pembayaran adalah jumlah yang diterima penerima.
 - Fitur yang tersedia meliputi saldo yang dapat digunakan dan saldo yang
   belum matang, tombol untuk menyembunyikan saldo dan riwayat, pengiriman,
   penerimaan, kontak alamat, alamat pantauan, riwayat transaksi, berita

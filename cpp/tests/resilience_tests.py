@@ -56,8 +56,12 @@ def write_chain_file(directory, blocks):
     with open(os.path.join(directory, "data", "chain.txt"), "w") as f:
         for b in blocks:
             line = ";".join(
-                "%s>%s:%d:%d:%s:%s" % (t["sender"], t["recipient"], t["amount"],
-                                       t["nonce"], ",".join(t["sig"]), t["pubkey"])
+                ("%s>%s:%d:%d:%s:%s" % (t["sender"], t["recipient"], t["amount"],
+                                        t["nonce"], ",".join(t["sig"]), t["pubkey"]))
+                if t["sender"] == "COINBASE" else
+                ("%s>%s:%d:%d:%d:%s:%s" % (t["sender"], t["recipient"], t["amount"],
+                                           t["fee"], t["nonce"],
+                                           ",".join(t["sig"]), t["pubkey"]))
                 for t in b["txs"])
             f.write("%d\t%s\t%s\t%d\t%s\t%d\t%d\n" % (
                 b["index"], b["prev_hash"], b["hash"], b["nonce"], line,
@@ -188,8 +192,8 @@ def main():
             relayed = False
             for _ in range(40):
                 detail = get_json(api_c, f"/balance/{miner.address}")
-                # spendable C berkurang 1000 li oleh tx pending hasil relay
-                if detail["spendable"] == 50000 - 5000 - 1000:
+                # spendable C berkurang amount+fee tx pending hasil relay
+                if detail["spendable"] == 50000 - 5001 - 1001:
                     relayed = True; break
                 time.sleep(0.25)
             check("relay: tx menyebar A->B->C", relayed)
@@ -202,22 +206,42 @@ def main():
             check("API PUT 405",
                   b"405" in raw_http(api_a, b"PUT /tx HTTP/1.1\r\nHost: x\r\n"
                                             b"Content-Length: 2\r\n\r\n{}"))
-            check("API chunked ditolak",
-                  raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
-                                  b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n") == b"")
-            check("API Content-Length ganda ditolak",
-                  raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
-                                  b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}") == b"")
+            check("API chunked ditolak 400",
+                  b" 400 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
+                                  b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"))
+            check("API Content-Length ganda ditolak 400",
+                  b" 400 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
+                                  b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}"))
+            # paritas OWASP: header cacat 400, >32KB 431, CT wajib 415,
+            # method asing 405 JSON + Allow tanpa pantulan
+            for nama, req in [
+                    ("obs-fold", b"GET / HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n"),
+                    ("tanpa colon", b"GET / HTTP/1.1\r\nHost: x\r\nBad\r\n\r\n"),
+                    ("Host ganda", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"),
+                    ("NUL", b"GET / HTTP/1.1\r\nHost: x\r\nX-A: a\x00b\r\n\r\n")]:
+                check(f"API header cacat {nama} 400",
+                      b" 400 " in raw_http(api_a, req))
+            check("API header >32KB 431",
+                  b" 431 " in raw_http(api_a, b"GET / HTTP/1.1\r\nHost: x\r\nX: "
+                                       + b"A" * 40000 + b"\r\n\r\n"))
+            check("API POST /tx tanpa Content-Type 415",
+                  b" 415 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
+                                       b"Content-Length: 2\r\n\r\n{}"))
+            check("API POST /block Content-Type salah 415",
+                  b" 415 " in raw_http(api_a, b"POST /block HTTP/1.1\r\nHost: x\r\n"
+                                       b"Content-Type: text/plain\r\n"
+                                       b"Content-Length: 2\r\n\r\n{}"))
+            r405 = raw_http(api_a, b"FOOBAR /tx HTTP/1.1\r\nHost: x\r\n\r\n")
+            check("API method asing 405 JSON + Allow tanpa pantulan",
+                  b" 405 " in r405 and b"Allow: GET, POST, OPTIONS, HEAD" in r405
+                  and b'"ok": false' in r405 and b"FOOBAR" not in r405)
             mixed = json.dumps({"type": "x"}).encode()
             resp = raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
                                    b"CoNtEnT-LeNgTh: " + str(len(mixed)).encode()
                                    + b"\r\n\r\n" + mixed)
             check("API Content-Length mixed-case dibaca", b'"ok": false' in resp)
-            check("API header raksasa ditolak",
-                  raw_http(api_a, b"GET / HTTP/1.1\r\nX: " + b"A" * 20000
-                           + b"\r\n\r\n") == b"")
-            check("API JSON mentah tanpa HTTP ditolak",
-                  raw_http(api_a, b'{"type":"get_chain"}\n') == b"")
+            check("API JSON mentah tanpa HTTP ditolak 400",
+                  b" 400 " in raw_http(api_a, b'{"type":"get_chain"}\r\n\r\n'))
             check("API balance alamat invalid 400",
                   b"400" in raw_http(api_a, b"GET /balance/bukanalamat HTTP/1.1\r\n"
                                             b"Host: x\r\n\r\n"))
@@ -292,7 +316,7 @@ def main():
                   wait_height(api_a2, 101))
             check("crash recovery node: mempool tx pulih dari file",
                   get_json(api_a2, f"/balance/{miner.address}")["spendable"]
-                  == 50000 - 5000 - 1000)
+                  == 50000 - 5001 - 1001)
             # sisa file tmp crash tidak merusak rantai
             with open(os.path.join(dirs["A"], "data", "chain.txt.tmp.999"), "w") as f:
                 f.write("sisa crash")
@@ -321,7 +345,7 @@ def main():
                                cwd=tmp, capture_output=True, text=True, timeout=30)
             check("send CLI saat node jalan", r.returncode == 0)
             check("node melihat mempool dari send CLI (reload)",
-                  get_json(api, f"/balance/{miner.address}")["spendable"] == 45000)
+                  get_json(api, f"/balance/{miner.address}")["spendable"] == 44999)  # 5 CT + fee 1 li
             miner_proc = subprocess.Popen([BIN, "miner", sink.address], cwd=tmp,
                                           stdout=subprocess.DEVNULL,
                                           stderr=subprocess.DEVNULL)

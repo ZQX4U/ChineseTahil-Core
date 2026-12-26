@@ -89,17 +89,20 @@ public class TestPasswordWatch {
 
         // Saldo + riwayat dari rantai, tanpa kunci apa pun
         List<String> chain = Arrays.asList(
-            "COINBASE>" + other + ":50000:0::",
-            "COINBASE>" + own + ":50000:1::;" + other + ">" + third + ":12345:0:sig:pub",
-            "COINBASE>" + own + ":50000:2::;" + third + ">" + other + ":2000:0:sig:pub");
-        check(WatchOnly.totalBalance(other, chain) == 50000 - 12345 + 2000,
+            "COINBASE>" + other + ":50000::0::",
+            "COINBASE>" + own + ":50000::1::;" + other + ">" + third + ":12345:5:0:sig:pub",
+            "COINBASE>" + own + ":50000::2::;" + third + ">" + other + ":2000:2:0:sig:pub");
+        // Pengirim didebit amount+fee, penerima menerima amount utuh.
+        check(WatchOnly.totalBalance(other, chain) == 50000 - 12345 - 5 + 2000,
             "saldo watch-only: " + WatchOnly.totalBalance(other, chain));
-        check(WatchOnly.totalBalance(third, chain) == 12345 - 2000, "saldo pihak ketiga");
+        check(WatchOnly.totalBalance(third, chain) == 12345 - 2000 - 2, "saldo pihak ketiga");
         List<WatchOnly.History> hist = WatchOnly.history(other, chain);
         check(hist.size() == 3, "riwayat watch-only: " + hist.size());
         check(hist.get(0).title.equals("Terima") && hist.get(0).amount == 2000
+            && hist.get(0).fee == 2
             && hist.get(0).block == 2 && hist.get(0).incoming, "riwayat terbaru dulu");
         check(hist.get(1).title.equals("Kirim") && !hist.get(1).incoming
+            && hist.get(1).fee == 5
             && hist.get(1).other.equals(third), "riwayat kirim");
         check(hist.get(2).title.equals("Reward blok") && hist.get(2).amount == 50000,
             "riwayat reward");

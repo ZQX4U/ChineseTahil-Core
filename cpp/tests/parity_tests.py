@@ -171,9 +171,14 @@ def main():
                 with open(os.path.join(tmp, "data", "chain.txt"), "w") as f:
                     for b in chain_h:
                         line = ";".join(
-                            "%s>%s:%d:%d:%s:%s" % (
+                            ("%s>%s:%d:%d:%s:%s" % (
                                 t["sender"], t["recipient"], t["amount"], t["nonce"],
-                                ",".join(t["sig"]), t["pubkey"]) for t in b["txs"])
+                                ",".join(t["sig"]), t["pubkey"]))
+                            if t["sender"] == "COINBASE" else
+                            ("%s>%s:%d:%d:%d:%s:%s" % (
+                                t["sender"], t["recipient"], t["amount"], t["fee"],
+                                t["nonce"], ",".join(t["sig"]), t["pubkey"]))
+                            for t in b["txs"])
                         f.write("%d\t%s\t%s\t%d\t%s\t%d\t%d\n" % (
                             b["index"], b["prev_hash"], b["hash"], b["nonce"],
                             line, b["timestamp"], b["difficulty"]))

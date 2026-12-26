@@ -41,7 +41,7 @@ public class TestI18n {
         check(I18n.t("send").equals("Send") && I18n.t("security").equals("Security")
               && I18n.t("language").equals("Language"), "label English");
         check(I18n.t("account_n", 2).equals("Account 2"), "format English");
-        check(I18n.t("confirm_send_msg", "1.500", "CTabc").contains("CTabc"),
+        check(I18n.t("confirm_send_msg", "1.500", "0.001", "1.501", "CTabc").contains("CTabc"),
               "argumen English");
         I18n.setLang(I18n.ZH);
         check(I18n.t("send").equals("发送") && I18n.t("security").equals("安全")

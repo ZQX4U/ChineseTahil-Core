@@ -11,7 +11,10 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.widget.*;
 import java.math.BigInteger;
@@ -37,7 +40,7 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     String sessionPin;  // kunci pembuka sesi ini: password panjang (PIN lama hanya buat migrasi sekali)
     BigInteger priv; String pub, address;
-    List<String[]> blocks = new ArrayList<>(); // index, prev, hash, nonce, txs(joined ;)
+    volatile List<String[]> blocks = new ArrayList<>(); // index, prev, hash, nonce, txs(joined ;)
     TextView balanceView, addressView, statusView, historyView;
     TextView accountView, bioStatus;
     EditText toView, amountView;
@@ -62,6 +65,60 @@ public class MainActivity extends Activity {
     long recommendedFeeLi = Fee.MIN_FEE_LI;
     long mempoolSize = -1; // -1 = belum pernah terbaca dari node
     String syncNoteKey = ""; // kunci I18n, diterjemahkan saat ditampilkan
+    // Sinkronisasi otomatis berkala selagi wallet terbuka dan
+    // aplikasi di depan: saldo/riwayat mengikuti blok baru tanpa
+    // harus keluar-masuk (relog). Polling ringan karena syncNode
+    // melewatkan unduhan rantai bila tip peer sama persis.
+    static final long AUTO_SYNC_MS = 15000;
+    final android.os.Handler autoSyncHandler =
+        new android.os.Handler(android.os.Looper.getMainLooper());
+    boolean autoSyncOn = false;
+    final java.util.concurrent.atomic.AtomicBoolean syncBusy =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    final Object syncNodeLock = new Object();
+    final Runnable autoSyncTick = new Runnable() {
+        @Override public void run() {
+            if (!autoSyncOn) return;
+            syncInBackground();
+            autoSyncHandler.postDelayed(this, AUTO_SYNC_MS);
+        }
+    };
+    void startAutoSync() {
+        if (autoSyncOn) return;
+        autoSyncOn = true;
+        autoSyncHandler.removeCallbacks(autoSyncTick);
+        autoSyncHandler.postDelayed(autoSyncTick, AUTO_SYNC_MS);
+    }
+    void stopAutoSync() {
+        autoSyncOn = false;
+        autoSyncHandler.removeCallbacks(autoSyncTick);
+    }
+    // Satu sinkronisasi latar; panggilan yang tumpang tindih
+    // dilewati, tampilan diperbarui di utas utama sesudahnya.
+    void syncInBackground() {
+        if (priv == null || address == null) return;
+        if (!syncBusy.compareAndSet(false, true)) return;
+        final long before = blocks.isEmpty() ? -1 : blocks.size() - 1;
+        final boolean wasOnline = nodeOnline;
+        new Thread(() -> {
+            boolean online;
+            try {
+                online = syncNode();
+            } finally {
+                syncBusy.set(false);
+            }
+            final long after = blocks.isEmpty() ? -1 : blocks.size() - 1;
+            final boolean changed = after != before || online != wasOnline;
+            runOnUiThread(() -> {
+                if (priv == null || isFinishing()) return;
+                refresh();
+                if (changed && statusView != null)
+                    statusView.setText(syncNoteKey.isEmpty()
+                        ? I18n.t(online ? "node_synced" : "node_offline_local")
+                        : I18n.t(syncNoteKey));
+            });
+        }).start();
+    }
     // Aturan rantai + fee ada di ChainRules/Fee (kelas murni yang
     // dites di JVM); di sini hanya delegasi agar pemanggil lama tetap.
     String txid(String tx) { return ChainRules.txid(tx); }
@@ -84,6 +141,9 @@ public class MainActivity extends Activity {
         return ChainRules.parseChain(arr);
     }
     boolean syncNode() {
+        synchronized (syncNodeLock) { return syncNodeLocked(); }
+    }
+    boolean syncNodeLocked() {
         syncOffline = false;
         // Sambung langsung ke P2P node (TCP 8334), handshake version/verack,
         // ambil rantai + mempool, validasi penuh lokal sebelum diterima.
@@ -93,10 +153,18 @@ public class MainActivity extends Activity {
             peer.connect(myHeight, myTip);
             if (!peer.ping()) { nodeOnline = false; syncNoteKey = "node_no_ping"; return false; }
             nodeOnline = true;
-            java.util.List<String[]> fresh = parseChain(peer.getChain());
+            // Tip peer sama persis dengan tip lokal: rantai tidak
+            // berubah, lewati unduhan rantai penuh (polling berkala
+            // tetap ringan di HP dan jaringan lambat). Mempool di
+            // bawah tetap dibaca untuk fee dan nonce tertunda.
+            boolean sameTip = !blocks.isEmpty()
+                && peer.peerHeight == myHeight
+                && myTip.equals(peer.peerTip);
+            java.util.List<String[]> fresh = sameTip ? null
+                : parseChain(peer.getChain());
             // anti-eclipse/fork palsu: hanya terima rantai dengan total work lebih
             // besar dan reorg tidak lebih dalam dari 100 blok (sama seperti node)
-            if (workOf(fresh).compareTo(workOf(blocks)) > 0) {
+            if (fresh != null && workOf(fresh).compareTo(workOf(blocks)) > 0) {
                 int common = 0;
                 while (common < blocks.size() && common < fresh.size()
                         && blocks.get(common)[2].equals(fresh.get(common)[2])) common++;
@@ -255,7 +323,7 @@ public class MainActivity extends Activity {
             return hex;
         } catch (Exception e) { return null; }
     }
-    Map<String, Long> balances() { return ChainRules.balances(blocks); }
+    Map<String, Long> balances() { java.util.List<String[]> snap = blocks; return ChainRules.balances(snap); }
     long totalBalance() { return totalBalanceOf(address); }
     long totalBalanceOf(String addr) { return balances().getOrDefault(addr, 0L); }
     // Coinbase blok j terkunci sampai blok j+100. Tx berikutnya paling cepat
@@ -263,10 +331,11 @@ public class MainActivity extends Activity {
     // dengan j + 100 > blocks.size().
     long immatureBalance() { return immatureOf(address); }
     long immatureOf(String addr) {
+        java.util.List<String[]> snap = blocks;
         long locked = 0;
-        for (int i = 0; i < blocks.size(); i++) {
-            if (Maturity.isMature(i, blocks.size())) continue;
-            String cb = blocks.get(i)[4].split(";", -1)[0];
+        for (int i = 0; i < snap.size(); i++) {
+            if (Maturity.isMature(i, snap.size())) continue;
+            String cb = snap.get(i)[4].split(";", -1)[0];
             String[] f = cb.split("[:>]", -1);
             if (f.length == 7 && f[0].equals("COINBASE") && f[1].equals(addr))
                 locked += Long.parseLong(f[2]);
@@ -281,7 +350,8 @@ public class MainActivity extends Activity {
     }
     long nextNonce() {
         long n = Math.max(0, pendingNonce);
-        for (String[] b : blocks) for (String tx : b[4].split(";")) {
+        java.util.List<String[]> snap = blocks;
+        for (String[] b : snap) for (String tx : b[4].split(";")) {
             String[] f = tx.split("[:>]", -1);
             if (f.length == 7 && f[0].equals(address))
                 n = Math.max(n, Long.parseLong(f[4]) + 1);
@@ -340,38 +410,374 @@ public class MainActivity extends Activity {
         @Override public AlertDialog show() { return applySecure(super.show()); }
     }
     AlertDialog.Builder dlg() { return new SecureBuilder(this, false); }
-    // Dialog daftar pilihan: pesan + tombol pilihan dalam satu tampilan.
-    // AlertDialog setMessage+setItems membuat daftar tidak tampil di
-    // Android, jadi semua menu pilihan memakai helper ini.
+
+    // ---------- Dialog Liquid Glass ----------
+    // Kaca bening sungguhan, bukan kartu charcoal pekat: isian
+    // hanya tint gelap tipis sehingga layar di belakang dialog
+    // tetap terlihat tembus, ditambah kilau specular di kiri
+    // atas, pantulan emas di tepi bawah, dan rim terang dua
+    // lapis seperti tepi kaca cair. Di Android 12+ latar di
+    // belakang jendela juga diburamkan sistem (blur behind);
+    // di HP lama transparansi + rim tetap bekerja tanpa blur.
+    // Redup latar sengaja ringan agar tembusnya terasa, tint
+    // kartu menjaga teks tetap terbaca di atas latar ramai.
+    LayerDrawable glassDialogBg() {
+        GradientDrawable tint = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            new int[]{Color.argb(46, 70, 76, 88), Color.argb(66, 13, 15, 19),
+                      Color.argb(50, 66, 50, 22)});
+        tint.setCornerRadius(dp(34));
+        GradientDrawable sheen = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.argb(96, 255, 255, 255), Color.argb(22, 255, 255, 255),
+                      Color.argb(0, 255, 255, 255)});
+        sheen.setCornerRadius(dp(34));
+        GradientDrawable glow = new GradientDrawable();
+        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        glow.setGradientCenter(0.10f, 0.0f);
+        glow.setGradientRadius(dp(300));
+        glow.setColors(new int[]{Color.argb(120, 255, 252, 235),
+                                 Color.argb(0, 255, 248, 220)});
+        glow.setCornerRadius(dp(34));
+        GradientDrawable refract = new GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP,
+            new int[]{Color.argb(70, 255, 226, 140), Color.argb(0, 212, 175, 55)});
+        refract.setCornerRadius(dp(34));
+        GradientDrawable rim = new GradientDrawable();
+        rim.setColor(Color.TRANSPARENT);
+        rim.setCornerRadius(dp(34));
+        rim.setStroke(Math.max(2, dp(1)), Color.argb(245, 255, 255, 255));
+        GradientDrawable innerRim = new GradientDrawable();
+        innerRim.setColor(Color.TRANSPARENT);
+        innerRim.setCornerRadius(dp(32));
+        innerRim.setStroke(1, Color.argb(96, 255, 240, 190));
+        LayerDrawable layers = new LayerDrawable(new android.graphics.drawable.Drawable[]{
+            tint, glow, sheen, refract, rim, innerRim});
+        layers.setLayerInset(5, dp(2), dp(2), dp(2), dp(2));
+        return layers;
+    }
+    // Jendela dialog kaca: transparan, redup ringan, dan blur
+    // latar di Android 12+ agar isi di belakang dialog terlihat
+    // buram tembus seperti kaca asli.
+    void applyGlassWindow(AlertDialog dialog, float dim) {
+        if (dialog.getWindow() == null) return;
+        dialog.getWindow().setBackgroundDrawable(
+            new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+        dialog.getWindow().setLayout(width,
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT);
+        android.view.WindowManager.LayoutParams attrs =
+            dialog.getWindow().getAttributes();
+        attrs.dimAmount = dim;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            attrs.flags |= android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+            attrs.setBlurBehindRadius(dp(56));
+        }
+        dialog.getWindow().setAttributes(attrs);
+    }
+    // Panel kaca di dalam kartu dialog (baris pilihan, rincian
+    // jumlah, alamat). Pilihan aktif diberi tepi dan semburat emas.
+    GradientDrawable glassPanelBg(boolean highlighted) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            highlighted
+                ? new int[]{Color.argb(58, 212, 175, 55), Color.argb(26, 212, 175, 55),
+                            Color.argb(40, 255, 255, 255)}
+                : new int[]{Color.argb(38, 255, 255, 255), Color.argb(15, 255, 255, 255),
+                            Color.argb(30, 255, 255, 255)});
+        g.setCornerRadius(dp(22));
+        g.setStroke(highlighted ? 2 : 1, highlighted
+            ? Color.argb(215, 255, 226, 140) : Color.argb(125, 255, 255, 255));
+        return g;
+    }
+    // Permukaan kaca bening yang sama untuk seluruh layar utama
+    // (beranda, berita, kirim, riwayat, keamanan): tint tipis,
+    // kilau atas, pantulan emas bawah, rim terang. Statis dan
+    // ringan untuk HP lama, tanpa blur bergerak.
+    LayerDrawable glassSurfaceBg(int radiusDp, boolean highlighted) {
+        int r = dp(radiusDp);
+        // Kaca gelembung bening: tint sangat tipis agar latar
+        // tembus, kilau specular radial di kiri atas, pita cahaya
+        // di tepi atas, refraksi emas di tepi bawah, dan rim
+        // terang dua lapis seperti permukaan gelembung.
+        GradientDrawable tint = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            highlighted
+                ? new int[]{Color.argb(34, 212, 175, 55), Color.argb(18, 30, 28, 22),
+                            Color.argb(26, 255, 255, 255)}
+                : new int[]{Color.argb(28, 255, 255, 255), Color.argb(10, 255, 255, 255),
+                            Color.argb(20, 212, 175, 55)});
+        tint.setCornerRadius(r);
+        GradientDrawable glow = new GradientDrawable();
+        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        glow.setGradientCenter(0.12f, 0.0f);
+        glow.setGradientRadius(dp(320));
+        glow.setColors(new int[]{Color.argb(88, 255, 252, 235),
+                                 Color.argb(0, 255, 252, 235)});
+        glow.setCornerRadius(r);
+        GradientDrawable sheen = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.argb(84, 255, 255, 255), Color.argb(18, 255, 255, 255),
+                      Color.argb(0, 255, 255, 255), Color.argb(0, 255, 255, 255)});
+        sheen.setCornerRadius(r);
+        GradientDrawable refract = new GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP,
+            new int[]{Color.argb(56, 255, 226, 140), Color.argb(14, 212, 175, 55),
+                      Color.argb(0, 212, 175, 55)});
+        refract.setCornerRadius(r);
+        GradientDrawable rim = new GradientDrawable();
+        rim.setColor(Color.TRANSPARENT);
+        rim.setCornerRadius(r);
+        rim.setStroke(Math.max(2, dp(1)), highlighted
+            ? Color.argb(235, 255, 240, 200) : Color.argb(205, 255, 255, 255));
+        GradientDrawable innerRim = new GradientDrawable();
+        innerRim.setColor(Color.TRANSPARENT);
+        innerRim.setCornerRadius(Math.max(dp(4), r - dp(2)));
+        innerRim.setStroke(1, Color.argb(90, 255, 255, 255));
+        LayerDrawable layers = new LayerDrawable(new android.graphics.drawable.Drawable[]{
+            tint, glow, sheen, refract, rim, innerRim});
+        layers.setLayerInset(5, dp(2), dp(2), dp(2), dp(2));
+        return layers;
+    }
+    Button glassDialogButton(String label, boolean primary) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        b.setMinHeight(dp(54));
+        b.setPadding(dp(20), dp(12), dp(20), dp(12));
+        b.setStateListAnimator(null);
+        if (primary) {
+            b.setTextColor(Color.rgb(28, 22, 6));
+            b.setBackground(goldBtnBg());
+            b.setElevation(dp(6));
+        } else {
+            b.setTextColor(INK);
+            GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.argb(48, 255, 255, 255), Color.argb(18, 255, 255, 255),
+                          Color.argb(34, 255, 255, 255)});
+            bg.setCornerRadius(dp(28));
+            bg.setStroke(1, Color.argb(185, 255, 255, 255));
+            b.setBackground(bg);
+        }
+        return b;
+    }
+    // Kartu dialog dengan judul dan garis aksen emas kecil.
+    LinearLayout glassDialogCard(String title) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(24), dp(24), dp(24), dp(24));
+        card.setBackground(glassDialogBg());
+        card.setElevation(dp(14));
+        android.view.View accent = new android.view.View(this);
+        GradientDrawable accentBg = new GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            new int[]{GOLD, Color.argb(0, 212, 175, 55)});
+        accentBg.setCornerRadius(dp(3));
+        accent.setBackground(accentBg);
+        card.addView(accent, new LinearLayout.LayoutParams(dp(40), dp(4)));
+        TextView head = text(title, 20, INK, true);
+        head.setGravity(Gravity.START);
+        head.setLineSpacing(0, 1.2f);
+        head.setShadowLayer(dp(6), 0, dp(2), Color.argb(170, 0, 0, 0));
+        LinearLayout.LayoutParams headLp = new LinearLayout.LayoutParams(-1, -2);
+        headLp.setMargins(0, dp(12), 0, 0);
+        card.addView(head, headLp);
+        return card;
+    }
+    AlertDialog showGlassDialog(LinearLayout card) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(card, new ScrollView.LayoutParams(-1, -2));
+        AlertDialog dialog = dlg().setView(scroll).create();
+        dialog.show();
+        applyGlassWindow(dialog, 0.30f);
+        card.setAlpha(0f);
+        card.setScaleX(0.96f);
+        card.setScaleY(0.96f);
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).start();
+        return dialog;
+    }
+    void addDialogCancel(LinearLayout card, final AlertDialog[] ref,
+                         Runnable onCancel) {
+        Button cancel = glassDialogButton(I18n.t("cancel"), false);
+        cancel.setContentDescription(I18n.t("cancel"));
+        cancel.setOnClickListener(v -> {
+            if (ref[0] != null) ref[0].dismiss();
+            if (onCancel != null) onCancel.run();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(10), 0, 0);
+        card.addView(cancel, lp);
+    }
+    // Baris label-nilai pada rincian konfirmasi kirim.
+    LinearLayout dialogDetailRow(String label, String value, boolean strong) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lab = text(label, 14, MUTED, false);
+        lab.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        lab.setLineSpacing(0, 1.3f);
+        row.addView(lab, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView val = text(value, 14, strong ? GOLD : INK, true);
+        val.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        val.setLineSpacing(0, 1.3f);
+        LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(-2, -2);
+        valLp.setMargins(dp(12), 0, 0, 0);
+        row.addView(val, valLp);
+        return row;
+    }
+
+    // Dialog daftar pilihan: pesan + tombol pilihan dalam satu
+    // kartu Liquid Glass. AlertDialog setMessage+setItems membuat
+    // daftar tidak tampil di Android, jadi semua menu pilihan
+    // (akun, bahasa, kontak, alamat pantauan) memakai helper ini.
+    // Pilihan aktif bertanda centang diberi semburat emas, pilihan
+    // tambah baru berawalan + berwarna emas. Batal selalu tampil
+    // sebagai tombol kaca penuh dan tidak mengubah data.
     interface ChoiceAction { void run(int which); }
     void choiceDialog(String title, String message, String[] items, ChoiceAction action) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        LinearLayout card = glassDialogCard(title);
         if (message != null && !message.isEmpty()) {
-            TextView msg = text(message, 14, MUTED, false);
-            msg.setLineSpacing(dp(3), 1.2f);
-            msg.setPadding(0, dp(6), 0, dp(14));
-            box.addView(msg);
+            TextView msg = text(message, 14, Color.rgb(224, 218, 204), false);
+            msg.setShadowLayer(dp(5), 0, dp(1), Color.argb(170, 0, 0, 0));
+            msg.setGravity(Gravity.START);
+            msg.setLineSpacing(0, 1.4f);
+            LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(-1, -2);
+            msgLp.setMargins(0, dp(8), 0, dp(16));
+            card.addView(msg, msgLp);
         }
         final AlertDialog[] ref = new AlertDialog[1];
         for (int i = 0; i < items.length; i++) {
             final int idx = i;
-            Button b = pill(items[i], Color.rgb(34, 35, 40), INK);
+            boolean selected = items[i].startsWith("✓");
+            boolean addNew = items[i].startsWith("+");
+            Button b = new Button(this);
+            b.setText(items[i]);
+            b.setAllCaps(false);
+            b.setTextSize(15);
+            b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            b.setTextColor(addNew ? GOLD : INK);
             b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setLineSpacing(0, 1.3f);
+            b.setIncludeFontPadding(false);
             b.setMinHeight(dp(56));
+            b.setPadding(dp(16), dp(12), dp(16), dp(12));
+            b.setBackground(glassPanelBg(selected));
+            b.setStateListAnimator(null);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            if (i > 0) lp.setMargins(0, dp(10), 0, 0);
+            lp.setMargins(0, i == 0 && (message == null || message.isEmpty())
+                ? dp(16) : (i == 0 ? 0 : dp(10)), 0, 0);
             b.setLayoutParams(lp);
             b.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); action.run(idx); });
-            box.addView(b);
+            card.addView(b);
         }
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(box);
-        ref[0] = dlg().setTitle(title).setView(scroll)
-            .setNegativeButton(I18n.t("cancel"),
-                (d, w) -> statusView.setText(I18n.t("cancelled_no_change"))).create();
-        ref[0].show();
+        addDialogCancel(card, ref,
+            () -> statusView.setText(I18n.t("cancelled_no_change")));
+        ref[0] = showGlassDialog(card);
+    }
+
+    // Konfirmasi kirim dalam kartu Liquid Glass: jumlah besar di
+    // panel kaca, rincian biaya dan total, alamat lengkap
+    // berkelompok di panel tersendiri, catatan sumber/peringatan
+    // bila ada, lalu tombol emas Ya, kirim dan tombol Batal.
+    // Isi dan urutan persis konfirmasi sebelumnya, hanya
+    // tampilannya yang dirapikan.
+    void confirmSendDialog(String to, long amt, long fee, String note,
+                           Runnable onConfirm) {
+        LinearLayout card = glassDialogCard(I18n.t("confirm_send"));
+
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.START);
+        hero.setPadding(dp(16), dp(16), dp(16), dp(16));
+        hero.setBackground(glassPanelBg(true));
+        TextView heroLabel = text(I18n.t("recipient_amount"), 12, MUTED, true);
+        heroLabel.setAllCaps(true);
+        heroLabel.setLetterSpacing(0.08f);
+        heroLabel.setGravity(Gravity.START);
+        hero.addView(heroLabel, new LinearLayout.LayoutParams(-1, -2));
+        TextView heroAmount = text(fmtPlainLi(amt) + " CT", 32, INK, true);
+        heroAmount.setGravity(Gravity.START);
+        heroAmount.setLineSpacing(0, 1.1f);
+        LinearLayout.LayoutParams heroAmtLp = new LinearLayout.LayoutParams(-1, -2);
+        heroAmtLp.setMargins(0, dp(8), 0, 0);
+        hero.addView(heroAmount, heroAmtLp);
+        TextView heroLi = text(amt + " li", 13, MUTED, false);
+        heroLi.setGravity(Gravity.START);
+        LinearLayout.LayoutParams heroLiLp = new LinearLayout.LayoutParams(-1, -2);
+        heroLiLp.setMargins(0, dp(6), 0, 0);
+        hero.addView(heroLi, heroLiLp);
+        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(-1, -2);
+        heroLp.setMargins(0, dp(16), 0, 0);
+        card.addView(hero, heroLp);
+
+        LinearLayout detail = new LinearLayout(this);
+        detail.setOrientation(LinearLayout.VERTICAL);
+        detail.setPadding(dp(16), dp(16), dp(16), dp(16));
+        detail.setBackground(glassPanelBg(false));
+        detail.addView(dialogDetailRow(I18n.t("network_fee"),
+            fmtPlainLi(fee) + " CT (" + fee + " li)", false),
+            new LinearLayout.LayoutParams(-1, -2));
+        android.view.View divider = new android.view.View(this);
+        divider.setBackgroundColor(Color.argb(46, 255, 255, 255));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(-1, 1);
+        divLp.setMargins(0, dp(12), 0, dp(12));
+        detail.addView(divider, divLp);
+        detail.addView(dialogDetailRow(I18n.t("total_paid"),
+            fmtPlainLi(amt + fee) + " CT (" + (amt + fee) + " li)", true),
+            new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(-1, -2);
+        detailLp.setMargins(0, dp(10), 0, 0);
+        card.addView(detail, detailLp);
+
+        TextView addrLabel = text(I18n.t("full_address"), 12, MUTED, true);
+        addrLabel.setAllCaps(true);
+        addrLabel.setLetterSpacing(0.08f);
+        addrLabel.setGravity(Gravity.START);
+        LinearLayout.LayoutParams addrLabLp = new LinearLayout.LayoutParams(-1, -2);
+        addrLabLp.setMargins(0, dp(20), 0, dp(8));
+        card.addView(addrLabel, addrLabLp);
+        TextView addr = text(SendGuard.grouped(to), 15, INK, true);
+        addr.setTypeface(android.graphics.Typeface.MONOSPACE);
+        addr.setGravity(Gravity.START);
+        addr.setLineSpacing(0, 1.45f);
+        addr.setPadding(dp(16), dp(14), dp(16), dp(14));
+        addr.setBackground(glassPanelBg(false));
+        card.addView(addr, new LinearLayout.LayoutParams(-1, -2));
+
+        if (note != null && !note.trim().isEmpty()) {
+            TextView noteView = text(note.trim(), 14, GOLD, false);
+            noteView.setGravity(Gravity.START);
+            noteView.setLineSpacing(0, 1.4f);
+            noteView.setPadding(dp(16), dp(14), dp(16), dp(14));
+            noteView.setBackground(glassPanelBg(true));
+            LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(-1, -2);
+            noteLp.setMargins(0, dp(10), 0, 0);
+            card.addView(noteView, noteLp);
+        }
+
+        TextView warn = text(I18n.t("confirm_send_warn"), 13, MUTED, false);
+        warn.setGravity(Gravity.START);
+        warn.setLineSpacing(0, 1.4f);
+        LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(-1, -2);
+        warnLp.setMargins(0, dp(14), 0, 0);
+        card.addView(warn, warnLp);
+
+        final AlertDialog[] ref = new AlertDialog[1];
+        Button primary = glassDialogButton(I18n.t("yes_send"), true);
+        primary.setOnClickListener(v -> {
+            if (ref[0] != null) ref[0].dismiss();
+            onConfirm.run();
+        });
+        LinearLayout.LayoutParams primLp = new LinearLayout.LayoutParams(-1, -2);
+        primLp.setMargins(0, dp(18), 0, 0);
+        card.addView(primary, primLp);
+        addDialogCancel(card, ref, null);
+        ref[0] = showGlassDialog(card);
     }
     AlertDialog.Builder secureDlg() { return new SecureBuilder(this, true); }
     void roundClip(android.view.View v, final int radiusDp) {
@@ -432,6 +838,10 @@ public class MainActivity extends Activity {
             p.setColor(color); p.setStyle(android.graphics.Paint.Style.STROKE);
             p.setStrokeWidth(Math.max(2f, dp(2) * 1.25f)); p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
             p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            // Panah putih di atas emas diberi bayangan cokelat tipis
+            // agar tetap tegas terbaca, tanpa mengubah warnanya.
+            if (color == Color.WHITE)
+                p.setShadowLayer(dp(2), 0, dp(1), Color.argb(120, 90, 64, 0));
             float w = getWidth(), h = getHeight(), cx = w / 2f, cy = h / 2f, r = Math.min(w, h) * 0.30f;
             android.graphics.Path path = new android.graphics.Path();
             switch (kind) {
@@ -443,17 +853,29 @@ public class MainActivity extends Activity {
                     c.drawLine(cx + r, cy - r, cx - r, cy + r, p);
                     path.moveTo(cx - r * 0.1f, cy + r); path.lineTo(cx - r, cy + r); path.lineTo(cx - r, cy + r * 0.1f);
                     c.drawPath(path, p); break;
-                case "scan": // sudut-sudut QR
-                    float s = r * 1.15f, k = s * 0.45f;
-                    path.moveTo(cx - s, cy - s + k); path.lineTo(cx - s, cy - s); path.lineTo(cx - s + k, cy - s);
-                    path.moveTo(cx + s - k, cy - s); path.lineTo(cx + s, cy - s); path.lineTo(cx + s, cy - s + k);
-                    path.moveTo(cx + s, cy + s - k); path.lineTo(cx + s, cy + s); path.lineTo(cx + s - k, cy + s);
-                    path.moveTo(cx - s + k, cy + s); path.lineTo(cx - s, cy + s); path.lineTo(cx - s, cy + s - k);
-                    c.drawPath(path, p);
-                    c.drawLine(cx - s * 0.7f, cy, cx + s * 0.7f, cy, p); break;
-                case "copy": // dua kotak tumpang
-                    c.drawRoundRect(cx - r * 0.4f, cy - r, cx + r, cy + r * 0.4f, dp(3), dp(3), p);
-                    c.drawRoundRect(cx - r, cy - r * 0.4f, cx + r * 0.4f, cy + r, dp(3), dp(3), p); break;
+                case "scan": // mata pindai bulat: empat busur lengkung
+                    // mengelilingi lensa, bukan sudut kotak QR.
+                    float s = r * 1.12f;
+                    android.graphics.RectF orbit =
+                        new android.graphics.RectF(cx - s, cy - s, cx + s, cy + s);
+                    c.drawArc(orbit, -165, 60, false, p);
+                    c.drawArc(orbit, -75, 60, false, p);
+                    c.drawArc(orbit, 15, 60, false, p);
+                    c.drawArc(orbit, 105, 60, false, p);
+                    c.drawCircle(cx, cy, r * 0.42f, p);
+                    c.drawLine(cx - r * 0.72f, cy, cx + r * 0.72f, cy, p);
+                    p.setStyle(android.graphics.Paint.Style.FILL);
+                    c.drawCircle(cx, cy, r * 0.15f, p);
+                    p.setStyle(android.graphics.Paint.Style.STROKE); break;
+                case "copy": // dua lingkaran tumpang: salinan bulat,
+                    // bukan dua kotak. Tanda tambah kecil di lingkaran
+                    // depan menandakan salinan baru.
+                    c.drawCircle(cx + r * 0.38f, cy - r * 0.38f, r * 0.70f, p);
+                    c.drawCircle(cx - r * 0.32f, cy + r * 0.32f, r * 0.78f, p);
+                    c.drawLine(cx - r * 0.32f, cy + r * 0.08f,
+                               cx - r * 0.32f, cy + r * 0.56f, p);
+                    c.drawLine(cx - r * 0.56f, cy + r * 0.32f,
+                               cx - r * 0.08f, cy + r * 0.32f, p); break;
                 case "home":
                     path.moveTo(cx - r * 1.1f, cy + r * 0.1f); path.lineTo(cx, cy - r); path.lineTo(cx + r * 1.1f, cy + r * 0.1f);
                     path.moveTo(cx - r * 0.75f, cy - r * 0.25f); path.lineTo(cx - r * 0.75f, cy + r);
@@ -596,7 +1018,9 @@ public class MainActivity extends Activity {
         newsBox.removeAllViews();
         if (items == null || items.isEmpty()) {
             TextView err = text(I18n.t("news_load_failed"), 13, MUTED, false);
-            err.setPadding(0, dp(12), 0, dp(12)); err.setMinimumHeight(dp(52));
+            err.setPadding(dp(16), dp(16), dp(16), dp(16));
+            err.setBackground(glassSurfaceBg(22, false));
+            err.setMinimumHeight(dp(56));
             err.setOnClickListener(v -> { newsBox.removeAllViews();
                 newsBox.addView(text(I18n.t("loading_news"), 13, MUTED, false)); loadNews(); });
             newsBox.addView(err);
@@ -606,23 +1030,24 @@ public class MainActivity extends Activity {
         for (NewsSources.Item it : items) {
             LinearLayout rowBox = new LinearLayout(this);
             rowBox.setOrientation(LinearLayout.VERTICAL);
-            rowBox.setPadding(0, dp(16), 0, dp(16));
-            rowBox.setMinimumHeight(dp(72));
-            rowBox.addView(text(it.title, 16, INK, true));
+            rowBox.setPadding(dp(16), dp(16), dp(16), dp(16));
+            rowBox.setBackground(glassSurfaceBg(24, false));
+            rowBox.setMinimumHeight(dp(76));
+            TextView headline = text(it.title, 16, INK, true);
+            headline.setLineSpacing(0, 1.3f);
+            rowBox.addView(headline);
             String when = indoDate(it.time);
             TextView meta = text(it.source + (when.isEmpty() ? "" : " \u00b7 " + when),
-                13, MUTED, false);
-            meta.setPadding(0, dp(6), 0, 0);
+                12, GOLD, true);
+            meta.setPadding(0, dp(8), 0, 0);
             rowBox.addView(meta);
             rowBox.setOnClickListener(v ->
                 openNewsReader(it.title, it.link, when, it.summary, it.source));
-            newsBox.addView(rowBox);
+            LinearLayout.LayoutParams rowLp =
+                new LinearLayout.LayoutParams(-1, -2);
+            rowLp.setMargins(0, shown == 0 ? dp(4) : dp(10), 0, 0);
+            newsBox.addView(rowBox, rowLp);
             shown++;
-            if (shown < items.size()) {
-                android.view.View div = new android.view.View(this);
-                div.setBackgroundColor(Color.argb(40, 255, 255, 255));
-                newsBox.addView(div, new LinearLayout.LayoutParams(-1, 1));
-            }
         }
     }
 
@@ -640,18 +1065,21 @@ public class MainActivity extends Activity {
             new int[]{Color.rgb(19, 18, 16), Color.rgb(11, 11, 12), Color.rgb(14, 13, 11)}));
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(18), dp(36), dp(18), dp(64));
+        page.setPadding(dp(20), dp(36), dp(20), dp(96));
         newsReader.addView(page);
 
-        TextView back = text("‹  " + I18n.t("home"), 16, GOLD, true);
-        back.setPadding(0, dp(10), dp(24), dp(14));
-        back.setMinimumHeight(dp(52));
+        TextView back = text("‹  " + I18n.t("home"), 15, GOLD, true);
+        back.setPadding(dp(16), dp(12), dp(16), dp(12));
+        back.setBackground(glassSurfaceBg(24, false));
+        back.setGravity(Gravity.CENTER);
+        back.setMinimumHeight(dp(48));
         back.setOnClickListener(v -> closeNewsReader());
-        page.addView(back);
+        page.addView(back, new LinearLayout.LayoutParams(-2, -2));
 
         TextView meta = text(source + (date == null || date.isEmpty() ? "" : "  \u00b7  " + date),
             12, MUTED, false);
-        meta.setPadding(0, dp(18), 0, dp(10));
+        meta.setPadding(0, dp(22), 0, dp(10));
+        meta.setLetterSpacing(0.04f);
         page.addView(meta);
         TextView head = text(title, 26, INK, true);
         head.setLineSpacing(dp(3), 1.12f);
@@ -663,8 +1091,10 @@ public class MainActivity extends Activity {
         page.addView(rule, ruleLp);
 
         newsReaderBody = text(I18n.t("loading_article"), 16, MUTED, false);
-        newsReaderBody.setLineSpacing(dp(4), 1.32f);
-        page.addView(newsReaderBody);
+        newsReaderBody.setLineSpacing(0, 1.5f);
+        newsReaderBody.setPadding(dp(18), dp(18), dp(18), dp(18));
+        newsReaderBody.setBackground(glassSurfaceBg(26, false));
+        page.addView(newsReaderBody, new LinearLayout.LayoutParams(-1, -2));
         newsReaderRetry = pill(I18n.t("retry"), Color.rgb(34, 35, 40), GOLD);
         LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(-2, -2);
         retryLp.setMargins(0, dp(22), 0, 0);
@@ -766,12 +1196,19 @@ public class MainActivity extends Activity {
 
     String validCacheKey = ""; boolean validCacheVal = false;
     boolean validateCached() {
-        String key = blocks.size() + ":" + (blocks.isEmpty() ? "" : blocks.get(blocks.size() - 1)[2]);
-        if (!key.equals(validCacheKey)) { validCacheKey = key; validCacheVal = validate(); }
+        java.util.List<String[]> snap = blocks;
+        String key = snap.size() + ":" + (snap.isEmpty() ? "" : snap.get(snap.size() - 1)[2]);
+        if (!key.equals(validCacheKey)) {
+            validCacheKey = key;
+            validCacheVal = ChainRules.validate(snap);
+        }
         return validCacheVal;
     }
     void refresh() {
         if (balanceView == null) return;
+        // Potret rantai sekali: sinkronisasi latar dapat mengganti
+        // blocks di tengah penggambaran riwayat.
+        final java.util.List<String[]> snap = blocks;
         long bal = balance();
         balanceView.setText(balanceHidden ? "****** CT" : fmtCT(bal));
         if (balanceEye != null) {
@@ -794,7 +1231,7 @@ public class MainActivity extends Activity {
                     : Color.rgb(255, 160, 120));
         }
         if (addressView != null) addressView.setText(shortAddr(address));
-        if (accountView != null) accountView.setText(I18n.t("account_n", accountIndex + 1) + "  ›");
+        if (accountView != null) accountView.setText(I18n.t("choose_account") + "  ·  " + I18n.t("account_n", accountIndex + 1) + "  ›");
         if (bioStatus != null) bioStatus.setText(bioStatusText());
         if (passwordStatus != null) passwordStatus.setText(I18n.t(passwordMode()
             ? "password_long_status" : "pin_legacy_status"));
@@ -808,8 +1245,8 @@ public class MainActivity extends Activity {
             // Kumpulkan seluruh riwayat dulu agar jumlahnya jujur dan
             // tidak ada transaksi yang hilang kepotong batas tampil.
             java.util.List<Object[]> entries = new java.util.ArrayList<>();
-            for (int i = blocks.size() - 1; i >= 0; i--) {
-                for (String tx : blocks.get(i)[4].split(";")) {
+            for (int i = snap.size() - 1; i >= 0; i--) {
+                for (String tx : snap.get(i)[4].split(";")) {
                     String[] f = tx.split("[:>]", -1);
                     if (f.length != 7) continue;
                     long amt, txFee;
@@ -846,9 +1283,10 @@ public class MainActivity extends Activity {
             for (int n = 0; n < shown; n++) {
                 Object[] e = entries.get(n);
                 LinearLayout line = row();
-                line.setPadding(0, dp(16), 0, dp(16));
+                line.setPadding(dp(14), dp(14), dp(14), dp(14));
+                line.setBackground(glassSurfaceBg(24, false));
                 android.widget.FrameLayout badge = new android.widget.FrameLayout(this);
-                badge.setBackground(solid(Color.rgb(34, 35, 40), dp(24)));
+                badge.setBackground(glassSurfaceBg(23, true));
                 IconView ic = new IconView((String) e[3], GOLD);
                 android.widget.FrameLayout.LayoutParams ilp =
                     new android.widget.FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER);
@@ -858,19 +1296,25 @@ public class MainActivity extends Activity {
                 lt.setOrientation(LinearLayout.VERTICAL);
                 lt.setPadding(dp(14), 0, dp(10), 0);
                 lt.addView(text((String) e[0], 15, INK, true));
-                lt.addView(text((String) e[1], 13, MUTED, false));
+                TextView subView = text((String) e[1], 12, MUTED, false);
+                subView.setPadding(0, dp(4), 0, 0);
+                lt.addView(subView);
                 line.addView(lt, new LinearLayout.LayoutParams(0, -2, 1f));
                 TextView amtView = text(balanceHidden ? "****** CT"
                     : e[2] + fmtCT((Long) e[5]), 15, (Integer) e[4], true);
                 amtView.setGravity(Gravity.END);
                 line.addView(amtView);
-                activityBox.addView(line);
+                LinearLayout.LayoutParams lineLp =
+                    new LinearLayout.LayoutParams(-1, -2);
+                lineLp.setMargins(0, n == 0 ? dp(4) : dp(10), 0, 0);
+                activityBox.addView(line, lineLp);
             }
             if (total == 0) {
                 LinearLayout empty = new LinearLayout(this);
                 empty.setOrientation(LinearLayout.VERTICAL);
                 empty.setGravity(Gravity.CENTER_HORIZONTAL);
-                empty.setPadding(0, dp(28), 0, dp(28));
+                empty.setPadding(dp(20), dp(28), dp(20), dp(28));
+                empty.setBackground(glassSurfaceBg(26, false));
                 IconView ic = new IconView("history", MUTED);
                 empty.addView(ic, new LinearLayout.LayoutParams(dp(44), dp(44)));
                 TextView t = text(I18n.t("no_activity"), 16, INK, true);
@@ -882,7 +1326,7 @@ public class MainActivity extends Activity {
                 activityBox.addView(empty);
             } else {
                 TextView count = text(I18n.t("history_showing", shown, total), 12, MUTED, false);
-                count.setPadding(0, dp(14), 0, dp(6));
+                count.setPadding(dp(4), dp(16), 0, dp(10));
                 activityBox.addView(count);
                 if (shown < total) {
                     Button more = pill(I18n.t("show_more_history"),
@@ -903,7 +1347,7 @@ public class MainActivity extends Activity {
                     activityBox.addView(less, new LinearLayout.LayoutParams(-1, -2));
                 }
             }
-            TextView foot = text(I18n.t("chain_height", blocks.size() - 1,
+            TextView foot = text(I18n.t("chain_height", snap.size() - 1,
                 I18n.t(validateCached() ? "valid" : "invalid")), 12, MUTED, false);
             foot.setPadding(0, dp(12), 0, 0);
             activityBox.addView(foot);
@@ -932,7 +1376,7 @@ public class MainActivity extends Activity {
         TextView v = new TextView(this);
         v.setText(t); v.setTextSize(size); v.setTextColor(color);
         if (bold) v.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        v.setLineSpacing(dp(2), 1.08f);
+        v.setLineSpacing(0, 1.28f);
         v.setIncludeFontPadding(false);
         return v;
     }
@@ -941,31 +1385,31 @@ public class MainActivity extends Activity {
         g.setColor(color); g.setCornerRadius(radius);
         return g;
     }
-    GradientDrawable glassCard() {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{Color.argb(66, 255, 255, 255), Color.argb(24, 255, 255, 255),
-                      Color.argb(46, 255, 255, 255)});
-        g.setCornerRadius(dp(28));
-        g.setStroke(1, Color.argb(70, 255, 255, 255));
-        return g;
+    android.graphics.drawable.Drawable glassCard() {
+        return glassSurfaceBg(30, false);
     }
     Button pill(String t, int bg, int fg) {
         Button b = new Button(this);
         b.setText(t); b.setTextColor(fg); b.setAllCaps(false); b.setTextSize(15);
         b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        b.setBackground(solid(bg, dp(24)));
-        b.setPadding(dp(16), dp(13), dp(16), dp(13));
-        b.setMinHeight(dp(50));
+        if (bg == GOLD) b.setBackground(goldBtnBg());
+        else if (bg == Color.TRANSPARENT) b.setBackground(null);
+        else b.setBackground(glassSurfaceBg(26, false));
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        b.setPadding(dp(18), dp(13), dp(18), dp(13));
+        b.setMinHeight(dp(52));
         b.setStateListAnimator(null);
         return b;
     }
     LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(18), dp(22), dp(18), dp(22));
+        c.setPadding(dp(20), dp(22), dp(20), dp(22));
         c.setBackground(glassCard());
+        c.setElevation(dp(6));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(0, dp(18), 0, dp(18)); c.setLayoutParams(lp);
+        lp.setMargins(0, dp(16), 0, dp(16)); c.setLayoutParams(lp);
         return c;
     }
     // Pesan form kirim tampil di dalam kartu kirim juga, bukan cuma di
@@ -978,6 +1422,9 @@ public class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setHint(hint);
         input.setTextSize(16);
+        input.setTextColor(INK);
+        input.setHintTextColor(MUTED);
+        input.setBackground(glassSurfaceBg(20, false));
         input.setMinHeight(dp(56));
         input.setPadding(dp(16), dp(14), dp(16), dp(14));
         return input;
@@ -1027,21 +1474,27 @@ public class MainActivity extends Activity {
             primary
                 ? new int[]{Color.argb(235, 246, 214, 110), Color.argb(220, 212, 175, 55),
                             Color.argb(200, 176, 138, 34)}
-                : new int[]{Color.argb(92, 255, 255, 255), Color.argb(44, 255, 255, 255),
-                            Color.argb(66, 255, 255, 255)});
+                : new int[]{Color.argb(64, 255, 255, 255), Color.argb(26, 255, 255, 255),
+                            Color.argb(48, 255, 255, 255)});
         glassBtn.setCornerRadius(dp(28));
-        glassBtn.setStroke(1, primary ? Color.argb(190, 255, 240, 190)
-                                      : Color.argb(130, 255, 255, 255));
+        glassBtn.setStroke(Math.max(2, dp(1)), primary
+            ? Color.argb(245, 255, 248, 220) : Color.argb(205, 255, 255, 255));
         circle.setBackground(glassBtn);
         circle.setElevation(dp(8));
         // Kilau kaca di separuh atas, lapisan statis saja.
         android.view.View sheen = new android.view.View(this);
         GradientDrawable sheenG = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.argb(primary ? 90 : 70, 255, 255, 255), Color.argb(0, 255, 255, 255)});
+            new int[]{Color.argb(primary ? 130 : 110, 255, 255, 255), Color.argb(0, 255, 255, 255)});
         sheenG.setCornerRadius(dp(28));
         sheen.setBackground(sheenG);
-        circle.addView(sheen, new android.widget.FrameLayout.LayoutParams(-1, dp(28)));
-        IconView ic = new IconView(icon, primary ? Color.rgb(24, 20, 6) : GOLD);
+        android.widget.FrameLayout.LayoutParams sheenLp =
+            new android.widget.FrameLayout.LayoutParams(-1, dp(30));
+        sheenLp.setMargins(dp(7), dp(4), dp(7), 0);
+        circle.addView(sheen, sheenLp);
+        // Panah Kirim putih di atas lingkaran emas (bukan merah/
+        // oranye kemerahan); bayangan tipis di IconView menjaga
+        // panah tetap tegas. Ikon aksi lain emas di kaca gelap.
+        IconView ic = new IconView(icon, primary ? Color.WHITE : GOLD);
         circle.addView(ic, new android.widget.FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
         col.addView(circle, new LinearLayout.LayoutParams(dp(56), dp(56)));
         TextView t = text(label, 13, INK, false);
@@ -1061,11 +1514,11 @@ public class MainActivity extends Activity {
         if (tokenBox != null) tokenBox.setVisibility(token ? android.view.View.VISIBLE : android.view.View.GONE);
         if (activityBox != null) activityBox.setVisibility(token ? android.view.View.GONE : android.view.View.VISIBLE);
         if (tabToken != null) {
-            tabToken.setBackground(null);
+            tabToken.setBackground(token ? glassSurfaceBg(24, true) : null);
             tabToken.setTextColor(token ? GOLD : MUTED);
         }
         if (tabActivity != null) {
-            tabActivity.setBackground(null);
+            tabActivity.setBackground(!token ? glassSurfaceBg(24, true) : null);
             tabActivity.setTextColor(!token ? GOLD : MUTED);
         }
     }
@@ -1091,15 +1544,15 @@ public class MainActivity extends Activity {
             float w = navBar.getWidth() - navBar.getPaddingLeft() - navBar.getPaddingRight();
             if (w <= 0) return;
             float tabW = w / 4f;
-            float targetX = navBar.getPaddingLeft() + tabW * idx;
+            float targetX = navBar.getPaddingLeft() + tabW * idx + dp(4);
             android.widget.FrameLayout.LayoutParams lp =
                 (android.widget.FrameLayout.LayoutParams) navIndicator.getLayoutParams();
-            lp.width = Math.round(tabW);
-            lp.height = navBar.getHeight() - navBar.getPaddingTop() - navBar.getPaddingBottom();
+            lp.width = Math.round(tabW) - dp(8);
+            lp.height = dp(52);
             lp.leftMargin = 0;
-            lp.topMargin = navBar.getPaddingTop();
+            lp.topMargin = Math.max(0, (navBar.getHeight() - dp(52)) / 2);
             navIndicator.setLayoutParams(lp);
-            navIndicator.setPivotX(tabW / 2f);
+            navIndicator.setPivotX(lp.width / 2f);
             navIndicator.setPivotY(lp.height / 2f);
             if (!animate) {
                 navIndicator.setTranslationX(targetX);
@@ -1165,14 +1618,17 @@ public class MainActivity extends Activity {
         scroll.setBackground(bgGrad);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(40), dp(20), dp(96));
+        root.setPadding(dp(20), dp(40), dp(20), dp(112));
+        scroll.setClipToPadding(false);
         mainScroll = scroll;
         scroll.addView(root);
 
         // Area saldo lega tanpa kartu: satu fokus, sycee kecil sebagai identitas
         LinearLayout bal = new LinearLayout(this);
         bal.setOrientation(LinearLayout.VERTICAL);
-        bal.setPadding(0, dp(8), 0, dp(4));
+        bal.setPadding(dp(20), dp(20), dp(20), dp(18));
+        bal.setBackground(glassSurfaceBg(32, true));
+        bal.setElevation(dp(8));
         LinearLayout brandRow = row();
         LinearLayout brandText = new LinearLayout(this);
         brandText.setOrientation(LinearLayout.VERTICAL);
@@ -1180,13 +1636,15 @@ public class MainActivity extends Activity {
         brandText.addView(text("ChineseTahil", 13, MUTED, false));
         brandRow.addView(brandText, new LinearLayout.LayoutParams(0, -2, 1f));
         networkDot = text("● " + I18n.t(nodeOnline ? "active" : "offline"), 12, Color.rgb(255, 160, 120), true);
-        networkDot.setPadding(dp(8), dp(7), 0, dp(7));
+        networkDot.setPadding(dp(12), dp(7), dp(12), dp(7));
+        networkDot.setBackground(glassSurfaceBg(18, false));
+        networkDot.setGravity(Gravity.CENTER);
         brandRow.addView(networkDot);
         bal.addView(brandRow);
         LinearLayout balanceRow = row();
         balanceRow.setGravity(Gravity.TOP);
         LinearLayout.LayoutParams balanceRowLp = new LinearLayout.LayoutParams(-1, -2);
-        balanceRowLp.setMargins(0, dp(36), 0, dp(8));
+        balanceRowLp.setMargins(0, dp(28), 0, dp(4));
         balanceRow.setLayoutParams(balanceRowLp);
         LinearLayout balanceText = new LinearLayout(this);
         balanceText.setOrientation(LinearLayout.VERTICAL);
@@ -1210,23 +1668,32 @@ public class MainActivity extends Activity {
         balanceView = text(balanceHidden ? "****** CT" : "— CT", 34, INK, true);
         balanceView.setPadding(0, dp(6), 0, 0);
         balanceView.setLetterSpacing(-0.02f);
+        balanceView.setSingleLine(true);
+        if (Build.VERSION.SDK_INT >= 26)
+            balanceView.setAutoSizeTextTypeUniformWithConfiguration(18, 34, 1, TypedValue.COMPLEX_UNIT_SP);
         balanceText.addView(balanceView);
         balanceSub = text(I18n.t("loading_balance"), 13, MUTED, false);
         balanceSub.setPadding(0, dp(6), 0, 0);
         balanceText.addView(balanceSub);
         balanceRow.addView(balanceText, new LinearLayout.LayoutParams(0, -2, 1f));
         ImageView sycee = new ImageView(this);
-        sycee.setImageResource(R.drawable.ct_sycee);
+        sycee.setImageResource(R.drawable.ct_logo);
         sycee.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        sycee.setAdjustViewBounds(true);
         sycee.setBackground(null);
         sycee.setContentDescription(I18n.t("sycee_desc"));
-        LinearLayout.LayoutParams syceeLp = new LinearLayout.LayoutParams(dp(64), dp(38));
+        LinearLayout.LayoutParams syceeLp = new LinearLayout.LayoutParams(dp(104), dp(64));
         syceeLp.setMargins(dp(12), dp(8), 0, 0);
         balanceRow.addView(sycee, syceeLp);
         bal.addView(balanceRow);
         LinearLayout addrChip = row();
-        addrChip.setPadding(0, dp(18), 0, dp(6));
+        addrChip.setPadding(dp(14), dp(10), dp(14), dp(10));
+        addrChip.setBackground(glassSurfaceBg(20, false));
         addrChip.setMinimumHeight(dp(52));
+        LinearLayout.LayoutParams addrLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        addrLp.setMargins(0, dp(16), 0, 0);
+        addrChip.setLayoutParams(addrLp);
         addressView = text(I18n.t("loading"), 14, MUTED, false);
         addrChip.addView(addressView, new LinearLayout.LayoutParams(0, -2, 1f));
         IconView copyIcon = new IconView("copy", GOLD);
@@ -1239,17 +1706,22 @@ public class MainActivity extends Activity {
         });
         bal.addView(addrChip);
         // Pemilih multi-akun (satu seed, jalur BIP32 berbeda per akun)
-        accountView = text(I18n.t("account_n", accountIndex + 1) + "  ›", 14, GOLD, true);
-        accountView.setPadding(0, dp(10), dp(16), dp(12));
-        accountView.setMinimumHeight(dp(48));
+        accountView = text(I18n.t("choose_account") + "  ·  " + I18n.t("account_n", accountIndex + 1) + "  ›", 14, GOLD, true);
+        accountView.setPadding(dp(14), dp(12), dp(14), dp(12));
+        accountView.setBackground(glassSurfaceBg(20, false));
+        accountView.setMinimumHeight(dp(52));
+        LinearLayout.LayoutParams acctLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        acctLp.setMargins(0, dp(10), 0, 0);
+        accountView.setLayoutParams(acctLp);
         accountView.setContentDescription(I18n.t("choose_account"));
         accountView.setOnClickListener(v -> { pressAnim(accountView); accountMenu(); });
-        bal.addView(accountView, new LinearLayout.LayoutParams(-1, -2));
+        bal.addView(accountView);
         root.addView(bal);
 
         // Baris aksi bulat
         LinearLayout actions = row();
-        actions.setPadding(0, dp(36), 0, dp(8));
+        actions.setPadding(0, dp(28), 0, dp(4));
         String[][] acts = {{"send", I18n.t("send")}, {"receive", I18n.t("receive")}, {"scan", I18n.t("scan")}, {"copy", I18n.t("copy")}};
         LinearLayout[] actionCols = new LinearLayout[4];
         for (int i = 0; i < 4; i++) {
@@ -1260,22 +1732,23 @@ public class MainActivity extends Activity {
 
         statusView = text("", 13, Color.rgb(255, 200, 90), false);
         statusView.setGravity(Gravity.CENTER);
-        statusView.setPadding(dp(8), dp(14), dp(8), dp(4));
+        statusView.setPadding(dp(12), dp(12), dp(12), dp(4));
         statusView.setLineSpacing(dp(2), 1.1f);
         root.addView(statusView);
 
         // Tab Token | Aktivitas
         LinearLayout tabs = row();
-        tabs.setPadding(0, dp(6), 0, 0);
+        tabs.setPadding(dp(6), dp(6), dp(6), dp(6));
+        tabs.setBackground(glassSurfaceBg(28, false));
         LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(-1, -2);
-        tabsLp.setMargins(0, dp(40), 0, dp(4));
+        tabsLp.setMargins(0, dp(32), 0, dp(12));
         tabs.setLayoutParams(tabsLp);
         tabToken = pill(I18n.t("assets"), Color.TRANSPARENT, GOLD);
         tabActivity = pill(I18n.t("activity"), Color.TRANSPARENT, MUTED);
-        tabToken.setPadding(0, dp(10), dp(28), dp(10)); tabToken.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        tabActivity.setPadding(0, dp(10), dp(28), dp(10)); tabActivity.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        tabs.addView(tabToken);
-        tabs.addView(tabActivity);
+        tabToken.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tabActivity.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tabs.addView(tabToken, new LinearLayout.LayoutParams(0, -2, 1f));
+        tabs.addView(tabActivity, new LinearLayout.LayoutParams(0, -2, 1f));
         root.addView(tabs);
         tabToken.setOnClickListener(v -> selectTab(true));
         tabActivity.setOnClickListener(v -> selectTab(false));
@@ -1284,13 +1757,15 @@ public class MainActivity extends Activity {
         tokenBox.setOrientation(LinearLayout.VERTICAL);
         LinearLayout ctCard = new LinearLayout(this);
         ctCard.setOrientation(LinearLayout.VERTICAL);
-        ctCard.setPadding(0, dp(14), 0, dp(14));
+        ctCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        ctCard.setBackground(glassSurfaceBg(26, false));
         LinearLayout ctLine = row();
         ImageView ctImg = new ImageView(this);
-        ctImg.setImageResource(R.drawable.ct_sycee);
+        ctImg.setImageResource(R.drawable.ct_logo);
         ctImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ctImg.setAdjustViewBounds(true);
         ctImg.setBackground(null);
-        ctLine.addView(ctImg, new LinearLayout.LayoutParams(dp(56), dp(40)));
+        ctLine.addView(ctImg, new LinearLayout.LayoutParams(dp(78), dp(48)));
         LinearLayout ctText = new LinearLayout(this);
         ctText.setOrientation(LinearLayout.VERTICAL);
         ctText.setPadding(dp(16), 0, 0, 0);
@@ -1305,7 +1780,7 @@ public class MainActivity extends Activity {
 
         activityBox = new LinearLayout(this);
         activityBox.setOrientation(LinearLayout.VERTICAL);
-        activityBox.setPadding(0, dp(8), 0, dp(16));
+        activityBox.setPadding(0, dp(2), 0, dp(8));
         LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, -2);
         actLp.setMargins(0, dp(4), 0, dp(8));
         activityBox.setLayoutParams(actLp);
@@ -1322,14 +1797,18 @@ public class MainActivity extends Activity {
         // wallet yang memakai internet; transaksi tetap P2P 8334 tanpa URL.
         LinearLayout newsCard = new LinearLayout(this);
         newsCard.setOrientation(LinearLayout.VERTICAL);
+        newsCard.setPadding(dp(18), dp(18), dp(18), dp(18));
+        newsCard.setBackground(glassSurfaceBg(30, false));
+        newsCard.setElevation(dp(6));
         LinearLayout.LayoutParams newsLp = new LinearLayout.LayoutParams(-1, -2);
-        newsLp.setMargins(0, dp(48), 0, dp(8)); newsCard.setLayoutParams(newsLp);
+        newsLp.setMargins(0, dp(32), 0, dp(8)); newsCard.setLayoutParams(newsLp);
         LinearLayout newsHead = row();
         newsHead.setMinimumHeight(dp(52));
         TextView newsTitle = text(I18n.t("crypto_news"), 20, INK, true);
         newsHead.addView(newsTitle, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView newsChevron = text("\u2304", 22, GOLD, true);
         newsChevron.setGravity(Gravity.CENTER);
+        newsChevron.setBackground(glassSurfaceBg(24, true));
         newsChevron.setRotation(newsExpanded ? 180f : 0f);
         newsHead.addView(newsChevron, new LinearLayout.LayoutParams(dp(48), dp(48)));
         newsHead.setContentDescription(I18n.t(newsExpanded ? "collapse_news" : "expand_news"));
@@ -1337,12 +1816,14 @@ public class MainActivity extends Activity {
         LinearLayout newsBody = new LinearLayout(this);
         newsBody.setOrientation(LinearLayout.VERTICAL);
         TextView newsSub = text(I18n.t("news_subtitle"), 13, MUTED, false);
-        newsSub.setPadding(0, dp(8), 0, dp(10));
+        newsSub.setPadding(0, dp(8), 0, dp(12));
+        newsSub.setLineSpacing(0, 1.35f);
         newsBody.addView(newsSub);
         newsBox = new LinearLayout(this);
         newsBox.setOrientation(LinearLayout.VERTICAL);
         TextView newsLoading = text(I18n.t("loading_news"), 13, MUTED, false);
-        newsLoading.setPadding(0, dp(14), 0, dp(14));
+        newsLoading.setPadding(dp(16), dp(16), dp(16), dp(16));
+        newsLoading.setBackground(glassSurfaceBg(22, false));
         newsBox.addView(newsLoading);
         newsBody.addView(newsBox);
         newsBody.setVisibility(newsExpanded
@@ -1383,7 +1864,7 @@ public class MainActivity extends Activity {
         toView = new EditText(this);
         toView.setHint("CT…");
         toView.setTextColor(INK); toView.setHintTextColor(MUTED);
-        toView.setBackground(solid(FIELD, dp(14)));
+        toView.setBackground(glassSurfaceBg(20, false));
         toView.setPadding(dp(16), dp(14), dp(16), dp(14));
         toView.setSingleLine(true);
         toView.setTextSize(15);
@@ -1454,7 +1935,7 @@ public class MainActivity extends Activity {
         amountView = new EditText(this);
         amountView.setHint("0 CT");
         amountView.setTextColor(INK); amountView.setHintTextColor(MUTED);
-        amountView.setBackground(solid(FIELD, dp(14)));
+        amountView.setBackground(glassSurfaceBg(20, false));
         amountView.setPadding(dp(16), dp(14), dp(16), dp(14));
         amountView.setInputType(8194);
         amountView.setTextSize(20);
@@ -1464,8 +1945,13 @@ public class MainActivity extends Activity {
         // Biaya jaringan tegak dan jelas di bawah jumlah: fee tier
         // mempool terakhir plus total dibayar (jumlah + fee).
         feeView = text("", 13, MUTED, false);
-        feeView.setPadding(0, dp(10), 0, 0);
-        feeView.setLineSpacing(dp(2), 1.15f);
+        feeView.setPadding(dp(14), dp(12), dp(14), dp(12));
+        feeView.setBackground(glassSurfaceBg(20, true));
+        feeView.setLineSpacing(0, 1.35f);
+        LinearLayout.LayoutParams feeLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        feeLp.setMargins(0, dp(10), 0, 0);
+        feeView.setLayoutParams(feeLp);
         sendCard.addView(feeView);
         amountView.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
@@ -1498,7 +1984,7 @@ public class MainActivity extends Activity {
         sendCard.addView(send, new LinearLayout.LayoutParams(-1, -2));
         sendStatus = text("", 13, Color.rgb(255, 200, 90), false);
         sendStatus.setPadding(0, dp(14), 0, 0);
-        sendStatus.setLineSpacing(dp(2), 1.1f);
+        sendStatus.setLineSpacing(0, 1.35f);
         sendCard.addView(sendStatus);
         root.addView(sendCard);
 
@@ -1507,7 +1993,8 @@ public class MainActivity extends Activity {
         secCard.setVisibility(android.view.View.GONE);
         secCard.addView(text(I18n.t("security"), 20, INK, true));
         LinearLayout seedRow = row();
-        seedRow.setPadding(0, dp(14), 0, dp(12));
+        seedRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        seedRow.setBackground(glassSurfaceBg(22, false));
         seedRow.setMinimumHeight(dp(60));
         seedRow.addView(new IconView("shield", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout seedText = new LinearLayout(this);
@@ -1518,9 +2005,13 @@ public class MainActivity extends Activity {
         seedRow.addView(seedText, new LinearLayout.LayoutParams(0, -2, 1f));
         seedRow.addView(text("›", 22, MUTED, false));
         seedRow.setOnClickListener(v -> seedMenu());
-        secCard.addView(seedRow);
+        LinearLayout.LayoutParams seedRowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        seedRowLp.setMargins(0, dp(10), 0, 0);
+        secCard.addView(seedRow, seedRowLp);
         LinearLayout keyRow = row();
-        keyRow.setPadding(0, dp(12), 0, dp(8));
+        keyRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        keyRow.setBackground(glassSurfaceBg(22, false));
         keyRow.setMinimumHeight(dp(60));
         keyRow.addView(new IconView("key", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout keyText = new LinearLayout(this);
@@ -1530,9 +2021,13 @@ public class MainActivity extends Activity {
         keyText.addView(text(I18n.t("private_key_sub"), 13, MUTED, false));
         keyRow.addView(keyText, new LinearLayout.LayoutParams(0, -2, 1f));
         keyRow.addView(text("›", 22, MUTED, false));
-        secCard.addView(keyRow);
+        LinearLayout.LayoutParams keyRowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        keyRowLp.setMargins(0, dp(10), 0, 0);
+        secCard.addView(keyRow, keyRowLp);
         LinearLayout contactSecRow = row();
-        contactSecRow.setPadding(0, dp(12), 0, dp(8));
+        contactSecRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        contactSecRow.setBackground(glassSurfaceBg(22, false));
         contactSecRow.setMinimumHeight(dp(60));
         contactSecRow.addView(new IconView("contact", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout contactSecText = new LinearLayout(this);
@@ -1543,9 +2038,13 @@ public class MainActivity extends Activity {
         contactSecRow.addView(contactSecText, new LinearLayout.LayoutParams(0, -2, 1f));
         contactSecRow.addView(text("›", 22, MUTED, false));
         contactSecRow.setOnClickListener(v -> contactsMenu());
-        secCard.addView(contactSecRow);
+        LinearLayout.LayoutParams contactSecRowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        contactSecRowLp.setMargins(0, dp(10), 0, 0);
+        secCard.addView(contactSecRow, contactSecRowLp);
         LinearLayout bioRow = row();
-        bioRow.setPadding(0, dp(12), 0, dp(8));
+        bioRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        bioRow.setBackground(glassSurfaceBg(22, false));
         bioRow.setMinimumHeight(dp(60));
         bioRow.addView(new IconView("finger", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout bioText = new LinearLayout(this);
@@ -1557,9 +2056,13 @@ public class MainActivity extends Activity {
         bioRow.addView(bioText, new LinearLayout.LayoutParams(0, -2, 1f));
         bioRow.addView(text("›", 22, MUTED, false));
         bioRow.setOnClickListener(v -> toggleBiometric());
-        secCard.addView(bioRow);
+        LinearLayout.LayoutParams bioRowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        bioRowLp.setMargins(0, dp(10), 0, 0);
+        secCard.addView(bioRow, bioRowLp);
         LinearLayout passRow = row();
-        passRow.setPadding(0, dp(12), 0, dp(8));
+        passRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        passRow.setBackground(glassSurfaceBg(22, false));
         passRow.setMinimumHeight(dp(60));
         passRow.addView(new IconView("lock", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout passText = new LinearLayout(this);
@@ -1571,9 +2074,13 @@ public class MainActivity extends Activity {
         passRow.addView(passText, new LinearLayout.LayoutParams(0, -2, 1f));
         passRow.addView(text("›", 22, MUTED, false));
         passRow.setOnClickListener(v -> changePasswordDialog());
-        secCard.addView(passRow);
+        LinearLayout.LayoutParams passRowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        passRowLp.setMargins(0, dp(10), 0, 0);
+        secCard.addView(passRow, passRowLp);
         LinearLayout watchRow = row();
-        watchRow.setPadding(0, dp(12), 0, dp(8));
+        watchRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        watchRow.setBackground(glassSurfaceBg(22, false));
         watchRow.setMinimumHeight(dp(60));
         watchRow.addView(new IconView("eye", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout watchText = new LinearLayout(this);
@@ -1584,9 +2091,13 @@ public class MainActivity extends Activity {
         watchRow.addView(watchText, new LinearLayout.LayoutParams(0, -2, 1f));
         watchRow.addView(text("›", 22, MUTED, false));
         watchRow.setOnClickListener(v -> watchOnlyMenu());
-        secCard.addView(watchRow);
+        LinearLayout.LayoutParams watchRowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        watchRowLp.setMargins(0, dp(10), 0, 0);
+        secCard.addView(watchRow, watchRowLp);
         LinearLayout acctRow = row();
-        acctRow.setPadding(0, dp(12), 0, dp(8));
+        acctRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        acctRow.setBackground(glassSurfaceBg(22, false));
         acctRow.setMinimumHeight(dp(60));
         acctRow.addView(new IconView("contact", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout acctText = new LinearLayout(this);
@@ -1598,9 +2109,13 @@ public class MainActivity extends Activity {
         acctRow.addView(text("›", 22, MUTED, false));
         acctRow.setContentDescription(I18n.t("accounts_title"));
         acctRow.setOnClickListener(v -> accountMenu());
-        secCard.addView(acctRow);
+        LinearLayout.LayoutParams acctRowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        acctRowLp.setMargins(0, dp(10), 0, 0);
+        secCard.addView(acctRow, acctRowLp);
         LinearLayout langRow = row();
-        langRow.setPadding(0, dp(12), 0, dp(8));
+        langRow.setPadding(dp(14), dp(12), dp(14), dp(12));
+        langRow.setBackground(glassSurfaceBg(22, false));
         langRow.setMinimumHeight(dp(60));
         langRow.addView(new IconView("globe", GOLD), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout langText = new LinearLayout(this);
@@ -1613,13 +2128,21 @@ public class MainActivity extends Activity {
         langRow.addView(text("›", 22, MUTED, false));
         langRow.setContentDescription(I18n.t("language"));
         langRow.setOnClickListener(v -> languageMenu());
-        secCard.addView(langRow);
+        LinearLayout.LayoutParams langRowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        langRowLp.setMargins(0, dp(10), 0, 0);
+        secCard.addView(langRow, langRowLp);
         secCardBox = secCard;
         secCard.setVisibility(secCardOpen ? android.view.View.VISIBLE : android.view.View.GONE);
         root.addView(secCard);
         LinearLayout secEntry = row();
-        secEntry.setPadding(0, dp(36), 0, dp(12));
-        secEntry.setMinimumHeight(dp(56));
+        secEntry.setPadding(dp(18), dp(14), dp(18), dp(14));
+        secEntry.setBackground(glassSurfaceBg(26, false));
+        secEntry.setMinimumHeight(dp(60));
+        LinearLayout.LayoutParams secEntryLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        secEntryLp.setMargins(0, dp(28), 0, dp(8));
+        secEntry.setLayoutParams(secEntryLp);
         secEntry.addView(text(I18n.t("security"), 16, INK, true), new LinearLayout.LayoutParams(0, -2, 1f));
         secEntry.addView(text("›", 24, MUTED, false));
         secEntry.setOnClickListener(v -> {
@@ -1630,8 +2153,9 @@ public class MainActivity extends Activity {
         });
         root.addView(secEntry);
         TextView warn = text(I18n.t("security_warn"), 13, MUTED, false);
-        warn.setLineSpacing(dp(3), 1.15f);
-        warn.setPadding(0, dp(16), 0, 0);
+        warn.setLineSpacing(0, 1.4f);
+        warn.setPadding(dp(16), dp(14), dp(16), dp(14));
+        warn.setBackground(glassSurfaceBg(22, true));
         root.addView(warn);
 
         // Toolbar Liquid Glass kayak air: penanda aktif kaca cair bisa
@@ -1640,12 +2164,20 @@ public class MainActivity extends Activity {
         frame = new android.widget.FrameLayout(this);
         frame.addView(scroll);
         navBar = new android.widget.FrameLayout(this);
-        GradientDrawable navGlass = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.argb(222, 52, 52, 58), Color.argb(205, 30, 30, 36),
-                      Color.argb(215, 20, 20, 24)});
-        navGlass.setCornerRadius(dp(26));
-        navGlass.setStroke(1, Color.argb(120, 255, 255, 255));
-        navBar.setBackground(navGlass);
+        GradientDrawable navTint = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{Color.argb(132, 70, 76, 88), Color.argb(118, 18, 19, 24),
+                      Color.argb(126, 58, 46, 24)});
+        navTint.setCornerRadius(dp(32));
+        GradientDrawable navSheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.argb(104, 255, 255, 255), Color.argb(20, 255, 255, 255),
+                      Color.argb(0, 255, 255, 255)});
+        navSheen.setCornerRadius(dp(32));
+        GradientDrawable navRim = new GradientDrawable();
+        navRim.setColor(Color.TRANSPARENT);
+        navRim.setCornerRadius(dp(32));
+        navRim.setStroke(Math.max(2, dp(1)), Color.argb(245, 255, 255, 255));
+        navBar.setBackground(new LayerDrawable(new android.graphics.drawable.Drawable[]{
+            navTint, navSheen, navRim}));
         navBar.setElevation(dp(10));
         navBar.setPadding(dp(6), dp(6), dp(6), dp(6));
         // Penanda kaca cair di belakang ikon: gradasi emas tembus cahaya,
@@ -1657,23 +2189,28 @@ public class MainActivity extends Activity {
         drop.setCornerRadius(dp(21));
         drop.setStroke(1, Color.argb(150, 255, 240, 190));
         navIndicator.setBackground(drop);
-        navBar.addView(navIndicator, new android.widget.FrameLayout.LayoutParams(dp(56), dp(44)));
+        navIndicator.setElevation(dp(2));
+        navBar.addView(navIndicator, new android.widget.FrameLayout.LayoutParams(dp(56), dp(52)));
         LinearLayout nav = row();
         String[][] navDef = {{"home", I18n.t("home")}, {"send", I18n.t("send")}, {"receive", I18n.t("receive")}, {"history", I18n.t("history")}};
         final Runnable[] navAction = new Runnable[4];
         for (int i = 0; i < 4; i++) {
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER_HORIZONTAL);
-            item.setPadding(0, dp(4), 0, dp(4));
-            item.setMinimumHeight(dp(48));
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(0, dp(2), 0, dp(2));
+            item.setMinimumHeight(dp(52));
             item.setContentDescription(navDef[i][1]);
             navIcons[i] = new IconView(navDef[i][0], i == 0 ? GOLD : MUTED);
-            item.addView(navIcons[i], new LinearLayout.LayoutParams(dp(20), dp(20)));
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+            iconLp.gravity = Gravity.CENTER_HORIZONTAL;
+            item.addView(navIcons[i], iconLp);
             TextView nl = text(navDef[i][1], 11, i == 0 ? GOLD : MUTED, i == 0);
-            nl.setPadding(0, dp(2), 0, 0);
+            nl.setGravity(Gravity.CENTER);
+            nl.setSingleLine(true);
+            nl.setPadding(0, dp(3), 0, 0);
             navLabels[i] = nl;
-            item.addView(nl);
+            item.addView(nl, new LinearLayout.LayoutParams(-1, -2));
             final int idx = i;
             navAction[i] = () -> {
                 selectNav(idx);
@@ -1686,9 +2223,9 @@ public class MainActivity extends Activity {
                 else { sendCard.setVisibility(android.view.View.GONE); selectTab(false); scroll.post(() -> scroll.smoothScrollTo(0, tabs.getTop())); }
             };
             navItems[i] = item;
-            nav.addView(item, new LinearLayout.LayoutParams(0, -2, 1f));
+            nav.addView(item, new LinearLayout.LayoutParams(0, -1, 1f));
         }
-        navBar.addView(nav, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        navBar.addView(nav, new android.widget.FrameLayout.LayoutParams(-1, -1));
         // Geser/ditarik: penanda mengikuti jari sambil meregang seperti
         // cairan, dilepas menetap di tab terdekat. Gerak kecil = ketuk.
         final float[] downX = {0f}, lastX = {0f};
@@ -1710,7 +2247,7 @@ public class MainActivity extends Activity {
                     if (Math.abs(e.getX() - downX[0]) > dp(8)) moved[0] = true;
                     if (moved[0]) {
                         float center = NavLiquid.clampCenter(x, innerW, 4);
-                        navIndicator.setTranslationX(v.getPaddingLeft() + center - tabW / 2f);
+                        navIndicator.setTranslationX(v.getPaddingLeft() + center - (tabW - dp(8)) / 2f);
                         float st = NavLiquid.stretch(dx, tabW);
                         navIndicator.setScaleX(st);
                         navIndicator.setScaleY(NavLiquid.squash(st));
@@ -1742,7 +2279,7 @@ public class MainActivity extends Activity {
         });
         selectNav(0);
         android.widget.FrameLayout.LayoutParams nlp =
-            new android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+            new android.widget.FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM);
         nlp.setMargins(dp(18), 0, dp(18), dp(12));
         frame.addView(navBar, nlp);
         setContentView(frame);
@@ -1821,16 +2358,21 @@ public class MainActivity extends Activity {
                 if (note.length() > 0) note.append("\n\n");
                 note.append(I18n.t("self_send_warn"));
             }
-            dlg()
-                .setTitle(I18n.t("confirm_send"))
-                .setMessage(I18n.t("confirm_send_full",
-                    fmtPlainLi(amt), String.valueOf(amt),
-                    fmtPlainLi(fee), String.valueOf(fee),
-                    fmtPlainLi(amt + fee), String.valueOf(amt + fee),
-                    SendGuard.grouped(to), note.toString()))
-                .setPositiveButton(I18n.t("yes_send"), (d, w) -> doSend(to, amt, fee, send))
-                .setNegativeButton(I18n.t("cancel"), null)
-                .show();
+            if (priv == null || sessionPin == null) {
+                setSendStatus(I18n.t("wait_wallet"));
+                return;
+            }
+            // Konfirmasi rincian dulu, lalu verifikasi kata sandi
+            // wallet sebelum transaksi ditandatangani/dikirim:
+            // HP yang sedang terbuka tidak bisa dipakai orang lain
+            // untuk mengirim. Batal di kata sandi = tidak terkirim.
+            confirmSendDialog(to, amt, fee, note.toString(),
+                () -> requirePassword(
+                    I18n.t("send_password_title"),
+                    I18n.t("send_password_msg", fmtPlainLi(amt),
+                        fmtPlainLi(amt + fee)),
+                    I18n.t("yes_send"),
+                    () -> doSend(to, amt, fee, send)));
         });
         keyRow.setOnClickListener(v -> {
             if (priv == null) { statusView.setText(I18n.t("wait_wallet")); return; }
@@ -1973,7 +2515,7 @@ public class MainActivity extends Activity {
                     ok = peer.sendTx(json, txid);
                 }
                 if (ok) pendingNonce = Math.max(pendingNonce, nonce + 1);
-                runOnUiThread(() -> { send.setEnabled(true); setSendStatus(ok ? I18n.t("tx_mempool") : I18n.t("tx_rejected")); refresh(); });
+                runOnUiThread(() -> { send.setEnabled(true); setSendStatus(ok ? I18n.t("tx_mempool") : I18n.t("tx_rejected")); refresh(); startAutoSync(); });
               } catch (Exception e) {
                 runOnUiThread(() -> { send.setEnabled(true); setSendStatus(I18n.t("tx_unreachable")); });
               }
@@ -1997,7 +2539,7 @@ public class MainActivity extends Activity {
             }
             boolean online = syncNode();
             if (sessionPin != null) save();
-            runOnUiThread(() -> { statusView.setText(syncNoteKey.isEmpty() ? (online ? I18n.t("node_synced") : I18n.t("node_offline_local")) : I18n.t(syncNoteKey)); refresh(); });
+            runOnUiThread(() -> { statusView.setText(syncNoteKey.isEmpty() ? (online ? I18n.t("node_synced") : I18n.t("node_offline_local")) : I18n.t(syncNoteKey)); refresh(); startAutoSync(); });
         }).start();
     }
     // Kunci utama wallet sekarang password panjang kayak MetaMask.
@@ -2064,19 +2606,19 @@ public class MainActivity extends Activity {
 
     GradientDrawable authFieldBg(boolean focused) {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{Color.argb(52, 255, 255, 255), Color.argb(22, 255, 255, 255),
-                      Color.argb(40, 255, 255, 255)});
+            new int[]{Color.argb(44, 255, 255, 255), Color.argb(16, 255, 255, 255),
+                      Color.argb(32, 255, 255, 255)});
         g.setCornerRadius(dp(20));
-        g.setStroke(focused ? 2 : 1, focused ? Color.argb(210, 212, 175, 55)
-                                             : Color.argb(72, 255, 255, 255));
+        g.setStroke(focused ? 2 : 1, focused ? Color.argb(230, 255, 226, 140)
+                                             : Color.argb(135, 255, 255, 255));
         return g;
     }
     GradientDrawable goldBtnBg() {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{Color.rgb(238, 205, 105), Color.rgb(212, 175, 55),
-                      Color.rgb(176, 138, 32)});
+            new int[]{Color.argb(236, 246, 218, 128), Color.argb(224, 212, 175, 55),
+                      Color.argb(212, 176, 138, 32)});
         g.setCornerRadius(dp(28));
-        g.setStroke(1, Color.argb(200, 255, 240, 190));
+        g.setStroke(1, Color.argb(240, 255, 248, 220));
         return g;
     }
     AlertDialog authDialogRef;
@@ -2099,38 +2641,39 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(dp(28), dp(30), dp(28), dp(26));
-        GradientDrawable cardBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{Color.rgb(40, 41, 47), Color.rgb(19, 20, 24), Color.rgb(31, 28, 20)});
-        cardBg.setCornerRadius(dp(32));
-        cardBg.setStroke(1, Color.argb(110, 212, 175, 55));
-        card.setBackground(cardBg);
+        card.setPadding(dp(24), dp(24), dp(24), dp(24));
+        card.setBackground(glassDialogBg());
         card.setElevation(dp(12));
 
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_launcher);
-        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        logo.setImageResource(R.drawable.ct_logo);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setAdjustViewBounds(true);
         logo.setContentDescription("CTWallet");
-        roundClip(logo, 52);
-        card.addView(logo, new LinearLayout.LayoutParams(dp(104), dp(104)));
+        card.addView(logo, new LinearLayout.LayoutParams(dp(168), dp(103)));
 
         TextView brand = text("CTWallet", 14, GOLD, true);
         brand.setLetterSpacing(0.22f);
         brand.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(-1, -2);
-        brandLp.setMargins(0, dp(16), 0, 0);
+        brandLp.setMargins(0, dp(14), 0, 0);
         card.addView(brand, brandLp);
 
-        TextView head = text(title, 24, INK, true);
+        TextView head = text(title, 22, INK, true);
+        head.setShadowLayer(dp(6), 0, dp(2), Color.argb(170, 0, 0, 0));
         head.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams headLp = new LinearLayout.LayoutParams(-1, -2);
-        headLp.setMargins(0, dp(10), 0, dp(12));
+        head.setLineSpacing(0, 1.2f);
+        headLp.setMargins(0, dp(8), 0, dp(8));
         card.addView(head, headLp);
 
-        TextView msg = text(message, 14, MUTED, false);
+        TextView msg = text(message, 14, Color.rgb(224, 218, 204), false);
+        msg.setShadowLayer(dp(5), 0, dp(1), Color.argb(170, 0, 0, 0));
         msg.setGravity(Gravity.CENTER);
-        msg.setLineSpacing(dp(3), 1.25f);
-        card.addView(msg, new LinearLayout.LayoutParams(-1, -2));
+        msg.setLineSpacing(0, 1.4f);
+        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(-1, -2);
+        msgLp.setMargins(dp(8), 0, dp(8), 0);
+        card.addView(msg, msgLp);
 
         if (extra != null) {
             LinearLayout.LayoutParams extraLp = new LinearLayout.LayoutParams(-1, -2);
@@ -2167,9 +2710,12 @@ public class MainActivity extends Activity {
 
         for (int i = 0; i < inputs.length; i++) {
             final EditText input = inputs[i];
-            TextView lab = text(labels[i], 13, MUTED, true);
+            TextView lab = text(labels[i], 12, MUTED, true);
+            lab.setAllCaps(true);
+            lab.setLetterSpacing(0.08f);
+            lab.setGravity(Gravity.START);
             LinearLayout.LayoutParams labLp = new LinearLayout.LayoutParams(-1, -2);
-            labLp.setMargins(dp(4), dp(20), 0, dp(8));
+            labLp.setMargins(0, dp(18), 0, dp(6));
             card.addView(lab, labLp);
 
             android.widget.FrameLayout field = new android.widget.FrameLayout(this);
@@ -2276,15 +2822,17 @@ public class MainActivity extends Activity {
         Button primary = new Button(this);
         primary.setText(primaryLabel);
         primary.setAllCaps(false);
-        primary.setTextSize(16);
+        primary.setTextSize(15);
         primary.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        primary.setGravity(Gravity.CENTER);
+        primary.setIncludeFontPadding(false);
         primary.setTextColor(Color.rgb(28, 22, 6));
         primary.setBackground(goldBtnBg());
-        primary.setMinHeight(dp(56));
+        primary.setMinHeight(dp(54));
         primary.setStateListAnimator(null);
         primary.setElevation(dp(6));
         LinearLayout.LayoutParams primLp = new LinearLayout.LayoutParams(-1, -2);
-        primLp.setMargins(0, dp(24), 0, 0);
+        primLp.setMargins(0, dp(20), 0, 0);
         card.addView(primary, primLp);
         if (ack != null) {
             primary.setEnabled(false);
@@ -2340,15 +2888,19 @@ public class MainActivity extends Activity {
             Button cancel = new Button(this);
             cancel.setText(I18n.t("cancel"));
             cancel.setAllCaps(false);
-            cancel.setTextSize(16);
+            cancel.setTextSize(15);
+            cancel.setGravity(Gravity.CENTER);
+            cancel.setIncludeFontPadding(false);
             cancel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             cancel.setTextColor(INK);
-            GradientDrawable cancelBg = new GradientDrawable();
-            cancelBg.setColor(Color.argb(38, 255, 255, 255));
+            GradientDrawable cancelBg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.argb(48, 255, 255, 255), Color.argb(18, 255, 255, 255),
+                          Color.argb(34, 255, 255, 255)});
             cancelBg.setCornerRadius(dp(28));
-            cancelBg.setStroke(1, Color.argb(150, 255, 255, 255));
+            cancelBg.setStroke(1, Color.argb(185, 255, 255, 255));
             cancel.setBackground(cancelBg);
-            cancel.setMinHeight(dp(56));
+            cancel.setMinHeight(dp(54));
             cancel.setStateListAnimator(null);
             cancel.setContentDescription(I18n.t("cancel"));
             final Runnable onCancel = authOnCancel;
@@ -2359,20 +2911,12 @@ public class MainActivity extends Activity {
                 else statusView.setText(I18n.t("cancelled_no_change"));
             });
             LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(-1, -2);
-            cancelLp.setMargins(0, dp(12), 0, 0);
+            cancelLp.setMargins(0, dp(10), 0, 0);
             card.addView(cancel, cancelLp);
         }
         dialog.show();
+        applyGlassWindow(dialog, 0.38f);
         if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(
-                new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
-            dialog.getWindow().setLayout(width,
-                android.view.WindowManager.LayoutParams.WRAP_CONTENT);
-            android.view.WindowManager.LayoutParams attrs =
-                dialog.getWindow().getAttributes();
-            attrs.dimAmount = 0.74f;
-            dialog.getWindow().setAttributes(attrs);
             dialog.getWindow().setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                 | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -2618,12 +3162,28 @@ public class MainActivity extends Activity {
             });
     }
     long pausedAt = 0;
-    @Override protected void onPause() { super.onPause(); pausedAt = System.currentTimeMillis(); }
+    @Override protected void onPause() {
+        super.onPause();
+        pausedAt = System.currentTimeMillis();
+        stopAutoSync();  // tidak polling selagi aplikasi di belakang
+    }
     @Override protected void onResume() {
         super.onResume();
         if (pausedAt > 0 && priv != null && System.currentTimeMillis() - pausedAt > 2 * 60 * 1000) {
             priv = null; sessionPin = null; recreate();  // auto-lock 2 menit
+            return;
         }
+        // Kembali ke depan: sinkron sekarang juga (blok yang masuk
+        // selagi aplikasi di belakang langsung tampil), lalu
+        // lanjutkan polling berkala. Tanpa relog.
+        if (priv != null && address != null) {
+            syncInBackground();
+            startAutoSync();
+        }
+    }
+    @Override protected void onDestroy() {
+        stopAutoSync();
+        super.onDestroy();
     }
     // ---------- Biometrik ----------
     String bioStatusText() {
@@ -2734,6 +3294,37 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Multi-akun ----------
+    // Dialog pemuatan kaca: ditampilkan seketika saat Ganti Akun
+    // diketuk, sebelum dekripsi frasa pemulihan yang memerlukan
+    // waktu, agar pengguna langsung melihat tampilan menunggu
+    // yang sama dengan dialog akun, bukan layar diam.
+    AlertDialog showGlassLoadingDialog(String title, String message) {
+        LinearLayout card = glassDialogCard(title);
+        LinearLayout row = row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(16), dp(16), dp(16));
+        row.setBackground(glassPanelBg(true));
+        android.widget.ProgressBar spinner =
+            new android.widget.ProgressBar(this);
+        spinner.setIndeterminate(true);
+        spinner.getIndeterminateDrawable().setColorFilter(
+            GOLD, android.graphics.PorterDuff.Mode.SRC_IN);
+        row.addView(spinner, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        TextView msg = text(message, 15, INK, true);
+        msg.setLineSpacing(0, 1.35f);
+        LinearLayout.LayoutParams msgLp =
+            new LinearLayout.LayoutParams(0, -2, 1f);
+        msgLp.setMargins(dp(14), 0, 0, 0);
+        row.addView(msg, msgLp);
+        LinearLayout.LayoutParams rowLp =
+            new LinearLayout.LayoutParams(-1, -2);
+        rowLp.setMargins(0, dp(16), 0, 0);
+        card.addView(row, rowLp);
+        AlertDialog dialog = showGlassDialog(card);
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
+        return dialog;
+    }
     void accountMenu() {
         if (priv == null || sessionPin == null) { statusView.setText(I18n.t("wait_wallet")); return; }
         if (prefs.getString("enc_seed", null) == null) {
@@ -2745,10 +3336,13 @@ public class MainActivity extends Activity {
             return;
         }
         statusView.setText(I18n.t("loading_accounts"));
+        final AlertDialog loading = showGlassLoadingDialog(
+            I18n.t("choose_account"), I18n.t("loading_accounts"));
         new Thread(() -> {
             String seed = decryptText(sessionPin, prefs.getString("enc_seed", ""));
             if (seed == null) {
-                runOnUiThread(() -> statusView.setText(I18n.t("seed_cannot_open")));
+                runOnUiThread(() -> { loading.dismiss();
+                    statusView.setText(I18n.t("seed_cannot_open")); });
                 return;
             }
             String[] addrs = new String[accountCount];
@@ -2756,10 +3350,12 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < accountCount; i++)
                     addrs[i] = Crypto.addressOf(Crypto.pubHex(Bip39.derivePriv(seed, i)));
             } catch (Exception e) {
-                runOnUiThread(() -> statusView.setText(I18n.t("seed_cannot_open")));
+                runOnUiThread(() -> { loading.dismiss();
+                    statusView.setText(I18n.t("seed_cannot_open")); });
                 return;
             }
             runOnUiThread(() -> {
+                loading.dismiss();
                 boolean canAdd = accountCount < Bip39.MAX_ACCOUNTS;
                 String[] items = new String[accountCount + (canAdd ? 1 : 0)];
                 for (int i = 0; i < accountCount; i++)
@@ -2812,13 +3408,22 @@ public class MainActivity extends Activity {
     // terkunci tidak langsung bisa mengambil kuncinya.
     int reauthFails = 0;
     void requirePassword(Runnable onOk) {
+        requirePassword(I18n.t("confirm_password_title"),
+            I18n.t("confirm_password_msg"), I18n.t("unlock_btn"), onOk);
+    }
+    // Verifikasi kata sandi ulang untuk aksi sensitif, termasuk
+    // mengirim CT. Dialognya layar aman (FLAG_SECURE), tombol
+    // Batal selalu tampil dan tidak menjalankan aksi; salah 5
+    // kali wallet terkunci seperti auto-lock.
+    void requirePassword(String title, String message,
+                         String primaryLabel, Runnable onOk) {
         if (sessionPin == null) { statusView.setText(I18n.t("wait_wallet")); return; }
         boolean pwMode = passwordMode();
         EditText input = secretInput(pwMode ? "••••••••" : "••••••", !pwMode);
-        showAuthDialog(I18n.t("confirm_password_title"), I18n.t("confirm_password_msg"),
+        showAuthDialog(title, message,
             new String[]{I18n.t(pwMode ? "wallet_password" : "old_pin_hint")},
             new EditText[]{input},
-            !pwMode, null, I18n.t("unlock_btn"), true, null, () -> {
+            !pwMode, null, primaryLabel, true, null, () -> {
                 String entered = pwMode ? input.getText().toString()
                                         : input.getText().toString().trim();
                 boolean ok = java.security.MessageDigest.isEqual(
@@ -3110,40 +3715,102 @@ public class MainActivity extends Activity {
             Bitmap bmp = Bitmap.createBitmap(640, 640, Bitmap.Config.RGB_565);
             for (int x = 0; x < 640; x++) for (int y = 0; y < 640; y++)
                 bmp.setPixel(x, y, matrix.get(x, y) ? Color.BLACK : Color.WHITE);
-            ImageView img = new ImageView(this);
-            img.setImageBitmap(bmp);
-            img.setPadding(dp(18), dp(10), dp(18), dp(4));
-            img.setBackgroundColor(Color.WHITE);
-            img.setContentDescription(I18n.t("qr_desc"));
-            img.setAdjustViewBounds(true);
-            LinearLayout box = new LinearLayout(this);
-            box.setOrientation(LinearLayout.VERTICAL);
-            box.addView(img);
-            EditText amtIn = dialogInput(I18n.t("receive_amount_hint"));
-            amtIn.setInputType(8194);
-            if (amountLi > 0) amtIn.setText((amountLi / 1000) + "."
-                + String.format("%03d", amountLi % 1000));
-            formField(box, amtIn);
+            // QR terima dalam kartu kaca bening yang sama dengan
+            // dialog lain. Panel QR sendiri tetap putih pekat dan
+            // bertepi membulat agar tetap mudah dipindai kamera.
+            LinearLayout card = glassDialogCard(I18n.t("receive_ct"));
             String msg = amountLi > 0
                 ? I18n.t("receive_qr_amount_msg",
                     (amountLi / 1000) + "." + String.format("%03d", amountLi % 1000),
                     SendGuard.grouped(address))
                 : I18n.t("receive_qr_msg", SendGuard.grouped(address));
-            dlg()
-                .setTitle(I18n.t("receive_ct"))
-                .setMessage(msg)
-                .setView(box)
-                .setPositiveButton(I18n.t("copy_address"), (d, w) -> copy("CT", address, I18n.t("address_copied")))
-                .setNeutralButton(I18n.t("receive_make_qr"), (d, w) -> {
-                    String t = amtIn.getText().toString().trim();
-                    if (t.isEmpty()) { showQr(-1); return; }
-                    long a = Amount.parseLi(t);
-                    if (a < 0) { statusView.setText(I18n.t("amount_invalid")); showQr(-1); }
-                    else showQr(a);
-                })
-                .setNegativeButton(I18n.t("close"), null)
-                .setOnDismissListener(d -> { if (navIndex == 2) selectNav(0); })
-                .show();
+            // Pisahkan kalimat pembuka dari alamat berkelompok agar
+            // alamat tampil rapi di panel monospace tersendiri.
+            String grouped = SendGuard.grouped(address);
+            String intro = msg.replace(grouped, "").trim();
+            TextView introView = text(intro, 14, Color.rgb(224, 218, 204), false);
+            introView.setLineSpacing(0, 1.4f);
+            LinearLayout.LayoutParams introLp =
+                new LinearLayout.LayoutParams(-1, -2);
+            introLp.setMargins(0, dp(8), 0, dp(16));
+            card.addView(introView, introLp);
+
+            android.widget.FrameLayout qrPanel =
+                new android.widget.FrameLayout(this);
+            qrPanel.setPadding(dp(16), dp(16), dp(16), dp(16));
+            GradientDrawable qrBg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.WHITE, Color.rgb(246, 242, 230)});
+            qrBg.setCornerRadius(dp(26));
+            qrBg.setStroke(1, Color.argb(220, 255, 240, 190));
+            qrPanel.setBackground(qrBg);
+            qrPanel.setElevation(dp(8));
+            ImageView img = new ImageView(this);
+            img.setImageBitmap(bmp);
+            img.setContentDescription(I18n.t("qr_desc"));
+            img.setAdjustViewBounds(true);
+            img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            qrPanel.addView(img, new android.widget.FrameLayout.LayoutParams(-1, -2));
+            card.addView(qrPanel, new LinearLayout.LayoutParams(-1, -2));
+
+            TextView addrLabel = text(I18n.t("receive_address_label"), 12, MUTED, true);
+            addrLabel.setAllCaps(true);
+            addrLabel.setLetterSpacing(0.08f);
+            LinearLayout.LayoutParams addrLabLp =
+                new LinearLayout.LayoutParams(-1, -2);
+            addrLabLp.setMargins(0, dp(18), 0, dp(8));
+            card.addView(addrLabel, addrLabLp);
+            TextView addr = text(grouped, 15, INK, true);
+            addr.setTypeface(android.graphics.Typeface.MONOSPACE);
+            addr.setLineSpacing(0, 1.45f);
+            addr.setPadding(dp(16), dp(14), dp(16), dp(14));
+            addr.setBackground(glassPanelBg(false));
+            card.addView(addr, new LinearLayout.LayoutParams(-1, -2));
+
+            EditText amtIn = dialogInput(I18n.t("receive_amount_hint"));
+            amtIn.setInputType(8194);
+            if (amountLi > 0) amtIn.setText((amountLi / 1000) + "."
+                + String.format("%03d", amountLi % 1000));
+            LinearLayout.LayoutParams amtLp =
+                new LinearLayout.LayoutParams(-1, -2);
+            amtLp.setMargins(0, dp(14), 0, 0);
+            card.addView(amtIn, amtLp);
+
+            final AlertDialog[] ref = new AlertDialog[1];
+            Button copyBtn = glassDialogButton(I18n.t("copy_address"), true);
+            copyBtn.setOnClickListener(v -> {
+                if (ref[0] != null) ref[0].dismiss();
+                copy("CT", address, I18n.t("address_copied"));
+            });
+            LinearLayout.LayoutParams copyLp =
+                new LinearLayout.LayoutParams(-1, -2);
+            copyLp.setMargins(0, dp(18), 0, 0);
+            card.addView(copyBtn, copyLp);
+            Button makeBtn = glassDialogButton(I18n.t("receive_make_qr"), false);
+            makeBtn.setOnClickListener(v -> {
+                String t = amtIn.getText().toString().trim();
+                if (ref[0] != null) ref[0].dismiss();
+                if (t.isEmpty()) { showQr(-1); return; }
+                long a = Amount.parseLi(t);
+                if (a < 0) { statusView.setText(I18n.t("amount_invalid")); showQr(-1); }
+                else showQr(a);
+            });
+            LinearLayout.LayoutParams makeLp =
+                new LinearLayout.LayoutParams(-1, -2);
+            makeLp.setMargins(0, dp(10), 0, 0);
+            card.addView(makeBtn, makeLp);
+            Button closeBtn = glassDialogButton(I18n.t("close"), false);
+            closeBtn.setOnClickListener(v -> {
+                if (ref[0] != null) ref[0].dismiss();
+            });
+            LinearLayout.LayoutParams closeLp =
+                new LinearLayout.LayoutParams(-1, -2);
+            closeLp.setMargins(0, dp(10), 0, 0);
+            card.addView(closeBtn, closeLp);
+            ref[0] = showGlassDialog(card);
+            ref[0].setOnDismissListener(d -> {
+                if (navIndex == 2) selectNav(0);
+            });
         } catch (Exception e) { statusView.setText(I18n.t("qr_failed")); }
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {

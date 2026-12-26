@@ -13,7 +13,10 @@ package com.chinesetahil.wallet;
  * karena bahasa diganti, keduanya diterima dengan arti yang sama
  * persis di semua bahasa: "1,5" dan "1.5" sama-sama 1500 li, dan
  * "1,500"/"1.500" sama-sama 1500 li (tiga angka desimal = ketelitian
- * li). Pemisah ribuan tidak diterima sama sekali ("1.500.000",
+ * li). Jumlah ini selalu jumlah yang diterima penerima secara
+ * utuh; biaya jaringan (fee, lihat Fee) ditambahkan di atasnya
+ * dan tidak pernah dipotong dari jumlah ini. Pemisah ribuan tidak
+ * diterima sama sekali ("1.500.000",
  * "1,500,000", campuran "1.500,25" ditolak), karena di situlah arti
  * bisa melompat 1000x antar bahasa. Negatif, nol, eksponen, tanda
  * plus, spasi di tengah, lebih dari 3 angka desimal, dan jumlah di

@@ -25,6 +25,18 @@ imbalan separuh setiap 10.000 blok.
   kewajiban low-S; kunci publik diverifikasi berada pada kurva.
 - Nonce pengirim yang berurutan mencegah pemutaran ulang dan pengeluaran
   ganda; ID transaksi wajib unik secara global.
+- Setiap transaksi biasa wajib membayar fee minimal 1 li (0,001 CT)
+  menurut aturan konsensus; fee termasuk dalam digest yang ditandatangani,
+  sehingga tidak dapat diubah pihak lain. Pengirim membayar jumlah + fee,
+  penerima menerima jumlah penuh, dan fee masuk ke penambang melalui
+  coinbase (imbalan + total fee blok, matang 100 blok untuk seluruhnya).
+  Fee adalah daur ulang koin beredar, bukan emisi baru. Di atas minimum
+  konsensus tersebut, node menerapkan tier rekomendasi menurut isi
+  mempool sebagai kebijakan anti-spam (di bawah 100 transaksi 1 li,
+  100–299 transaksi 2 li, 300–599 transaksi 5 li, 600 transaksi atau
+  lebih 10 li) dan menolak transaksi mempool di bawah tier yang berlaku;
+  tier ini bukan aturan konsensus, sehingga blok yang memuat transaksi
+  ber-fee minimal 1 li tetap sah.
 - Imbalan coinbase blok N baru dapat digunakan pada blok N+100 atau
   sesudahnya, ditegakkan dalam validasi rantai dan mempool pada implementasi
   Python dan C++.
@@ -47,8 +59,10 @@ imbalan separuh setiap 10.000 blok.
 
 - Model saldo yang digunakan adalah model akun. Penggantian ke model UTXO
   akan membentuk rantai baru dan tidak dilakukan.
-- Jaringan belum menerapkan biaya transaksi karena belum terdapat pasar
-  biaya; pencegahan spam dilakukan melalui batas mempool.
+- Fee transaksi bersifat tetap bertingkat, bukan pasar lelang fee:
+  minimum konsensus 1 li (0,001 CT) dengan tier rekomendasi mempool
+  1/2/5/10 li menurut kepadatan mempool. Pencegahan spam bertumpu pada
+  fee minimum tersebut bersama batas mempool.
 - Tanda tangan belum memuat pengenal rantai (chain ID) karena penambahannya
   akan memutus kompatibilitas dompet dan node yang telah beroperasi.
   Pemutaran ulang lintas jaringan hanya relevan apabila terdapat jaringan
@@ -146,8 +160,8 @@ Celah yang ditemukan dan ditutup di Python:
   ditandai, bentuk rantai divalidasi, reward floor seperti core.
 Sisa risiko jujur: 51%/eclipse selagi node dan penambang sedikit,
 satu VPS titik tunggal, ECDSA Python murni lambat (~200 ms/verify,
-timing side-channel), model akun tanpa fee (spam tx sah dibatasi
-mempool saja), difficulty nol-hex kasar, validasi rantai O(n),
+timing side-channel), model akun dengan fee minimum 1 li dan tier
+mempool anti-spam, difficulty nol-hex kasar, validasi rantai O(n),
 /chain mengembalikan seluruh rantai (ETag membantu, pagination belum),
 belum audit manusia luar. Tidak ada klaim 100% aman.
 
@@ -176,7 +190,8 @@ tanpa mengubah hasil tanda tangan.
 Sisa risiko yang tidak dapat ditutup kode saja tetap sama: mayoritas
 daya komputasi dan eclipse/Sybil selama node dan penambang sedikit,
 satu server sebagai titik tunggal, ECDSA buatan sendiri yang tidak
-konstan-waktu, tanpa biaya transaksi, kesulitan nol-heksadesimal yang
+konstan-waktu, fee tetap bertingkat yang belum berupa pasar fee,
+kesulitan nol-heksadesimal yang
 kasar, validasi dan saldo O(n) terhadap panjang rantai, serta belum
 adanya audit independen. Simulasi membuktikan perilaku aturan, bukan
 keamanan jaringan yang sudah terdistribusi.

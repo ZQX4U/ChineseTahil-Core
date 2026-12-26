@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build CTWallet.apk manual, versi tampilan 1.0.0 (versionCode internal naik terus agar APK baru bisa dipasang menimpa yang lama tanpa menghapus data dompet). (aapt2 + javac + d8 + zipalign + apksigner), tanpa Android Studio/Gradle daemon.
+# Build CTWallet.apk manual, versi tampilan 2.0.0 (versionCode internal naik terus agar APK baru bisa dipasang menimpa yang lama tanpa menghapus data dompet). (aapt2 + javac + d8 + zipalign + apksigner), tanpa Android Studio/Gradle daemon.
 set -e
 cd "$(dirname "$0")"
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/android/jdk-17.0.21.1+2}"
@@ -10,7 +10,7 @@ rm -rf build-manual && mkdir -p build-manual/classes build-manual/dex
 "$BT/aapt2" compile --dir app/src/main/res -o build-manual/res.zip
 "$BT/aapt2" link -o build-manual/base.apk -I "$AJ" --manifest app/src/main/AndroidManifest.xml \
   --java build-manual/gen --min-sdk-version 24 --target-sdk-version 34 \
-  --version-code 58 --version-name 1.0.0 build-manual/res.zip
+  --version-code 67 --version-name 2.0.0 build-manual/res.zip
 find app/src/main/java build-manual/gen -name "*.java" > build-manual/sources.txt
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$AJ:libs/core.jar" -d build-manual/classes @build-manual/sources.txt
 (cd build-manual/classes && zip -qr ../classes.jar .)

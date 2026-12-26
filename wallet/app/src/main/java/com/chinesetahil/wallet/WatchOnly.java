@@ -25,10 +25,12 @@ public class WatchOnly {
         public final String title;      // Reward blok / Kirim / Terima
         public final String other;      // alamat lawan (atau COINBASE)
         public final long amount;       // li, selalu positif
+        public final long fee;          // li; 0 untuk coinbase
         public final int block;
         public final boolean incoming;
-        History(String t, String o, long a, int b, boolean in) {
-            title = t; other = o; amount = a; block = b; incoming = in;
+        History(String t, String o, long a, long fee, int b, boolean in) {
+            title = t; other = o; amount = a; this.fee = fee;
+            block = b; incoming = in;
         }
     }
 
@@ -103,9 +105,11 @@ public class WatchOnly {
         java.util.regex.Pattern.compile("[:>]");
 
     // Riwayat alamat dari daftar tx tiap blok (format internal wallet:
-    // "pengirim>penerima:jumlah:nonce:sig:pubkey", tx dipisah ";").
-    // Urut terbaru dulu. Murni hitung dari rantai yang sudah tervalidasi,
-    // tidak butuh kunci apa pun.
+    // "pengirim>penerima:jumlah:fee:nonce:sig:pubkey", kolom fee
+    // coinbase kosong, tx dipisah ";"). Urut terbaru dulu. Fee tx
+    // keluar adalah biaya yang dibayar alamat ini; fee tx masuk
+    // ditampilkan sebagai info (dibayar pengirim). Murni hitung dari
+    // rantai yang sudah tervalidasi, tidak butuh kunci apa pun.
     public static List<History> history(String address, List<String> blockTxs) {
         List<History> out = new ArrayList<>();
         if (address == null || blockTxs == null) return out;
@@ -114,26 +118,31 @@ public class WatchOnly {
             if (txs == null || txs.isEmpty()) continue;
             for (String tx : txs.split(";")) {
                 String[] f = TX_FIELDS.split(tx, -1);
-                if (f.length < 4) continue;
+                if (f.length != 7) continue;
                 boolean coinbase = f[0].equals("COINBASE") && f[1].equals(address);
                 boolean sent = !coinbase && f[0].equals(address);
                 boolean received = !coinbase && !sent && f[1].equals(address);
                 if (!coinbase && !sent && !received) continue;
-                long amt;
-                try { amt = Long.parseLong(f[2]); } catch (Exception e) { continue; }
+                long amt, fee;
+                try {
+                    amt = Long.parseLong(f[2]);
+                    fee = ChainRules.feeOf(f);
+                } catch (Exception e) { continue; }
                 if (coinbase)
-                    out.add(new History(I18n.t("block_reward"), "COINBASE", amt, i, true));
+                    out.add(new History(I18n.t("block_reward"), "COINBASE", amt, 0, i, true));
                 else if (sent)
-                    out.add(new History(I18n.t("send"), f[1], amt, i, false));
+                    out.add(new History(I18n.t("send"), f[1], amt, fee, i, false));
                 else
-                    out.add(new History(I18n.t("receive"), f[0], amt, i, true));
+                    out.add(new History(I18n.t("receive"), f[0], amt, fee, i, true));
             }
         }
         return out;
     }
 
-    // Saldo total alamat dari rantai (li). Saldo matang dihitung pemanggil
-    // dengan aturan coinbase maturity yang sama seperti akun sendiri.
+    // Saldo total alamat dari rantai (li): pengirim didebit
+    // amount + fee, penerima dikredit amount, coinbase dikredit
+    // penuh. Saldo matang dihitung pemanggil dengan aturan coinbase
+    // maturity yang sama seperti akun sendiri.
     public static long totalBalance(String address, List<String> blockTxs) {
         long bal = 0;
         if (address == null || blockTxs == null) return 0;
@@ -141,11 +150,14 @@ public class WatchOnly {
             if (txs == null || txs.isEmpty()) continue;
             for (String tx : txs.split(";")) {
                 String[] f = TX_FIELDS.split(tx, -1);
-                if (f.length < 4) continue;
+                if (f.length != 7) continue;
                 if (!f[0].equals(address) && !f[1].equals(address)) continue;
-                long amt;
-                try { amt = Long.parseLong(f[2]); } catch (Exception e) { continue; }
-                if (f[0].equals(address)) bal -= amt;
+                long amt, fee;
+                try {
+                    amt = Long.parseLong(f[2]);
+                    fee = ChainRules.feeOf(f);
+                } catch (Exception e) { continue; }
+                if (f[0].equals(address)) bal -= amt + fee;
                 if (f[1].equals(address)) bal += amt;
             }
         }

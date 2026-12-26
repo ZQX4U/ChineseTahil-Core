@@ -60,16 +60,62 @@ async function sign(priv,digest){
   const r=mod(mul(k)[0],N);if(!r)continue;
   let s=mod(inv(k,N)*(z+r*priv),N);if(!s)continue;
   if(s>N/2n)s=N-s;return[r,s];}}
+// --- Biaya transaksi (fee): aturan konsensus minimum 1 li (0,001 CT).
+// Pengirim membayar amount+fee, penerima menerima amount, dan fee masuk
+// ke penambang bersama imbalan blok melalui coinbase (imbalan + total fee
+// blok, matang 100 blok untuk seluruhnya). Fee adalah daur ulang koin yang
+// sudah beredar, bukan emisi baru; suplai maksimum tetap 1.000.000 CT.
+// Tier rekomendasi menurut isi mempool adalah kebijakan node (anti-spam),
+// bukan konsensus: transaksi di bawah tier ditolak mempool, tetapi blok
+// yang memuat transaksi ber-fee >= 1 li tetap sah.
+const MIN_FEE_LI=1;
+const FEE_TIERS=[{minMempool:0,fee:1},{minMempool:100,fee:2},
+ {minMempool:300,fee:5},{minMempool:600,fee:10}];
+function recommendedFeeForMempool(mempool){
+ if(!Number.isSafeInteger(mempool)||mempool<0)return null;
+ let fee=MIN_FEE_LI;
+ for(const tier of FEE_TIERS)if(mempool>=tier.minMempool)fee=tier.fee;
+ return fee;}
+// Validasi jawaban GET /fee node: {min_fee,recommended_fee,mempool,tiers}.
+// Mengembalikan recommended_fee yang sah atau null; pemanggil jatuh ke
+// MIN_FEE_LI dan menampilkan keadaan itu apa adanya.
+function parseFeeQuote(data){
+ if(!data||typeof data!=="object"||Array.isArray(data))return null;
+ if(data.min_fee!==MIN_FEE_LI)return null;
+ if(!Number.isSafeInteger(data.mempool)||data.mempool<0)return null;
+ if(!Number.isSafeInteger(data.recommended_fee)
+  ||data.recommended_fee<MIN_FEE_LI||data.recommended_fee>MAX_SUPPLY_LI)
+  return null;
+ if(data.recommended_fee!==recommendedFeeForMempool(data.mempool))return null;
+ if(data.tiers!==undefined){
+  if(!Array.isArray(data.tiers))return null;
+  // Bentuk tier yang dikenali wajib cocok dengan tier yang mengikat;
+  // bentuk lain diabaikan karena recommended_fee sudah diperiksa persis
+  // terhadap isi mempool di atas.
+  for(const tier of data.tiers){
+   let min=null,fee=null;
+   if(Array.isArray(tier)&&tier.length===2){min=tier[0];fee=tier[1];}
+   else if(tier&&typeof tier==="object"){
+    min=tier.min_mempool!==undefined?tier.min_mempool:tier.mempool;
+    fee=tier.fee;}
+   if(Number.isSafeInteger(min)&&Number.isSafeInteger(fee)
+    &&recommendedFeeForMempool(min)!==fee)return null;}}
+ return data.recommended_fee;}
+function validFee(fee,amount){
+ return Number.isSafeInteger(fee)&&fee>=MIN_FEE_LI&&fee<=MAX_SUPPLY_LI
+  &&(amount===undefined||amount+fee<=MAX_SUPPLY_LI);}
 function canonicalTx(tx){return enc.encode(JSON.stringify(
- {amount:tx.amount,nonce:tx.nonce,pubkey:tx.pubkey,recipient:tx.recipient,sender:tx.sender}));}
+ {amount:tx.amount,fee:tx.fee,nonce:tx.nonce,pubkey:tx.pubkey,
+  recipient:tx.recipient,sender:tx.sender}));}
 const MAX_SUPPLY_LI=1000000000; // 1.000.000 CT x 1000 li
-async function makeTx(wallet,recipient,amount,nonce){
+async function makeTx(wallet,recipient,amount,nonce,fee=MIN_FEE_LI){
  if(!wallet||typeof wallet.address!=="string")throw Error("dompet tidak valid");
  if(!await validAddress(recipient))throw Error("alamat penerima tidak valid");
  if(!Number.isSafeInteger(amount)||amount<=0||amount>MAX_SUPPLY_LI)
   throw Error("jumlah tidak valid");
+ if(!validFee(fee,amount))throw Error("biaya transaksi tidak valid");
  if(!Number.isSafeInteger(nonce)||nonce<0)throw Error("nonce tidak valid");
- const tx={sender:wallet.address,recipient,amount,nonce,pubkey:wallet.pubHex};
+ const tx={sender:wallet.address,recipient,amount,fee,nonce,pubkey:wallet.pubHex};
  const digest=await sha256d(canonicalTx(tx));
  const[r,s]=await sign(wallet.priv,digest);
  tx.sig=[r.toString(16).padStart(64,"0"),s.toString(16).padStart(64,"0")];
@@ -114,26 +160,45 @@ async function decryptPriv(blob,password){
   await vaultKey(password,salt,iterations),ct);
  return new TextDecoder().decode(pt);}
 const COINBASE_MATURITY=100;
+// Encoding konsensus pubkey/sig kanonik: hex huruf kecil saja.
+// Coinbase wajib pubkey kosong dan sig kosong; transaksi biasa wajib
+// pubkey 66 hex kecil dan sig [r,s] masing-masing 64 hex kecil.
+function validTxEncoding(tx){
+ if(!tx||typeof tx!=="object")return false;
+ if(tx.sender==="COINBASE")return tx.pubkey===""&&Array.isArray(tx.sig)&&tx.sig.length===0;
+ return typeof tx.pubkey==="string"&&/^[0-9a-f]{66}$/.test(tx.pubkey)
+  &&Array.isArray(tx.sig)&&tx.sig.length===2
+  &&tx.sig.every(x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x));}
 function balancesFromChain(blocks,address){
  if(!Array.isArray(blocks)||!blocks.length)throw Error("rantai tidak valid");
  const height=blocks.length-1;let total=0,immature=0,nonce=0;const history=[];
  const seenNonce=new Set(),seenTxid=new Set();
  for(const b of blocks)for(const tx of b.txs){
+  if(!validTxEncoding(tx))
+   throw Error("pubkey/sig di rantai non-kanonik");
   if(!Number.isSafeInteger(tx.amount)||tx.amount<=0||tx.amount>MAX_SUPPLY_LI)
    throw Error("jumlah transaksi di rantai tidak valid");
   if(tx.txid){if(seenTxid.has(tx.txid))throw Error("transaksi duplikat di rantai");
    seenTxid.add(tx.txid);}
-  if(tx.sender!=="COINBASE"){
+  const coinbase=tx.sender==="COINBASE";
+  // Coinbase tidak memuat fee: imbalan + total fee blok sudah termasuk di
+  // dalam amount coinbase dan matang 100 blok untuk seluruhnya.
+  if(coinbase){if(tx.fee!==undefined&&tx.fee!==0)
+    throw Error("fee coinbase di rantai tidak valid");}
+  else if(!validFee(tx.fee,tx.amount))
+   throw Error("fee transaksi di rantai tidak valid");
+  if(!coinbase){
    if(!Number.isSafeInteger(tx.nonce)||tx.nonce<0)throw Error("nonce di rantai tidak valid");
    const key=tx.sender+"#"+tx.nonce;
    if(seenNonce.has(key))throw Error("replay nonce di rantai");
    seenNonce.add(key);}
-  if(tx.sender===address){total-=tx.amount;nonce=Math.max(nonce,tx.nonce+1);
-   history.push({height:b.index,dir:"Kirim",amount:tx.amount,party:tx.recipient,txid:tx.txid});}
+  if(tx.sender===address){total-=tx.amount+tx.fee;nonce=Math.max(nonce,tx.nonce+1);
+   history.push({height:b.index,dir:"Kirim",amount:tx.amount,fee:tx.fee,
+    party:tx.recipient,txid:tx.txid});}
   if(tx.recipient===address){total+=tx.amount;
-   if(tx.sender==="COINBASE"&&b.index+COINBASE_MATURITY>height+1)immature+=tx.amount;
-   history.push({height:b.index,dir:tx.sender==="COINBASE"?"Imbalan blok":"Terima",
-    amount:tx.amount,party:tx.sender,txid:tx.txid});}}
+   if(coinbase&&b.index+COINBASE_MATURITY>height+1)immature+=tx.amount;
+   history.push({height:b.index,dir:coinbase?"Imbalan blok":"Terima",
+    amount:tx.amount,fee:coinbase?0:tx.fee,party:tx.sender,txid:tx.txid});}}
  return{height,total,immature,spendable:total-immature,nonce,history:history.reverse()};}
 
 // --- Jumlah kirim: pemisah desimal '.' DAN ',' sama-sama berarti desimal di
@@ -149,7 +214,9 @@ function parseAmountLi(text){
 function isSafeHttpsUrl(u){
  try{const url=new URL(u);return url.protocol==="https:";}catch(e){return false;}}
 // Validasi struktur rantai dari node sebelum saldo dihitung: indeks berurutan,
-// jumlah positif dalam batas suplai, nonce sah, tanpa txid/nonce duplikat
+// jumlah positif dalam batas suplai, pubkey/sig hex huruf kecil kanonik,
+// fee transaksi biasa minimal 1 li dan
+// coinbase tanpa fee, nonce sah, tanpa txid/nonce duplikat
 // (replay). Ini bukan verifikasi PoW/tanda tangan penuh; node HTTPS tetap
 // dipercaya untuk isi rantai (lihat README).
 function validateChain(blocks){
@@ -163,6 +230,9 @@ function validateChain(blocks){
    if(typeof tx.sender!=="string"||typeof tx.recipient!=="string"
     ||tx.sender.length>40||tx.recipient.length>40||!tx.recipient)return false;
    if(!Number.isSafeInteger(tx.amount)||tx.amount<=0||tx.amount>MAX_SUPPLY_LI)return false;
+   if(!validTxEncoding(tx))return false;
+   if(tx.sender==="COINBASE"){if(tx.fee!==undefined&&tx.fee!==0)return false;}
+   else if(!validFee(tx.fee,tx.amount))return false;
    if(!Number.isSafeInteger(tx.nonce)||tx.nonce<0)return false;
    if(typeof tx.txid!=="string"||!/^[0-9a-f]{64}$/.test(tx.txid))return false;
    if(seenTxid.has(tx.txid))return false;seenTxid.add(tx.txid);
@@ -225,7 +295,50 @@ async function derivePrivFromMnemonic(mnemonic,account=0){
   if(priv===0n)throw Error("derivasi menghasilkan kunci nol");
   chain=out.slice(32,64);}
  return priv;}
+
+// Jumlah maksimum yang dapat dikirim: saldo dapat digunakan dikurangi fee,
+// karena pengirim membayar amount+fee. Nol bila saldo tidak menutup fee.
+function maxSendableLi(spendable,fee){
+ if(!Number.isSafeInteger(spendable)||spendable<0||!validFee(fee))return 0;
+ return Math.max(0,spendable-fee);}
+// --- Penjaga kirim: parser permintaan pembayaran QR/tempel yang ketat,
+// sama persis dengan SendGuard.java Android. Format diterima:
+//   CT... | chinesetahil:CT... | chinesetahil:CT...?amount=1.5
+// Parameter lain/dobel, fragmen, persen-encoding, skema lain ditolak.
+async function parsePaymentRequest(text){
+ if(typeof text!=="string")return null;
+ const s=text.trim();
+ if(!s||s.length>128||/[\u0000-\u0020%#"< >]/.test(s))return null;
+ let rest=s;
+ if(rest.startsWith("chinesetahil:"))rest=rest.slice("chinesetahil:".length);
+ else if(rest.includes(":"))return null;
+ let address=rest,amountLi=null;
+ const q=rest.indexOf("?");
+ if(q>=0){address=rest.slice(0,q);const query=rest.slice(q+1);
+  if(!query.startsWith("amount=")||query.includes("&")||query.includes("?"))return null;
+  amountLi=parseAmountLi(query.slice("amount=".length));
+  if(amountLi===null)return null;}
+ if(!await validAddress(address))return null;
+ return{address,amountLi};}
+// Jumlah pada URI permintaan pembayaran adalah jumlah yang diterima
+// penerima; fee transaksi dibayar pengirim di atas jumlah tersebut.
+function paymentUri(address,amountLi){
+ if(typeof address!=="string"||!address.startsWith("CT"))return null;
+ if(amountLi===null||amountLi===undefined)return"chinesetahil:"+address;
+ if(!Number.isSafeInteger(amountLi)||amountLi<=0||amountLi>MAX_SUPPLY_LI)return null;
+ return"chinesetahil:"+address+"?amount="+Math.floor(amountLi/1000)+"."
+  +String(amountLi%1000).padStart(3,"0");}
+const groupedAddress=a=>typeof a==="string"?a.replace(/(.{4})/g,"$1 ").trim():"";
+function looksSimilar(a,b){
+ if(typeof a!=="string"||typeof b!=="string"||a===b)return false;
+ if(a.length<12||b.length<12)return false;
+ return a.slice(0,6)===b.slice(0,6)&&a.slice(-4)===b.slice(-4);}
+async function clipboardHijacked(pastedAddress,clipboardNow){
+ if(!pastedAddress||typeof clipboardNow!=="string")return false;
+ const now=await parsePaymentRequest(clipboardNow);
+ return!!now&&now.address!==pastedAddress;}
 if(typeof module!=="undefined")module.exports={walletFromPriv,makeTx,validAddress,
  encryptPriv,decryptPriv,parseVaultBlob,balancesFromChain,newPriv,parseAmountLi,
- isSafeHttpsUrl,validateChain,mnemonicFromEntropy,generateMnemonic,validMnemonic,
- seedFromMnemonic,derivePrivFromMnemonic,MAX_SUPPLY_LI,VAULT_ITERATIONS};
+ isSafeHttpsUrl,validateChain,validTxEncoding,mnemonicFromEntropy,generateMnemonic,validMnemonic,
+ seedFromMnemonic,derivePrivFromMnemonic,parsePaymentRequest,paymentUri,groupedAddress,looksSimilar,clipboardHijacked,MAX_SUPPLY_LI,VAULT_ITERATIONS,MIN_FEE_LI,FEE_TIERS,
+ recommendedFeeForMempool,parseFeeQuote,validFee,maxSendableLi,canonicalTx};

@@ -19,7 +19,7 @@ header .sub{margin-top:6px;max-width:36em}
 .langbar button:hover{color:#f3efe6}
 .langbar button.active{background:#f5b942;color:#171207}
 .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-bottom:14px}
-@media(min-width:720px){.grid{grid-template-columns:repeat(4,1fr)}}
+@media(min-width:720px){.grid{grid-template-columns:repeat(5,1fr)}}
 .card{background:linear-gradient(160deg,rgba(255,255,255,.06),rgba(255,255,255,.025));border:1px solid rgba(255,255,255,.09);border-radius:22px;padding:20px;margin:0 0 14px}
 .grid .card{margin:0;padding:18px}
 .label{color:#a89f8d;font-size:14px;margin-bottom:6px}
@@ -54,7 +54,7 @@ button:active{transform:scale(.98)}
 footer{color:#7c7462;font-size:13px;text-align:center;margin-top:28px}
 </style></head><body><div class="wrap">
 <header>
-<img id="logo" src="/assets/logo-tahil-bulat.png" alt="Logo ChineseTahil">
+<img id="logo" src="/assets/ct-sycee.png" alt="Logo ChineseTahil">
 <div class="head-main">
 <h1>ChineseTahil <span class="gold" data-i18n="explorerName">Penjelajah Blok</span></h1>
 <div class="sub" data-i18n="subtitle">Penjelajah blok jaringan ChineseTahil. Telusuri blok, transaksi, dan saldo alamat. ChineseTahil menggunakan mekanisme Proof of Work dengan suplai maksimum 1.000.000 CT.</div>
@@ -71,6 +71,7 @@ footer{color:#7c7462;font-size:13px;text-align:center;margin-top:28px}
 <div class="card"><div class="label" data-i18n="supplyLabel">Suplai beredar</div><div class="big" id="supply">-</div><div class="small" data-i18n="supplyMax">dari suplai maksimum 1.000.000 CT</div></div>
 <div class="card"><div class="label" data-i18n="txTotalLabel">Total transaksi</div><div class="big" id="txcount">-</div><div class="small" id="txnote"></div></div>
 <div class="card"><div class="label" data-i18n="rewardLabel">Imbalan per blok</div><div class="small" id="reward" style="font-size:17px;color:#d8d2c4">-</div><div class="small" id="halving"></div></div>
+<div class="card"><div class="label" data-i18n="feeLabel">Fee rekomendasi</div><div class="big" id="fee">-</div><div class="small" id="feenote" data-i18n="feeNote">Fee minimum konsensus 0,001 CT (1 li); naik bertingkat saat mempool ramai dan masuk ke penambang bersama imbalan blok.</div></div>
 </div>
 <div class="card">
 <h2 data-i18n="searchTitle">Pencarian</h2>
@@ -136,6 +137,13 @@ const I18N={
   spendable:'Saldo dapat digunakan: {amount}',
   immature:'Saldo belum matang: {amount}',
   balanceError:'Alamat belum dapat diperiksa saat ini. Silakan coba kembali beberapa saat lagi.',
+  feeLabel:'Fee rekomendasi',
+  feeNote:'Fee minimum konsensus 0,001 CT (1 li); naik bertingkat saat mempool ramai dan masuk ke penambang bersama imbalan blok.',
+  feeUnavailable:'Tidak tersedia',
+  feeMempool:'Mempool: {n} transaksi · minimum konsensus {min}',
+  feeTx:'Fee: {amount} ({li} li)',
+  feeCoinbase:'Coinbase memuat imbalan + total fee blok, tanpa fee tersendiri.',
+  blockFees:'Total fee blok: {amount} ({li} li)',
   balanceStale:'Saldo berubah karena blok baru atau reorg. Cari alamatnya lagi untuk saldo terbaru.'
  },
  en:{
@@ -185,6 +193,13 @@ const I18N={
   spendable:'Spendable balance: {amount}',
   immature:'Immature balance: {amount}',
   balanceError:'The address could not be checked at this time. Please try again shortly.',
+  feeLabel:'Recommended fee',
+  feeNote:'The consensus minimum fee is 0.001 CT (1 li); it rises in tiers when the mempool is busy and goes to the miner together with the block reward.',
+  feeUnavailable:'Unavailable',
+  feeMempool:'Mempool: {n} transactions · consensus minimum {min}',
+  feeTx:'Fee: {amount} ({li} li)',
+  feeCoinbase:'The coinbase contains the reward + total block fees, with no separate fee of its own.',
+  blockFees:'Total block fees: {amount} ({li} li)',
   balanceStale:'The balance changed because of a new block or reorg. Search the address again for the latest balance.'
  },
  zh:{
@@ -234,6 +249,13 @@ const I18N={
   spendable:'可用余额：{amount}',
   immature:'未成熟余额：{amount}',
   balanceError:'目前无法查询该地址，请稍后重试。',
+  feeLabel:'推荐手续费',
+  feeNote:'共识最低手续费为 0.001 CT（1 li）；内存池繁忙时按档位上调，并随区块奖励一同归矿工所有。',
+  feeUnavailable:'暂不可用',
+  feeMempool:'内存池：{n} 笔交易 · 共识最低 {min}',
+  feeTx:'手续费：{amount}（{li} li）',
+  feeCoinbase:'Coinbase 包含奖励 + 本区块手续费总额，本身不另收手续费。',
+  blockFees:'本区块手续费总额：{amount}（{li} li）',
   balanceStale:'余额已因新区块或重组而变化，请重新搜索该地址以查看最新余额。'
  }
 };
@@ -250,16 +272,35 @@ const fmtDate=ts=>new Date(num(ts)*1000).toLocaleString(LOCALES[LANG]);
 const short=h=>{h=String(h||'');return h.length>18?h.slice(0,10)+'…'+h.slice(-6):h};
 const txCountText=n=>t(num(n)===1?'txCountOne':'txCountMany',{n:fmtInt(n)});
 let BLOCKS=[];
+let FEE=null; // {recommended,mempool} dari GET /fee, null bila tidak tersedia
+const feeForMempool=n=>n>=600?10:n>=300?5:n>=100?2:1;
+function validFeeQuote(d){
+ return d&&typeof d==='object'&&d.min_fee===1
+  &&Number.isInteger(d.mempool)&&d.mempool>=0
+  &&Number.isInteger(d.recommended_fee)
+  &&d.recommended_fee===feeForMempool(d.mempool);}
+function renderFee(){
+ const el=document.getElementById('fee'),note=document.getElementById('feenote');
+ if(!el||!note)return;
+ if(FEE){el.textContent=fmt(FEE.recommended);
+  note.textContent=t('feeMempool',{n:fmtInt(FEE.mempool),min:fmt(1)});}
+ else{el.textContent=t('feeUnavailable');note.textContent=t('feeNote');}
+}
 let CHAIN_STATE='loading';
 let DETAIL_INDEX=null;
 let DETAIL_HASH=null;
 let RESULT=null;
 function txHtml(tx,blockIndex){
  const genesisBurn=num(blockIndex)===0&&tx.sender==='COINBASE';
+ const coinbase=tx.sender==='COINBASE';
+ const feeLine=coinbase
+  ?`<div class="note">${t('feeCoinbase')}</div>`
+  :`<div class="note">${t('feeTx',{amount:fmt(tx.fee),li:fmtInt(tx.fee)})}</div>`;
  return `<div class="tx"><span class="amt">${genesisBurn?fmt(0):fmt(tx.amount)}</span>
  <div class="mono">${esc(tx.sender)} → ${esc(tx.recipient)}</div>
- <div class="mono">${t('txId',{id:short(tx.txid)})}</div>${genesisBurn?`<div class="note">${t('genesisBurnNote')}</div>`:''}</div>`;
+ <div class="mono">${t('txId',{id:short(tx.txid)})}</div>${feeLine}${genesisBurn?`<div class="note">${t('genesisBurnNote')}</div>`:''}</div>`;
 }
+const blockFees=x=>x.txs.reduce((sum,tx)=>sum+(tx.sender==='COINBASE'?0:num(tx.fee)),0);
 function blockHtml(x,title){
  return `<div class="card">
  <div class="block-head"><b>${esc(title||t('blockTitle',{n:fmtInt(x.index)}))}</b><span class="when">${esc(fmtDate(x.timestamp))}</span></div>
@@ -267,6 +308,7 @@ function blockHtml(x,title){
  <div class="kv"><div class="label">${t('prevHash')}</div><div class="mono">${esc(x.prev_hash)}</div></div>
  <div class="kv"><div class="label">${t('merkleRoot')}</div><div class="mono">${esc(x.merkle_root||'-')}</div></div>
  <div class="meta">${t('blockMeta',{difficulty:fmtInt(x.difficulty),nonce:fmtInt(x.nonce),txs:txCountText(x.txs.length)})}</div>
+ <div class="meta">${t('blockFees',{amount:fmt(blockFees(x)),li:fmtInt(blockFees(x))})}</div>
  ${x.txs.map(tx=>txHtml(tx,x.index)).join('')}</div>`;
 }
 const isHex64=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
@@ -285,7 +327,10 @@ function validChainShape(blocks){
   &&b.txs.every(tx=>tx&&typeof tx==='object'
    &&typeof tx.sender==='string'&&tx.sender.length<=128
    &&typeof tx.recipient==='string'&&tx.recipient.length<=128
-   &&Number.isInteger(tx.amount)&&tx.amount>=0&&isHex64(tx.txid)));
+   &&Number.isInteger(tx.amount)&&tx.amount>=0&&isHex64(tx.txid)
+   &&(tx.sender==='COINBASE'
+    ?(tx.fee===undefined||tx.fee===0)
+    :(Number.isInteger(tx.fee)&&tx.fee>=1&&tx.amount+tx.fee<=1000000000))));
 }
 function renderDetail(){
  const el=document.getElementById('detail');
@@ -315,6 +360,7 @@ function renderResult(){
  r.innerHTML='';
 }
 function renderDynamic(){
+ renderFee();
  if(CHAIN_STATE==='loading'){
   document.getElementById('livetxt').textContent=t('connecting');
   document.getElementById('chainviz').innerHTML='<div class="empty">'+t('loadingChain')+'</div>';
@@ -332,7 +378,10 @@ function renderDynamic(){
  }
  const tip=BLOCKS[BLOCKS.length-1]||{index:0,txs:[],timestamp:0,difficulty:0};
  let supply=0,txs=0;
- BLOCKS.forEach(x=>x.txs.forEach(tx=>{txs++;if(tx.sender==='COINBASE'&&num(x.index)>0)supply+=num(tx.amount)}));
+ BLOCKS.forEach(x=>x.txs.forEach(tx=>{txs++;
+  // coinbase memuat imbalan + fee daur ulang; suplai beredar hanya emisi
+  if(tx.sender==='COINBASE'&&num(x.index)>0)supply+=num(tx.amount);
+  else if(tx.sender!=='COINBASE')supply-=num(tx.fee)}));
  document.getElementById('height').textContent='#'+fmtInt(tip.index);
  document.getElementById('lastwhen').textContent=BLOCKS.length>1?fmtDate(tip.timestamp):t('genesisBlock');
  document.getElementById('supply').textContent=fmt(supply);
@@ -381,7 +430,15 @@ function showBlock(i){
  renderDetail();
  document.getElementById('detail').scrollIntoView({behavior:'smooth',block:'start'});
 }
+async function loadFee(){
+ try{
+  const d=await (await fetch('/fee')).json();
+  FEE=validFeeQuote(d)?{recommended:d.recommended_fee,mempool:d.mempool}:null;
+ }catch(e){FEE=null}
+ renderFee();
+}
 async function load(){
+ loadFee();
  try{
   const d=await (await fetch('/chain')).json();
   if(!d||!validChainShape(d.blocks))throw new Error('bentuk rantai tidak valid');

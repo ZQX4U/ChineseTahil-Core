@@ -83,7 +83,7 @@ check "saldo miner 50 CT matang ($BAL)" 'echo "$BAL" | grep -q "= 50 CT (matang 
 "$BIN" send "$PRIV" "$RECV" 5 >/dev/null && ok "send coinbase matang masuk mempool (blok 101)" || bad "send coinbase matang masuk mempool (blok 101)"
 "$BIN" send "$PRIV" "$RECV" 1 >/dev/null && ok "send kedua nonce sesudah pending" || bad "send kedua nonce sesudah pending"
 BAL=$("$BIN" balance "$ADDR")
-check "saldo matang dikurangi pending 44 ($BAL)" 'echo "$BAL" | grep -q "matang 44 CT"'
+check "saldo matang dikurangi pending+fee 43.998 ($BAL)" 'echo "$BAL" | grep -q "matang 43.998 CT"'
 "$BIN" miner "$ADDR" >/dev/null 2>&1 & MINERPID=$!
 for i in $(seq 1 60); do
   RBAL=$("$BIN" balance "$RECV" 2>/dev/null)
@@ -117,7 +117,34 @@ chain = get("/chain")
 assert chain["height"] >= 1 and chain["blocks"][0]["hash"].startswith("00008232"), chain["height"]
 bal = get("/balance/" + recv)
 assert bal["balance"] == 6000, bal
-print("API GET /, /chain, /balance ok, tinggi", chain["height"])
+fee = get("/fee")
+assert fee["min_fee"] == 1 and fee["recommended_fee"] == 1, fee
+assert fee["tiers"] == [[100, 2], [300, 5], [600, 10]], fee
+import urllib.error
+def raw_req(method, path, headers):
+    req = urllib.request.Request("http://127.0.0.1:18341" + path,
+                                 method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status, r.headers
+code, hdrs = raw_req("OPTIONS", "/tx", {"Origin": "null",
+                     "Access-Control-Request-Method": "POST"})
+assert code == 204 and hdrs.get("Access-Control-Allow-Origin") == "null", (code, hdrs)
+code, hdrs = raw_req("OPTIONS", "/tx", {"Origin": "https://jahat.example",
+                     "Access-Control-Request-Method": "POST"})
+assert hdrs.get("Access-Control-Allow-Origin") is None, hdrs
+code, hdrs = raw_req("GET", "/fee", {"Origin": "https://zqx4u.biz.id"})
+assert hdrs.get("Access-Control-Allow-Origin") == "https://zqx4u.biz.id", hdrs
+print("API GET /, /chain, /balance, /fee + CORS ok, tinggi", chain["height"])
+# logo explorer: route aset wajib tersaji dari binary C++ (ikon tidak pecah)
+import hashlib as _hl
+for p in ("/assets/ct-sycee.png", "/favicon.ico"):
+    with urllib.request.urlopen("http://127.0.0.1:18341" + p, timeout=5) as r:
+        body = r.read()
+        assert r.status == 200 and r.headers.get_content_type() == "image/png", (p, r.status, r.headers)
+    assert body[:8] == b"\x89PNG\r\n\x1a\n" and len(body) == 95040, (p, len(body))
+    assert _hl.sha256(body).hexdigest() == \
+        "edec26645087f792e638f46dfa5ef5428a636a0e530c82734fa0fb376a7057c3", p
+print("logo /assets/ct-sycee.png + /favicon.ico ok")
 
 # blok rusak: hash diacak
 bad = copy.deepcopy(chain["blocks"][-1]); bad["index"] += 1
@@ -149,7 +176,7 @@ for b in chain["blocks"]:
         if t["sender"] != "COINBASE": tx = copy.deepcopy(t)
 assert tx, "tidak ada tx kirim di rantai"
 tx["amount"] = 1; tx["nonce"] += 1
-tx["txid"] = sha256d(canon({k:tx[k] for k in ("sender","recipient","amount","nonce","pubkey")})).hex()
+tx["txid"] = sha256d(canon({k:tx[k] for k in ("sender","recipient","amount","fee","nonce","pubkey")})).hex()
 r = post("/tx", tx); assert r["ok"] is False, r
 print("tanda tangan palsu ditolak")
 PY
@@ -254,7 +281,11 @@ check "send wallet belum ada ditolak" '! "$BIN" send wallet "$RECV" 1 >/dev/null
 "$BIN" send "$PRIV" "$RECV" .5 >/dev/null 2>&1 && ok "send .5 CT sah" || bad "send .5 CT sah"
 "$BIN" send "$PRIV" "$RECV" 5. >/dev/null 2>&1 && ok "send 5. CT sah" || bad "send 5. CT sah"
 BAL=$("$BIN" balance "$ADDR")
-check "saldo pending pecahan persis 44.5 ($BAL)" 'echo "$BAL" | grep -q "matang 44.5 CT"'
+check "saldo pending pecahan+fee persis 44.498 ($BAL)" 'echo "$BAL" | grep -q "matang 44.498 CT"'
+check "send --fee 0 ditolak" '! "$BIN" send "$PRIV" "$RECV" 1 --fee 0 >/dev/null 2>&1'
+check "send --fee 0.0001 ditolak" '! "$BIN" send "$PRIV" "$RECV" 1 --fee 0.0001 >/dev/null 2>&1'
+OUT=$("$BIN" send "$PRIV" "$RECV" 1 --fee 0.005 2>&1)
+check "send --fee 0.005 tampil fee ($OUT)" 'echo "$OUT" | grep -q "Fee transaksi: 0.005 CT"'
 mkdir -p "$WORK/badwallet/data" && cd "$WORK/badwallet"
 echo rusak > data/wallet.txt
 check "wallet file rusak ditolak" '! "$BIN" wallet >/dev/null 2>&1'

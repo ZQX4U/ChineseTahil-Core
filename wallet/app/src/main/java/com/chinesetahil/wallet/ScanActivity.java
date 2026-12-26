@@ -61,8 +61,8 @@ public class ScanActivity extends Activity {
                 new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
             final android.graphics.Path path = new android.graphics.Path();
             {
-                dim.setColor(android.graphics.Color.argb(120, 0, 0, 0));
-                stroke.setColor(android.graphics.Color.rgb(212, 175, 55));
+                dim.setColor(android.graphics.Color.argb(105, 8, 8, 10));
+                stroke.setColor(android.graphics.Color.argb(235, 255, 226, 140));
                 stroke.setStyle(android.graphics.Paint.Style.STROKE);
                 stroke.setStrokeCap(android.graphics.Paint.Cap.ROUND);
             }
@@ -86,13 +86,46 @@ public class ScanActivity extends Activity {
             }
         };
         frame.addView(guide);
+        float density = getResources().getDisplayMetrics().density;
+        java.util.function.IntUnaryOperator dp =
+            v -> Math.round(v * density);
+        // Petunjuk dan tombol tutup dalam pil kaca bening yang sama
+        // dengan CTWallet: tint tipis, kilau atas, rim terang.
         android.widget.TextView hint = new android.widget.TextView(this);
         hint.setText(I18n.t("scan_hint"));
-        hint.setTextColor(android.graphics.Color.WHITE);
+        hint.setTextColor(android.graphics.Color.rgb(245, 242, 235));
         hint.setTextSize(15);
+        hint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         hint.setGravity(android.view.Gravity.CENTER);
-        hint.setPadding(32, 48, 32, 16);
-        frame.addView(hint, new android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP));
+        hint.setLineSpacing(0, 1.3f);
+        hint.setPadding(dp.applyAsInt(18), dp.applyAsInt(14),
+                        dp.applyAsInt(18), dp.applyAsInt(14));
+        hint.setBackground(glassPill(density, false));
+        android.widget.FrameLayout.LayoutParams hintLp =
+            new android.widget.FrameLayout.LayoutParams(-1, -2,
+                android.view.Gravity.TOP);
+        hintLp.setMargins(dp.applyAsInt(20), dp.applyAsInt(36),
+                          dp.applyAsInt(20), 0);
+        frame.addView(hint, hintLp);
+        android.widget.Button close = new android.widget.Button(this);
+        close.setText(I18n.t("close"));
+        close.setAllCaps(false);
+        close.setTextSize(15);
+        close.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        close.setTextColor(android.graphics.Color.rgb(245, 242, 235));
+        close.setGravity(android.view.Gravity.CENTER);
+        close.setMinHeight(dp.applyAsInt(54));
+        close.setPadding(dp.applyAsInt(20), dp.applyAsInt(12),
+                         dp.applyAsInt(20), dp.applyAsInt(12));
+        close.setBackground(glassPill(density, true));
+        close.setStateListAnimator(null);
+        close.setOnClickListener(v -> finish());
+        android.widget.FrameLayout.LayoutParams closeLp =
+            new android.widget.FrameLayout.LayoutParams(-1, -2,
+                android.view.Gravity.BOTTOM);
+        closeLp.setMargins(dp.applyAsInt(20), 0,
+                           dp.applyAsInt(20), dp.applyAsInt(28));
+        frame.addView(close, closeLp);
         setContentView(frame);
         thread = new HandlerThread("scan");
         thread.start();
@@ -110,6 +143,35 @@ public class ScanActivity extends Activity {
             }
             public void onSurfaceTextureUpdated(SurfaceTexture st) {}
         });
+    }
+
+    android.graphics.drawable.LayerDrawable glassPill(float density,
+                                                       boolean highlighted) {
+        int r = Math.round(26 * density);
+        android.graphics.drawable.GradientDrawable tint =
+            new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                highlighted
+                    ? new int[]{android.graphics.Color.argb(72, 212, 175, 55),
+                                android.graphics.Color.argb(44, 20, 20, 24),
+                                android.graphics.Color.argb(52, 255, 255, 255)}
+                    : new int[]{android.graphics.Color.argb(58, 255, 255, 255),
+                                android.graphics.Color.argb(30, 16, 17, 20),
+                                android.graphics.Color.argb(42, 212, 175, 55)});
+        tint.setCornerRadius(r);
+        android.graphics.drawable.GradientDrawable sheen =
+            new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{android.graphics.Color.argb(56, 255, 255, 255),
+                          android.graphics.Color.argb(0, 255, 255, 255)});
+        sheen.setCornerRadius(r);
+        android.graphics.drawable.GradientDrawable rim =
+            new android.graphics.drawable.GradientDrawable();
+        rim.setColor(android.graphics.Color.TRANSPARENT);
+        rim.setCornerRadius(r);
+        rim.setStroke(1, android.graphics.Color.argb(190, 255, 255, 255));
+        return new android.graphics.drawable.LayerDrawable(
+            new android.graphics.drawable.Drawable[]{tint, sheen, rim});
     }
 
     // Kamera belakang (dulu asal ambil id pertama, di sebagian HP itu

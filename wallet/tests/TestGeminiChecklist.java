@@ -107,8 +107,7 @@ public class TestGeminiChecklist {
         String sender = Crypto.addressOf(pub);
         String recipient = goldenAddr[1];
         java.util.function.BiFunction<Long, Long, String> canon = (amt, nonce) ->
-            "{\"amount\":" + amt + ",\"nonce\":" + nonce + ",\"pubkey\":\"" + pub
-            + "\",\"recipient\":\"" + recipient + "\",\"sender\":\"" + sender + "\"}";
+            Fee.canonicalTx(sender, recipient, amt, 1, nonce, pub);
         byte[] digest = Crypto.sha256(Crypto.sha256(
             canon.apply(1500L, 0L).getBytes(StandardCharsets.UTF_8)));
         String txid = Crypto.hex(digest);

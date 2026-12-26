@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://node.zqx4u.biz.id https://cointelegraph.com; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://node.zqx4u.biz.id https://cointelegraph.com https://www.cointelegraph.com https://decrypt.co https://www.decrypt.co https://theblock.co https://www.theblock.co https://cryptoslate.com https://www.cryptoslate.com https://beincrypto.com https://www.beincrypto.com https://ambcrypto.com https://www.ambcrypto.com https://bitcoinmagazine.com https://www.bitcoinmagazine.com https://dlnews.com https://www.dlnews.com https://thedefiant.io https://www.thedefiant.io https://blockworks.com https://www.blockworks.com https://blockworks.co https://www.blockworks.co https://coingape.com https://www.coingape.com https://bitcoinist.com https://www.bitcoinist.com https://coinjournal.net https://www.coinjournal.net https://dailyhodl.com https://www.dailyhodl.com https://cryptonews.com https://www.cryptonews.com https://finbold.com https://www.finbold.com https://unchainedcrypto.com https://www.unchainedcrypto.com https://protos.com https://www.protos.com https://coinedition.com https://www.coinedition.com https://cryptodaily.co.uk https://www.cryptodaily.co.uk https://blockonomi.com https://www.blockonomi.com https://coinspeaker.com https://www.coinspeaker.com https://news.bitcoin.com https://www.news.bitcoin.com https://trustnodes.com https://www.trustnodes.com https://livebitcoinnews.com https://www.livebitcoinnews.com; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <link rel="icon" type="image/png" href="logo-bulat.png">
 <title>CTWallet Desktop — ChineseTahil</title>
 <style>
@@ -18,7 +18,7 @@ aside{position:sticky;top:0;height:100vh;padding:22px 16px;display:flex;flex-dir
 background:linear-gradient(170deg,rgba(255,255,255,.075),rgba(255,255,255,.02));
 border-right:1px solid var(--line);backdrop-filter:blur(18px) saturate(1.4)}
 .brand{display:flex;align-items:center;gap:12px;padding:4px 8px}
-.brand img{width:56px;height:56px;border-radius:50%;filter:drop-shadow(0 6px 14px rgba(0,0,0,.55))}
+.brand img{width:92px;height:auto;filter:drop-shadow(0 6px 14px rgba(0,0,0,.55))}
 .brand h1{font-size:19px;margin:0;letter-spacing:.2px}.brand h1 span{color:var(--gold)}
 .brand .sub{font-size:12px;color:var(--muted);margin-top:2px}
 nav{display:flex;flex-direction:column;gap:4px}
@@ -58,7 +58,7 @@ box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 18px 40px rgba(0,0,0,.32)}
 nav{flex-direction:row;flex-wrap:wrap}nav button{width:auto}main{padding:22px 16px 48px}}
 .balwrap{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .bal{font-size:44px;font-weight:800;letter-spacing:-.5px;margin:8px 0 2px}
-.balwrap img{width:118px;height:auto;filter:drop-shadow(0 10px 20px rgba(0,0,0,.5))}
+.balwrap img{width:168px;height:auto;filter:drop-shadow(0 10px 20px rgba(0,0,0,.5))}
 .muted{color:var(--muted)}.small{font-size:13px}.gold{color:var(--gold)}
 .addr{word-break:break-all;font-size:13px;color:#cfc7b4;font-family:ui-monospace,Consolas,monospace}
 .addrbox{margin-top:14px;padding:13px 15px;border-radius:14px;background:rgba(0,0,0,.28);
@@ -110,7 +110,7 @@ color:var(--gold2);cursor:pointer;backdrop-filter:blur(8px);transition:.15s;flex
 /* ---------- Autentikasi & frasa pemulihan ala MetaMask, logo tahil bulat ---------- */
 #authCard{max-width:480px;margin-left:auto;margin-right:auto;text-align:center;padding:34px 34px 28px}
 #authCard label{text-align:left;display:block;font-weight:650}
-.authlogo{width:104px;height:104px;border-radius:50%;display:block;margin:0 auto;
+.authlogo{width:196px;height:auto;display:block;margin:0 auto;
 filter:drop-shadow(0 10px 22px rgba(0,0,0,.55))}
 .authbrand{color:var(--gold);font-weight:800;letter-spacing:3px;font-size:13px;margin-top:16px}
 #authTitle{font-size:26px;justify-content:center;margin:10px 0 8px}
@@ -149,6 +149,49 @@ font-weight:750;font-size:15px;padding:16px 10px 6px;cursor:pointer;min-height:5
 #seedSavedBtn{margin-top:12px}
 
 .balhead{display:flex;align-items:center;justify-content:space-between;gap:12px}
+/* ---------- Bagian yang dapat dilipat (berita) & daftar gulir ---------- */
+.foldhead{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;
+background:transparent;border:0;padding:4px 0;cursor:pointer;color:var(--ink);font:inherit;text-align:left;min-height:48px}
+.foldhead h3{margin:0}
+.chev{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;flex:none;
+border-radius:50%;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--gold2);
+transition:transform .25s ease,background .15s}
+.chev svg{width:20px;height:20px}
+.foldhead:hover .chev{background:rgba(255,255,255,.12)}
+.foldhead[aria-expanded="true"] .chev{transform:rotate(180deg)}
+.foldbody{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s ease}
+.foldbody.open{grid-template-rows:1fr}
+.foldinner{overflow:hidden;min-height:0}
+.scrolllist{max-height:460px;overflow-y:auto;padding-right:6px;scrollbar-width:thin;
+scrollbar-color:rgba(232,182,76,.45) transparent}
+.scrolllist::-webkit-scrollbar{width:6px}
+.scrolllist::-webkit-scrollbar-thumb{background:rgba(232,182,76,.4);border-radius:3px}
+.histfoot{margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+@media(prefers-reduced-motion:reduce){.foldbody,.chev{transition:none}}
+
+/* Kaca bening Liquid Glass: tint tipis, blur latar, kilau atas, rim terang */
+:root{--line:rgba(255,255,255,.20);
+--glass:linear-gradient(150deg,rgba(255,255,255,.13),rgba(255,255,255,.035) 55%,rgba(232,182,76,.07))}
+aside{background:linear-gradient(170deg,rgba(255,255,255,.11),rgba(255,255,255,.03));
+backdrop-filter:blur(24px) saturate(165%);-webkit-backdrop-filter:blur(24px) saturate(165%);
+box-shadow:inset -1px 0 0 rgba(255,255,255,.16),inset 0 1px 0 rgba(255,255,255,.26)}
+.card,.stat,.chip,.sidefoot,.addrbox{backdrop-filter:blur(20px) saturate(160%);
+-webkit-backdrop-filter:blur(20px) saturate(160%);
+border:1px solid rgba(255,255,255,.22);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.34),inset 0 -1px 0 rgba(232,182,76,.18),0 18px 42px rgba(0,0,0,.30)}
+nav button{border-radius:16px}
+nav button:hover{background:linear-gradient(150deg,rgba(255,255,255,.11),rgba(255,255,255,.04));
+box-shadow:inset 0 1px 0 rgba(255,255,255,.24)}
+nav button.on{background:linear-gradient(150deg,rgba(243,205,114,.30),rgba(232,182,76,.10));
+border-color:rgba(243,205,114,.55);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.42),0 10px 26px rgba(0,0,0,.34)}
+input,textarea{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.22);
+backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.20)}
+button.ghost{background:linear-gradient(150deg,rgba(255,255,255,.13),rgba(255,255,255,.04));
+border:1px solid rgba(255,255,255,.26);backdrop-filter:blur(14px) saturate(150%);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.32)}
+button.act{box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 12px 28px rgba(217,159,43,.30)}
 </style></head><body>
 <div class="app">
 <aside>
@@ -213,11 +256,20 @@ font-weight:750;font-size:15px;padding:16px 10px 6px;cursor:pointer;min-height:5
    </div>
    <div class="card span7">
     <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span data-i18n="history">Riwayat transaksi</span></h3>
-    <ul id="history"><li class="muted">Belum ada data.</li></ul>
+    <ul id="history" class="scrolllist"><li class="muted">Belum ada data.</li></ul>
+    <div class="histfoot"><span class="muted small" id="histCount"></span>
+     <button class="ghost" id="histMore" type="button" hidden></button>
+     <button class="ghost" id="histAll" type="button" hidden></button>
+     <button class="ghost" id="histLess" type="button" hidden></button></div>
    </div>
    <div class="card span5">
-    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 5h13v14H4z"/><path d="M17 8h3v11h-3M7 9h7M7 13h7"/></svg><span data-i18n="news">Berita kripto</span></h3>
-    <ul id="news"><li class="muted">Memuat berita…</li></ul>
+    <button class="foldhead" id="newsToggle" type="button" aria-expanded="false" aria-controls="newsBody">
+     <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 5h13v14H4z"/><path d="M17 8h3v11h-3M7 9h7M7 13h7"/></svg><span data-i18n="news">Berita kripto</span></h3>
+     <span class="chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+    </button>
+    <div class="foldbody" id="newsBody"><div class="foldinner">
+     <ul id="news" class="scrolllist"><li class="muted">Memuat berita…</li></ul>
+    </div></div>
    </div>
   </div>
  </section>
@@ -227,9 +279,18 @@ font-weight:750;font-size:15px;padding:16px 10px 6px;cursor:pointer;min-height:5
   <div class="card span7">
    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 19 19 5"/><path d="M9 5h10v10"/></svg><span data-i18n="sendTitle">Kirim CT</span></h3>
    <div class="muted small" style="margin-bottom:14px" data-i18n="sendNote">Transaksi ditandatangani secara lokal, lalu dikirim melalui API HTTPS node. Peramban tidak dapat membuka koneksi P2P TCP mentah seperti aplikasi Android.</div>
-   <label><span data-i18n="recipientAddress">Alamat penerima</span><input id="to" placeholder="CT…"></label>
-   <label><span data-i18n="amount">Jumlah (CT)</span><input id="amount" inputmode="decimal" placeholder="0"></label>
+   <label><span data-i18n="recipientAddress">Alamat penerima</span><input id="to" placeholder="CT…" autocomplete="off" spellcheck="false"></label>
+   <div class="row" style="margin:-4px 0 12px">
+    <button class="ghost" id="pasteBtn" type="button" data-i18n="paste">Tempel</button>
+    <button class="ghost" id="scanBtn" type="button" data-i18n="scanQr">Scan QR</button>
+    <select id="contactPick" aria-label="Kontak" style="flex:1;min-width:180px;padding:11px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.3);color:var(--ink);font:inherit"></select>
+   </div>
+   <div class="muted small" id="addrCheck" style="margin-bottom:12px;line-height:1.55"></div>
+   <video id="scanVideo" hidden playsinline style="width:100%;border-radius:16px;margin-bottom:12px"></video>
+   <div class="row" style="justify-content:space-between;align-items:center"><label for="amount"><span data-i18n="amount">Jumlah (CT)</span></label><button class="ghost" id="maxBtn" type="button" data-i18n="maxBtn">Maks</button></div>
+   <input id="amount" inputmode="decimal" placeholder="0">
    <div class="muted small" style="margin:-6px 0 14px" data-i18n="amountHint">Titik dan koma sama-sama pemisah desimal (1,5 = 1.5 CT). Pemisah ribuan tidak diterima.</div>
+   <div id="feeSummary" style="margin:0 0 16px;padding:14px 16px;border-radius:14px;background:rgba(0,0,0,.28);border:1px solid var(--line)"></div>
    <button class="act" id="sendBtn" data-i18n="signAndSend">Tanda tangani dan kirim</button>
    <div class="msg" id="sendMsg"></div>
   </div>
@@ -247,7 +308,12 @@ font-weight:750;font-size:15px;padding:16px 10px 6px;cursor:pointer;min-height:5
    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 5 5 19"/><path d="M15 19H5V9"/></svg><span data-i18n="receiveTitle">Terima CT</span></h3>
    <div class="muted" data-i18n="receiveNote">Bagikan alamat berikut untuk menerima CT. Periksa kembali alamat sebelum membagikannya.</div>
    <div class="addrbox"><div class="addr" id="recvAddr">Dompet belum dibuka.</div></div>
-   <div class="row" style="margin-top:16px"><button class="ghost" id="copyRecv" data-i18n="copyAddress">Salin alamat</button></div>
+   <label style="display:block;margin-top:16px"><span data-i18n="receiveAmount">Jumlah yang diminta (CT, boleh kosong)</span><input id="recvAmount" inputmode="decimal" placeholder="0"></label>
+   <div class="muted small" style="margin:-6px 0 14px" data-i18n="receiveFeeNote">Jumlah yang diminta adalah jumlah yang Anda terima; pengirim membayar fee transaksi di atas jumlah tersebut.</div>
+   <div class="addrbox"><div class="muted small" data-i18n="paymentRequest">Permintaan pembayaran (untuk QR/tempel pengirim)</div><div class="addr" id="recvUri">—</div></div>
+   <div class="row" style="margin-top:16px"><button class="ghost" id="copyRecv" data-i18n="copyAddress">Salin alamat</button>
+   <button class="ghost" id="copyRecvUri" data-i18n="copyRequest">Salin permintaan pembayaran</button></div>
+   <div class="msg" id="recvMsg"></div>
   </div>
  </div></section>
 
@@ -320,10 +386,21 @@ font-weight:750;font-size:15px;padding:16px 10px 6px;cursor:pointer;min-height:5
     <li data-i18n="rule3">Alamat pantauan tidak dapat mengirim dana.</li>
     <li data-i18n="rule4">Imbalan blok dapat digunakan setelah matang 100 blok.</li>
     <li data-i18n="rule5">Cadangkan frasa pemulihan atau berkas dompet terenkripsi; tanpa itu dompet yang hilang tidak dapat dipulihkan.</li>
+    <li data-i18n="rule6">Setiap transaksi membayar fee minimal 0,001 CT (1 li) kepada penambang; total yang dibayar pengirim adalah jumlah + fee.</li>
    </ul>
   </div>
  </div></section>
 
+ <div id="confirmModal" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.62);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;z-index:50">
+  <div class="card" style="max-width:520px;width:100%">
+   <h3 data-i18n="confirmSendTitle">Konfirmasi kirim</h3>
+   <div id="confirmBody" style="line-height:1.65;white-space:pre-wrap;word-break:break-word"></div>
+   <div class="row" style="margin-top:20px;justify-content:flex-end">
+    <button class="ghost" id="confirmCancel" data-i18n="cancel">Batal</button>
+    <button class="act" id="confirmYes" data-i18n="yesSend">Ya, kirim</button>
+   </div>
+  </div>
+ </div>
  <footer data-i18n="footer">ChineseTahil Core · Proof of Work · Data ditampilkan langsung dari node jaringan.</footer>
 </main>
 </div>

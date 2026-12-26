@@ -10,6 +10,14 @@ menyediakan node antar-node, API HTTP, penambang, dan dompet antarmuka baris
 perintah. Fungsi SHA-256 diimplementasikan dalam `src/sha256.h`; operasi
 kurva secp256k1 menggunakan OpenSSL. Tidak terdapat dependensi lain.
 
+Kode sumber terbagi dalam modul header di `src/` yang di-include berurutan
+oleh `src/main.cpp` (satu unit translasi, sehingga pembangunan satu berkas
+tetap bekerja): `common.h` (konstanta konsensus), `transaction.h`,
+`block.h`, `transaction_sign.h`, `chain.h` (validasi rantai),
+`json.h`, `mempool.h`, `p2p.h`, `http.h`, `server.h`, dan `miner.h`.
+`src/main.cpp` hanya berisi daftar include modul dan fungsi `main()`
+antarmuka baris perintah.
+
 ## Aturan konsensus
 
 Spesifikasi yang mengikat tercantum dalam
@@ -36,8 +44,17 @@ wajib menghasilkan perilaku konsensus yang identik.
 - Transaksi ditandatangani dengan ECDSA secp256k1, nonce deterministik
   **RFC 6979**, dan tanda tangan **low-S**. Nonce pengirim yang berurutan
   mencegah pemutaran ulang dan pengeluaran ganda. Setiap ID transaksi wajib
-  unik secara global. Model saldo yang digunakan adalah model akun dan
-  jaringan belum menerapkan biaya transaksi.
+  unik secara global. Model saldo yang digunakan adalah model akun.
+- Setiap transaksi biasa membayar fee minimal **1 li (0,001 CT)** menurut
+  aturan konsensus, termasuk dalam digest yang ditandatangani. Pengirim
+  membayar jumlah + fee, penerima menerima jumlah penuh, dan fee masuk ke
+  penambang melalui coinbase (imbalan + total fee blok, matang 100 blok
+  untuk seluruhnya). Fee adalah daur ulang koin beredar, bukan emisi
+  baru, sehingga suplai maksimum tetap 1.000.000 CT. Tier rekomendasi
+  menurut isi mempool (di bawah 100 transaksi 1 li, 100–299 transaksi
+  2 li, 300–599 transaksi 5 li, 600 transaksi atau lebih 10 li) adalah
+  kebijakan node anti-spam, bukan konsensus; node menolak transaksi
+  mempool di bawah tier yang berlaku.
 - Pemilihan rantai (fork choice) didasarkan pada total kerja terbesar.
   Reorganisasi yang lebih dalam dari 100 blok ditolak. Setiap blok memuat
   paling banyak 100 transaksi dan berukuran paling besar 256 KB. Mempool
@@ -105,10 +122,16 @@ boleh dijalankan sebagai root.
 ### API HTTP
 
     GET  /                    -> {"service": "ChineseTahil", "height": N}
+    GET  /assets/ct-sycee.png -> logo penjelajah blok (PNG tertanam di binary)
+    GET  /favicon.ico         -> logo yang sama (ikon tab browser)
     GET  /chain               -> {"blocks": [...], "height": N}
     GET  /balance/<alamat>    -> {"balance": <li>, "spendable": <li>,
                                   "immature": <li>, "maturity_blocks": 100,
                                   "height": N}
+    GET  /fee                 -> {"min_fee": <li>,
+                                  "recommended_fee": <li>,
+                                  "mempool": <jumlah transaksi>,
+                                  "tiers": [...]}
     POST /tx     (JSON transaksi) -> {"ok": true/false}
     POST /block  (JSON blok)      -> {"ok": true/false, "height": N}
 
@@ -138,7 +161,7 @@ pernah nol selama penyerang menguasai sebagian daya komputasi.
 
 ChineseTahil merupakan jaringan berskala kecil dengan aturan konsensus yang
 nyata dan teruji. Jaringan ini belum melalui audit keamanan oleh pihak
-independen, belum menerapkan biaya transaksi, dan komunikasi antar-node
+independen, dan komunikasi antar-node
 belum terenkripsi. Ketahanan terhadap serangan mayoritas daya komputasi
 bergantung pada distribusi penambang. Selama jumlah penambang masih sedikit,
 jaringan ini tidak layak digunakan untuk menyimpan nilai yang besar. CT belum

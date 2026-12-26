@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 final class NewsArticle {
     private NewsArticle() {}
 
-    /** Hanya artikel HTTPS Cointelegraph yang boleh diambil. */
+    /** Hanya artikel HTTPS dari host sumber berita yang boleh diambil. */
     static boolean allowedUrl(String url) {
         if (url == null) return false;
         try {
@@ -26,8 +26,8 @@ final class NewsArticle {
             String host = u.getHost();
             return "https".equalsIgnoreCase(u.getScheme())
                 && host != null
-                && (host.equalsIgnoreCase("cointelegraph.com")
-                    || host.equalsIgnoreCase("www.cointelegraph.com"))
+                && NewsSources.ALLOWED_HOSTS.contains(
+                    host.toLowerCase(java.util.Locale.US))
                 && u.getUserInfo() == null;
         } catch (Exception e) {
             return false;

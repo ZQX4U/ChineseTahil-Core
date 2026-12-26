@@ -1,0 +1,340 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		C9984D1240F91581803C7B21 /* AES256.swift in Sources */ = {isa = PBXBuildFile; fileRef = B59F2AFCCF3D966D23A705FD /* AES256.swift */; };
+		6A701DDDDC3A8F42A11F08B0 /* AmountFee.swift in Sources */ = {isa = PBXBuildFile; fileRef = 585999DABBAD3E9540BFE9DF /* AmountFee.swift */; };
+		9F2C7A439168EC0EAE7E5706 /* BigUInt.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAA64F07B166C76F7425418B /* BigUInt.swift */; };
+		5C3CAD97AC88290F19C1E81B /* Bip39.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCF75AF09057241FCAF85A5D /* Bip39.swift */; };
+		EEAFFD2ED84F6BF7FF4FB787 /* Bip39Words.swift in Sources */ = {isa = PBXBuildFile; fileRef = B51881127F698BC963ACD54D /* Bip39Words.swift */; };
+		D89B3CED5C3B66D04949B63D /* ChainRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70A9FEE10B0FA3F872EBD98E /* ChainRules.swift */; };
+		DDF87A976DEDABCDA42AD890 /* Crypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFB0D3970F3840D85D0E94E8 /* Crypto.swift */; };
+		082FCC062D4791FEB343957A /* Hash.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41D06D546A7DC1E5B6C7DA5A /* Hash.swift */; };
+		71FD06A410E701B07C9BA0D5 /* I18n.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49F46B8F49887B46D54156CD /* I18n.swift */; };
+		08D8711AC110AB2362C4D971 /* News.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BF5BB2E34E1D84CDEB00FB2 /* News.swift */; };
+		5B5EB725E0FB535B15401D4D /* SendGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B919EBC50B44362A4351E878 /* SendGuard.swift */; };
+		A9D156515E0C0DD3F7BA5C1B /* StrictJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = C709B253037BDE26E61684F4 /* StrictJSON.swift */; };
+		4481C45E6ECBB79A8209AAAA /* Vault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CD89ADBEF7E3752951EC51C /* Vault.swift */; };
+		A3D26A91FEB24FBF14F1A748 /* CTWalletApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EF77F86985D5849F094EE13 /* CTWalletApp.swift */; };
+		7BD5FCD34B658C50F05EFDEB /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B97FD2351F14A0627CC254F2 /* HomeView.swift */; };
+		E3B3F19CD2CA3198618EB3B0 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59BC61CADD100E3A1525BBC0 /* KeychainStore.swift */; };
+		0425D703113BC4E15078E230 /* NodeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97D7799F227714B624281CE2 /* NodeClient.swift */; };
+		6B19FBFB68812E85A669DA4F /* QRScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3244F14EF3440291B5621C82 /* QRScanner.swift */; };
+		BDB39A8F7AD30C400F03FD43 /* SecurityViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1936B7A7F16B592A777BCB91 /* SecurityViews.swift */; };
+		0F4E647B223E1A00ABAF2876 /* SendReceiveViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEB306AC5FDAF5B6993DC09C /* SendReceiveViews.swift */; };
+		0EB8D32AFDC297766B2CECF6 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9C01FCFDF9968764291B9F2 /* Theme.swift */; };
+		462866CF0478374DE9F94103 /* WalletStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A38CDA559DDAF80E3C31DB /* WalletStore.swift */; };
+		A64A9D05B1E6E8330210EDA6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EE50AD2FBC15D4966FD9F8D4 /* Assets.xcassets */; };
+		15AAF10D919B46D9E62D1351 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 90B46B48B6E772EC8AB3A021 /* PrivacyInfo.xcprivacy */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B59F2AFCCF3D966D23A705FD /* AES256.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AES256.swift; sourceTree = "<group>"; };
+		585999DABBAD3E9540BFE9DF /* AmountFee.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmountFee.swift; sourceTree = "<group>"; };
+		BAA64F07B166C76F7425418B /* BigUInt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BigUInt.swift; sourceTree = "<group>"; };
+		FCF75AF09057241FCAF85A5D /* Bip39.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bip39.swift; sourceTree = "<group>"; };
+		B51881127F698BC963ACD54D /* Bip39Words.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bip39Words.swift; sourceTree = "<group>"; };
+		70A9FEE10B0FA3F872EBD98E /* ChainRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChainRules.swift; sourceTree = "<group>"; };
+		DFB0D3970F3840D85D0E94E8 /* Crypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Crypto.swift; sourceTree = "<group>"; };
+		41D06D546A7DC1E5B6C7DA5A /* Hash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hash.swift; sourceTree = "<group>"; };
+		49F46B8F49887B46D54156CD /* I18n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = I18n.swift; sourceTree = "<group>"; };
+		7BF5BB2E34E1D84CDEB00FB2 /* News.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = News.swift; sourceTree = "<group>"; };
+		B919EBC50B44362A4351E878 /* SendGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendGuard.swift; sourceTree = "<group>"; };
+		C709B253037BDE26E61684F4 /* StrictJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrictJSON.swift; sourceTree = "<group>"; };
+		8CD89ADBEF7E3752951EC51C /* Vault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vault.swift; sourceTree = "<group>"; };
+		8EF77F86985D5849F094EE13 /* CTWalletApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CTWalletApp.swift; sourceTree = "<group>"; };
+		B97FD2351F14A0627CC254F2 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		59BC61CADD100E3A1525BBC0 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		97D7799F227714B624281CE2 /* NodeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeClient.swift; sourceTree = "<group>"; };
+		3244F14EF3440291B5621C82 /* QRScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScanner.swift; sourceTree = "<group>"; };
+		1936B7A7F16B592A777BCB91 /* SecurityViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityViews.swift; sourceTree = "<group>"; };
+		AEB306AC5FDAF5B6993DC09C /* SendReceiveViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendReceiveViews.swift; sourceTree = "<group>"; };
+		D9C01FCFDF9968764291B9F2 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		A2A38CDA559DDAF80E3C31DB /* WalletStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletStore.swift; sourceTree = "<group>"; };
+		EE50AD2FBC15D4966FD9F8D4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		90B46B48B6E772EC8AB3A021 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		2C3697C6EC3A8F9011E7F439 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F4C456FADF561BB874F4AF94 /* CTWallet.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CTWallet.entitlements; sourceTree = "<group>"; };
+		FE39F65E2E0D04E61C150B84 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		F7408FA1AF899F069A48A14E /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		F5BF48AA40CAD7891EB709FC /* CTWallet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CTWallet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		4F6F5CC3FCCF73F75AE9CCF4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		B9340614599AB78F485950C7 /*  */ = {
+			isa = PBXGroup;
+			children = (
+				DA3EB179D6EE613492F299B1,
+				82CF2A43A7100F086D7FCFDD,
+				CB4FA3A0853F5E26A3584489,
+				FE39F65E2E0D04E61C150B84 /* Package.swift */,
+				F7408FA1AF899F069A48A14E /* README.md */,
+				547D009064F7C3F13BEF3460,
+			);
+			sourceTree = "<group>";
+		};
+		DA3EB179D6EE613492F299B1 /* CTWalletCore */ = {
+			isa = PBXGroup;
+			children = (
+				B59F2AFCCF3D966D23A705FD /* AES256.swift */,
+				585999DABBAD3E9540BFE9DF /* AmountFee.swift */,
+				BAA64F07B166C76F7425418B /* BigUInt.swift */,
+				FCF75AF09057241FCAF85A5D /* Bip39.swift */,
+				B51881127F698BC963ACD54D /* Bip39Words.swift */,
+				70A9FEE10B0FA3F872EBD98E /* ChainRules.swift */,
+				DFB0D3970F3840D85D0E94E8 /* Crypto.swift */,
+				41D06D546A7DC1E5B6C7DA5A /* Hash.swift */,
+				49F46B8F49887B46D54156CD /* I18n.swift */,
+				7BF5BB2E34E1D84CDEB00FB2 /* News.swift */,
+				B919EBC50B44362A4351E878 /* SendGuard.swift */,
+				C709B253037BDE26E61684F4 /* StrictJSON.swift */,
+				8CD89ADBEF7E3752951EC51C /* Vault.swift */,
+			);
+			path = Sources/CTWalletCore;
+			sourceTree = "<group>";
+		};
+		82CF2A43A7100F086D7FCFDD /* App */ = {
+			isa = PBXGroup;
+			children = (
+				8EF77F86985D5849F094EE13 /* CTWalletApp.swift */,
+				B97FD2351F14A0627CC254F2 /* HomeView.swift */,
+				59BC61CADD100E3A1525BBC0 /* KeychainStore.swift */,
+				97D7799F227714B624281CE2 /* NodeClient.swift */,
+				3244F14EF3440291B5621C82 /* QRScanner.swift */,
+				1936B7A7F16B592A777BCB91 /* SecurityViews.swift */,
+				AEB306AC5FDAF5B6993DC09C /* SendReceiveViews.swift */,
+				D9C01FCFDF9968764291B9F2 /* Theme.swift */,
+				A2A38CDA559DDAF80E3C31DB /* WalletStore.swift */,
+			);
+			path = CTWallet/App;
+			sourceTree = "<group>";
+		};
+		CB4FA3A0853F5E26A3584489 /* CTWallet */ = {
+			isa = PBXGroup;
+			children = (
+				EE50AD2FBC15D4966FD9F8D4 /* Assets.xcassets */,
+				2C3697C6EC3A8F9011E7F439 /* Info.plist */,
+				F4C456FADF561BB874F4AF94 /* CTWallet.entitlements */,
+				90B46B48B6E772EC8AB3A021 /* PrivacyInfo.xcprivacy */,
+			);
+			path = CTWallet;
+			sourceTree = "<group>";
+		};
+		547D009064F7C3F13BEF3460 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F5BF48AA40CAD7891EB709FC /* CTWallet.app */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		42AEFBAE01D2DFD981F7DA7D /* CTWallet */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 354589B28580510B6EC24620 /* Build configuration list for PBXNativeTarget "CTWallet" */;
+			buildPhases = (
+				F2AB5FB218DA8B84623F4557 /* Sources */,
+				4F6F5CC3FCCF73F75AE9CCF4 /* Frameworks */,
+				55B558C7EF820E6E00E5993B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CTWallet;
+			productName = CTWallet;
+			productReference = F5BF48AA40CAD7891EB709FC /* CTWallet.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					42AEFBAE01D2DFD981F7DA7D = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = 1F4E3D13C2320EDA50221924 /* Build configuration list for PBXProject "CTWallet" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = id;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				id,
+				en,
+				Base,
+			);
+			mainGroup = B9340614599AB78F485950C7;
+			productRefGroup = 547D009064F7C3F13BEF3460 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				42AEFBAE01D2DFD981F7DA7D /* CTWallet */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		55B558C7EF820E6E00E5993B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A64A9D05B1E6E8330210EDA6 /* Assets.xcassets in Resources */,
+				15AAF10D919B46D9E62D1351 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F2AB5FB218DA8B84623F4557 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C9984D1240F91581803C7B21 /* AES256.swift in Sources */,
+				6A701DDDDC3A8F42A11F08B0 /* AmountFee.swift in Sources */,
+				9F2C7A439168EC0EAE7E5706 /* BigUInt.swift in Sources */,
+				5C3CAD97AC88290F19C1E81B /* Bip39.swift in Sources */,
+				EEAFFD2ED84F6BF7FF4FB787 /* Bip39Words.swift in Sources */,
+				D89B3CED5C3B66D04949B63D /* ChainRules.swift in Sources */,
+				DDF87A976DEDABCDA42AD890 /* Crypto.swift in Sources */,
+				082FCC062D4791FEB343957A /* Hash.swift in Sources */,
+				71FD06A410E701B07C9BA0D5 /* I18n.swift in Sources */,
+				08D8711AC110AB2362C4D971 /* News.swift in Sources */,
+				5B5EB725E0FB535B15401D4D /* SendGuard.swift in Sources */,
+				A9D156515E0C0DD3F7BA5C1B /* StrictJSON.swift in Sources */,
+				4481C45E6ECBB79A8209AAAA /* Vault.swift in Sources */,
+				A3D26A91FEB24FBF14F1A748 /* CTWalletApp.swift in Sources */,
+				7BD5FCD34B658C50F05EFDEB /* HomeView.swift in Sources */,
+				E3B3F19CD2CA3198618EB3B0 /* KeychainStore.swift in Sources */,
+				0425D703113BC4E15078E230 /* NodeClient.swift in Sources */,
+				6B19FBFB68812E85A669DA4F /* QRScanner.swift in Sources */,
+				BDB39A8F7AD30C400F03FD43 /* SecurityViews.swift in Sources */,
+				0F4E647B223E1A00ABAF2876 /* SendReceiveViews.swift in Sources */,
+				0EB8D32AFDC297766B2CECF6 /* Theme.swift in Sources */,
+				462866CF0478374DE9F94103 /* WalletStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		92E165A9035A603BE73D2E62 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		E1D3BBA94590957B0374D6E9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		F22D2FFCC45240A8FF5EBE4A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = CTWallet/CTWallet.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CTWallet/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.chinesetahil.wallet;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FE4F802C632EAD717BA35062 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = CTWallet/CTWallet.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CTWallet/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.chinesetahil.wallet;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1F4E3D13C2320EDA50221924 /* Build configuration list for PBXProject "CTWallet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				92E165A9035A603BE73D2E62 /* Debug */,
+				E1D3BBA94590957B0374D6E9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		354589B28580510B6EC24620 /* Build configuration list for PBXNativeTarget "CTWallet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F22D2FFCC45240A8FF5EBE4A /* Debug */,
+				FE4F802C632EAD717BA35062 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}

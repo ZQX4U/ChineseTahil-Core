@@ -19,6 +19,34 @@ public class TestNews {
         check(!NewsArticle.allowedUrl("https://jahat.example/news/x"), "host lain ditolak");
         check(!NewsArticle.allowedUrl("https://cointelegraph.com@jahat.example/"), "userinfo ditolak");
         check(!NewsArticle.allowedUrl("javascript:alert(1)"), "javascript ditolak");
+        check(NewsSources.SOURCES.length >= 25, "sumber berita banyak: " + NewsSources.SOURCES.length);
+        check(NewsArticle.allowedUrl("https://decrypt.co/123/x"), "host decrypt");
+        check(NewsArticle.allowedUrl("https://www.theblock.co/post/1"), "host the block");
+        check(!NewsArticle.allowedUrl("https://coinbase.com/blog/x"), "coinbase tanpa rss tidak dipasang");
+
+        String rss = "<rss><channel>"
+            + "<item><title>Berita lama</title><link>https://decrypt.co/1/a</link>"
+            + "<pubDate>Thu, 24 Dec 2026 10:00:00 GMT</pubDate><description>Ringkasan lama</description></item>"
+            + "<item><title>Berita baru</title><link>https://decrypt.co/2/b</link>"
+            + "<pubDate>Fri, 25 Dec 2026 10:00:00 GMT</pubDate><description>Ringkasan baru</description></item>"
+            + "</channel></rss>";
+        java.util.List<NewsSources.Item> parsed =
+            NewsSources.parse(rss, NewsSources.SOURCES[1]);
+        check(parsed.size() == 2, "rss terurai");
+        String atom = "<feed><entry><title>Atom baru</title>"
+            + "<link href=\"https://blockworks.com/news/x\"/>"
+            + "<published>2026-12-25T12:00:00Z</published><summary>Isi atom</summary></entry></feed>";
+        java.util.List<NewsSources.Item> atomItems =
+            NewsSources.parse(atom, new NewsSources.Source("Blockworks", "https://blockworks.com/feed"));
+        check(atomItems.size() == 1 && atomItems.get(0).link.contains("blockworks.com"),
+            "atom terurai");
+        java.util.List<NewsSources.Item> all = new java.util.ArrayList<>(parsed);
+        all.addAll(atomItems);
+        all.add(parsed.get(1)); // duplikat
+        java.util.List<NewsSources.Item> merged = NewsSources.merge(all);
+        check(merged.size() == 3, "duplikat dibuang");
+        check(merged.get(0).title.equals("Atom baru"), "urut terbaru dulu");
+        check(merged.get(2).title.equals("Berita lama"), "terlama terakhir");
 
         String html = "<html><head><style>p{color:red}</style>"
             + "<script>alert('xss')</script></head><body><nav><p>Menu navigasi yang panjang sekali di sini ya</p></nav>"
