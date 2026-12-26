@@ -54,6 +54,72 @@ static void sendHttpJsonError(int fd, int code, const char* reason,
         << "\r\nConnection: close\r\n\r\n" << payload;
     sendAll(fd, out.str());
 }
+// Pagination GET /chain (backward-compatible): tanpa offset/limit
+// perilaku lama persis (seluruh rantai, hanya blocks+height; query lain
+// diabaikan). Dengan offset dan/atau limit: offset = indeks blok awal
+// (0 = genesis, boleh melebihi tinggi -> irisan kosong), limit 1..500
+// (default 500 bila hanya offset), offset default 0 bila hanya limit.
+// Nilai wajib integer desimal non-negatif polos (digit saja, tanpa
+// tanda/spasi/desimal/encoding); duplikat atau nilai buruk -> false (400).
+struct ChainPageRequest {
+    bool paginated = false;
+    long long offset = 0;
+    long long limit = 500;
+};
+static bool parseChainPageQuery(const string& query, ChainPageRequest& out) {
+    out = ChainPageRequest{};
+    bool seenOffset = false, seenLimit = false;
+    size_t pos = 0;
+    while (pos <= query.size()) {
+        size_t amp = query.find('&', pos);
+        string seg = query.substr(pos, amp == string::npos
+                                       ? string::npos : amp - pos);
+        pos = amp == string::npos ? query.size() + 1 : amp + 1;
+        if (seg.empty()) continue;  // "&&" / "&" di ujung: diabaikan
+        size_t eq = seg.find('=');
+        string name = seg.substr(0, eq);
+        if (name != "offset" && name != "limit") continue;  // query lain diabaikan
+        bool& seen = name == "offset" ? seenOffset : seenLimit;
+        if (seen || eq == string::npos) return false;  // duplikat / tanpa nilai
+        seen = true;
+        string v = seg.substr(eq + 1);
+        if (v.empty() || v.find_first_not_of("0123456789") != string::npos)
+            return false;
+        size_t first = v.find_first_not_of('0');  // nol di depan sah: 007 = 7
+        long long parsed;
+        if (!parseLL(first == string::npos ? "0" : v.substr(first), parsed))
+            return false;  // overflow int64
+        if (name == "offset") out.offset = parsed;
+        else {
+            if (parsed < 1 || parsed > 500) return false;
+            out.limit = parsed;
+        }
+    }
+    out.paginated = seenOffset || seenLimit;
+    return true;
+}
+// Respons irisan /chain: blocks[offset, offset+limit), height = indeks
+// tip, total_blocks = jumlah blok (height+1), returned = isi irisan,
+// next_offset = offset halaman berikut atau null bila sudah habis.
+static Json chainPageJson(const vector<Block>& chain,
+                          const ChainPageRequest& req) {
+    long long total = (long long)chain.size();
+    size_t start = req.offset >= total ? chain.size() : (size_t)req.offset;
+    size_t count = min((size_t)req.limit, chain.size() - start);
+    Json resp; resp.type = Json::OBJ;
+    Json blocks; blocks.type = Json::ARR;
+    for (size_t i = start; i < start + count; i++)
+        blocks.a.push_back(blockToJson(chain[i]));
+    resp.o["blocks"] = blocks;
+    resp.o["height"] = Json::num(chain.empty() ? -1 : chain.back().index);
+    resp.o["total_blocks"] = Json::num(total);
+    resp.o["offset"] = Json::num(req.offset);
+    resp.o["limit"] = Json::num(req.limit);
+    resp.o["returned"] = Json::num((long long)count);
+    resp.o["next_offset"] = start + count < chain.size()
+        ? Json::num(req.offset + (long long)count) : Json{};
+    return resp;
+}
 static void handleConn(int fd, const string& peerIp) {
     // API HTTP saja (localhost belakang Caddy); JSON mentah tanpa handshake
     // tidak dilayani di port ini, P2P wajib lewat 8334 bermagic.
@@ -164,7 +230,13 @@ static void handleConn(int fd, const string& peerIp) {
                           "Allow: GET, POST, OPTIONS, HEAD\r\n");
         close(fd); return;
     }
-    path = path.substr(0, path.find('?'));  // query string diabaikan, sama Python
+    // Query string: hanya offset/limit GET /chain yang dibaca (pagination);
+    // selebihnya diabaikan persis seperti sebelumnya, sama Python.
+    string query;
+    if (size_t q = path.find('?'); q != string::npos) {
+        query = path.substr(q + 1);
+        path = path.substr(0, q);
+    }
     if (method == "POST" && (path == "/tx" || path == "/block")) {
         string ct;
         auto it = headers.find("content-type");
@@ -257,8 +329,13 @@ static void handleConn(int fd, const string& peerIp) {
         lock_guard<mutex> lock(g_mu);
         reloadLocked();
         if (isGet && path == "/chain") {
-            resp.o["blocks"] = chainToJson(g_chain);
-            resp.o["height"] = Json::num(g_chain.back().index);
+            ChainPageRequest page;
+            if (!parseChainPageQuery(query, page)) {
+                resp.o["ok"] = Json::boolean(false); code = 400;
+            } else if (!page.paginated) {
+                resp.o["blocks"] = chainToJson(g_chain);
+                resp.o["height"] = Json::num(g_chain.back().index);
+            } else resp = chainPageJson(g_chain, page);
         } else if (isGet && path.rfind("/balance/", 0) == 0) {
             string addr = path.substr(9);
             if (!validAddress(addr)) { resp.o["ok"] = Json::boolean(false); code = 400; }

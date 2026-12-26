@@ -11,7 +11,7 @@ struct SecurityView: View {
     @State private var sheet: SecuritySheet?
 
     enum SecuritySheet: String, Identifiable {
-        case language, contacts, watch, biometric, changePassword
+        case language, contacts, watch, changePassword
         case seed, privateKey, restoreOther
         var id: String { rawValue }
     }
@@ -43,11 +43,6 @@ struct SecurityView: View {
                     securityRow(icon: "eye.circle",
                                 title: store.t("watch_address"),
                                 subtitle: store.t("watch_sub")) { sheet = .watch }
-                    securityRow(icon: "faceid", title: store.t("biometric"),
-                                subtitle: store.t(store.biometricEnabled
-                                    ? "bio_status_active" : "bio_status_inactive")) {
-                        sheet = .biometric
-                    }
                     securityRow(icon: "key.fill", title: store.t("wallet_password"),
                                 subtitle: store.t("password_long_status")) {
                         sheet = .changePassword
@@ -90,7 +85,6 @@ struct SecurityView: View {
             case .language: LanguageView()
             case .contacts: ContactsView()
             case .watch: WatchView()
-            case .biometric: BiometricView()
             case .changePassword: ChangePasswordView()
             case .seed: RevealSecretView(kind: .seed)
             case .privateKey: RevealSecretView(kind: .privateKey)
@@ -345,55 +339,6 @@ struct WatchView: View {
             }
             .padding(16)
         }
-    }
-}
-
-struct BiometricView: View {
-    @EnvironmentObject var store: WalletStore
-    @Environment(\.dismiss) var dismiss
-    @State private var password = ""
-    @State private var errorKey: String?
-    var body: some View {
-        ZStack {
-            GlassBackground()
-            VStack(alignment: .leading, spacing: 16) {
-                Text(store.t("biometric"))
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(Theme.textPrimary)
-                if !KeychainStore.biometricAvailable {
-                    Text(store.t("bio_unavailable"))
-                        .foregroundStyle(Theme.textMuted)
-                } else if store.biometricEnabled {
-                    Text(store.t("bio_status_active"))
-                        .foregroundStyle(Theme.goldBright)
-                    GoldButton(title: store.t("bio_disable_btn")) {
-                        store.disableBiometrics()
-                        dismiss()
-                    }
-                } else {
-                    Text(store.t("bio_enable_msg"))
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textMuted)
-                    GlassField(placeholder: store.t("current_password"),
-                               text: $password, secure: true)
-                    if let errorKey {
-                        Text(store.t(errorKey))
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                    GoldButton(title: store.t("bio_enable_title")) {
-                        if store.enableBiometrics(password: password) {
-                            dismiss()
-                        } else {
-                            errorKey = "bio_enable_failed"
-                        }
-                    }
-                }
-                GlassButton(title: store.t("cancel")) { dismiss() }
-            }
-            .padding(24)
-        }
-        .presentationDetents([.medium])
     }
 }
 

@@ -217,8 +217,9 @@ function isSafeHttpsUrl(u){
 // jumlah positif dalam batas suplai, pubkey/sig hex huruf kecil kanonik,
 // fee transaksi biasa minimal 1 li dan
 // coinbase tanpa fee, nonce sah, tanpa txid/nonce duplikat
-// (replay). Ini bukan verifikasi PoW/tanda tangan penuh; node HTTPS tetap
-// dipercaya untuk isi rantai (lihat README).
+// (replay). Ini hanya pemeriksaan struktur; jalur muat rantai memakai
+// validateChainFull di bawah yang memverifikasi seluruh rantai secara
+// mandiri setara aturan node sebelum saldo dipercaya.
 function validateChain(blocks){
  if(!Array.isArray(blocks)||!blocks.length||blocks.length>1000000)return false;
  const seenTxid=new Set(),seenNonce=new Set();
@@ -239,6 +240,231 @@ function validateChain(blocks){
    if(tx.sender!=="COINBASE"){const key=tx.sender+"#"+tx.nonce;
     if(seenNonce.has(key))return false;seenNonce.add(key);}}}
  return true;}
+// --- Verifikasi rantai penuh, setara validateChain node C++
+// (chinesetahil-cpp/src/chain.h, block.h, transaction.h,
+// transaction_sign.h, common.h, json.h). Dompet tidak lagi percaya isi
+// rantai dari API HTTPS: genesis harus persis, hash blok dan merkle root
+// dihitung ulang, PoW dan jadwal difficulty diperiksa, median-time-past
+// 11 blok ditegakkan, coinbase harus imbalan blok + total fee, dan setiap
+// transaksi biasa diperiksa alamat, nonce berurutan, saldo dengan
+// kematangan coinbase 100 blok, pubkey menurunkan alamat pengirim, serta
+// tanda tangan ECDSA secp256k1 low-S atas digest txid. Rantai yang gagal
+// satu pemeriksaan pun ditolak seluruhnya (false), tidak pernah sebagian.
+const GENESIS_TIMESTAMP=1735689600;
+const GENESIS_HASH="00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18";
+const GENESIS_MERKLE="773270f853acde2b9d5bce2801ceb37420f73a6546bc2f35ef160abaf2858896";
+const GENESIS_BURN="CTGENESISBURNADDRESS00000000000000";
+const MAX_BLOCK_BYTES=256*1024;
+const isLowerHex64=s=>typeof s==="string"&&/^[0-9a-f]{64}$/.test(s);
+// Imbalan emisi: 50.000 li, halving tiap 10.000 blok, dibatasi suplai
+// maksimum 1.000.000.000 li (scheduled/issuedBefore/blockReward C++).
+function scheduledReward(h){const era=Math.floor(h/10000);
+ return era<16?50000>>era:0;}
+function issuedBefore(h){if(h<=0)return 0;let t=0;
+ for(let e=0;e<Math.min(Math.floor(h/10000),16);e++)t+=(50000>>e)*10000;
+ return t+scheduledReward(h)*(h%10000);}
+function blockReward(h){if(h<0)return 0;
+ return Math.max(0,Math.min(scheduledReward(h),MAX_SUPPLY_LI-issuedBefore(h)));}
+// Jadwal difficulty nextDifficulty C++: retarget hanya saat count%10==1
+// dan count>=11, berdasarkan selisih timestamp blok count-1 dan count-10.
+function nextDifficulty(blocks,count){
+ const n=Math.min(count,blocks.length);
+ if(n===0)return 4;
+ if(n<11||n%10!==1)return blocks[n-1].difficulty;
+ const elapsed=blocks[n-1].timestamp-blocks[n-10].timestamp;
+ let d=blocks[n-1].difficulty;
+ if(elapsed<270)d++;else if(elapsed>1080)d--;
+ return Math.max(3,Math.min(8,d));}
+// Kanonik coinbase untuk txid memuat sig (kosong) dan tanpa fee; transaksi
+// biasa memakai canonicalTx (memuat fee, tanpa sig). Sama Tx::canonical C++.
+function canonicalCoinbaseTx(tx){return enc.encode(JSON.stringify(
+ {amount:tx.amount,nonce:tx.nonce,pubkey:tx.pubkey,recipient:tx.recipient,
+  sender:tx.sender,sig:tx.sig}));}
+// Kanonik tx utuh termasuk sig dan txid, untuk batas ukuran blok
+// (Tx::canonicalFull C++).
+function canonicalTxFull(tx){
+ const o={amount:tx.amount};
+ if(tx.sender!=="COINBASE")o.fee=tx.fee;
+ o.nonce=tx.nonce;o.pubkey=tx.pubkey;o.recipient=tx.recipient;
+ o.sender=tx.sender;o.sig=tx.sig;o.txid=tx.txid;
+ return JSON.stringify(o);}
+async function merkleRootFromTxids(txids){
+ let layer=txids.map(unhex);
+ while(layer.length>1){
+  if(layer.length%2)layer.push(layer[layer.length-1]);
+  const next=[];
+  for(let i=0;i<layer.length;i+=2)
+   next.push(await sha256d(cat(layer[i],layer[i+1])));
+  layer=next;}
+ return hex(layer[0]);}
+function powMod(base,exp,modulus){let r=1n,b=mod(base,modulus);
+ while(exp){if(exp&1n)r=r*b%modulus;b=b*b%modulus;exp>>=1n;}return r;}
+// Dekompresi pubkey 33 byte; null bila prefix salah, x di luar lapangan,
+// atau titik tidak pada kurva secp256k1 (EC_POINT_oct2point +
+// EC_POINT_is_on_curve C++).
+function pubPoint(pub){
+ if(pub.length!==33||(pub[0]!==2&&pub[0]!==3))return null;
+ const x=BigInt("0x"+hex(pub.slice(1)));
+ if(x>=P)return null;
+ const y2=mod(x*x*x+7n,P);
+ let y=powMod(y2,(P+1n)/4n,P);
+ if(mod(y*y,P)!==y2||y===0n)return null;
+ if(Number(y&1n)!==(pub[0]&1))y=P-y;
+ return[x,y];}
+// Verifikasi tanda tangan setara verifyTx C++: r dalam [1,N), s low-S
+// dalam [1,N/2], pubkey menurunkan alamat pengirim, dan
+// (z/s)*G + (r/s)*Q ber-x kongruen r mod N.
+async function verifyTxSignature(tx,digest){
+ const r=BigInt("0x"+tx.sig[0]),s=BigInt("0x"+tx.sig[1]);
+ if(r<1n||r>=N||s<1n||s>N/2n)return false;
+ const pub=unhex(tx.pubkey);
+ if(await addressFromPub(pub)!==tx.sender)return false;
+ const q=pubPoint(pub);if(!q)return false;
+ const z=BigInt("0x"+hex(digest)),w=inv(s,N);
+ const pt=add(mul(mod(z*w,N)),mul(mod(r*w,N),q));
+ return!!pt&&mod(pt[0],N)===r;}
+// Nonce blok adalah long long 64-bit di node dan penambang dapat memakai
+// nilai di atas 2^53 (rantai live memuat nonce sekitar 10^18), yang tidak
+// dapat diwakili persis oleh Number JavaScript. Bentuk desimal kanoniknya
+// diterima sebagai integer aman, string desimal, atau BigInt, selalu
+// dalam rentang int64 non-negatif; header kanonik memakai desimal itu
+// persis seperti node menuliskannya.
+function blockNonceDecimal(nonce){
+ if(typeof nonce==="bigint")
+  return nonce>=0n&&nonce<=9223372036854775807n?nonce.toString():null;
+ if(Number.isSafeInteger(nonce)&&nonce>=0)return String(nonce);
+ if(typeof nonce==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(nonce)
+  &&BigInt(nonce)<=9223372036854775807n)return nonce;
+ return null;}
+// Urai jawaban GET /chain tanpa kehilangan presisi nonce blok besar:
+// token angka "nonce" berdigit 16 atau lebih diubah menjadi string
+// desimal sebelum JSON.parse, karena JSON.parse akan membulatkannya dan
+// hash blok hasil hitung ulang tidak akan pernah cocok. Nonce transaksi
+// sebesar itu tetap ditolak validateChainFull sebagai nonce tidak sah.
+// Mengembalikan array blocks atau null bila bentuknya bukan jawaban node.
+function parseChainJson(text){
+ if(typeof text!=="string")return null;
+ try{
+  const preserved=text.replace(/"nonce"\s*:\s*(\d{16,})/g,'"nonce":"$1"');
+  const data=JSON.parse(preserved);
+  return data&&typeof data==="object"&&Array.isArray(data.blocks)
+   ?data.blocks:null;
+ }catch(e){return null;}}
+async function validateChainFull(blocks){
+ try{
+  if(!Array.isArray(blocks)||!blocks.length||blocks.length>1000000)return false;
+  const now=Math.floor(Date.now()/1000);
+  const bal=new Map(),nonces=new Map(),seenTxids=new Set();
+  const addrCache=new Map();
+  const validAddr=async a=>{
+   if(!addrCache.has(a))addrCache.set(a,await validAddress(a));
+   return addrCache.get(a);};
+  // Antrean coinbase belum matang, urut menurut tinggi kematangan
+  // (blok N matang di blok N+100), sama daftar immature C++.
+  const immature=[];let immHead=0;
+  for(let i=0;i<blocks.length;i++){
+   const b=blocks[i];
+   if(!b||typeof b!=="object"||Array.isArray(b))return false;
+   // Bentuk blok persis blockFromJson C++: tepat 8 kunci.
+   if(Object.keys(b).length!==8||b.index!==i)return false;
+   if(!Number.isSafeInteger(b.timestamp)||b.timestamp<GENESIS_TIMESTAMP
+    ||b.timestamp>now+7200)return false;
+   const nonceDec=blockNonceDecimal(b.nonce);
+   if(nonceDec===null)return false;
+   if(!Number.isSafeInteger(b.difficulty)||b.difficulty<3||b.difficulty>8)
+    return false;
+   if(!isLowerHex64(b.prev_hash)||!isLowerHex64(b.merkle_root)
+    ||!isLowerHex64(b.hash))return false;
+   if(!Array.isArray(b.txs)||!b.txs.length||b.txs.length>100)return false;
+   if(i===0){
+    // Genesis persis: tidak ada genesis lain yang diterima.
+    if(b.timestamp!==GENESIS_TIMESTAMP||nonceDec!=="31900"||b.difficulty!==4
+     ||b.prev_hash!=="0".repeat(64)||b.hash!==GENESIS_HASH
+     ||b.merkle_root!==GENESIS_MERKLE||b.txs.length!==1)return false;
+    const g=b.txs[0];
+    if(!g||typeof g!=="object"||g.sender!=="COINBASE"
+     ||g.recipient!==GENESIS_BURN||g.amount!==50000||g.nonce!==0
+     ||g.pubkey!==""||!Array.isArray(g.sig)||g.sig.length!==0
+     ||g.txid!==GENESIS_MERKLE)return false;
+   }else{
+    if(b.prev_hash!==blocks[i-1].hash)return false;
+    if(b.difficulty!==nextDifficulty(blocks,i))return false;
+    // Median-time-past 11 blok: timestamp wajib > median 11 blok
+    // sebelumnya (atau seluruh blok sebelumnya bila kurang dari 11).
+    const ts=blocks.slice(Math.max(0,i-11),i).map(x=>x.timestamp)
+     .sort((a,c)=>a-c);
+    if(b.timestamp<=ts[Math.floor(ts.length/2)])return false;
+   }
+   // Struktur tiap transaksi persis txFromJson C++: coinbase tepat
+   // 7 kunci tanpa fee, transaksi biasa tepat 8 kunci ber-fee.
+   let totalFees=0;
+   for(let j=0;j<b.txs.length;j++){
+    const tx=b.txs[j];
+    if(!tx||typeof tx!=="object"||Array.isArray(tx))return false;
+    if(typeof tx.sender!=="string"||typeof tx.recipient!=="string"
+     ||!tx.sender||!tx.recipient||tx.sender.length>40
+     ||tx.recipient.length>40)return false;
+    const coinbase=tx.sender==="COINBASE";
+    if(coinbase!==(j===0))return false;
+    if(Object.keys(tx).length!==(coinbase?7:8))return false;
+    if(!Number.isSafeInteger(tx.amount)||!Number.isSafeInteger(tx.nonce)
+     ||tx.nonce<0)return false;
+    if(!validTxEncoding(tx)||!isLowerHex64(tx.txid))return false;
+    if(coinbase){if(tx.fee!==undefined)return false;}
+    else{
+     if(tx.amount<=0||tx.amount>MAX_SUPPLY_LI)return false;
+     if(!validFee(tx.fee,tx.amount))return false;
+     totalFees+=tx.fee;}}
+   // txid dihitung ulang dan wajib cocok serta unik di seluruh rantai.
+   const txids=[],digests=[];
+   for(const tx of b.txs){
+    const digest=await sha256d(tx.sender==="COINBASE"
+     ?canonicalCoinbaseTx(tx):canonicalTx(tx));
+    const id=hex(digest);
+    if(id!==tx.txid||seenTxids.has(id))return false;
+    seenTxids.add(id);txids.push(id);digests.push(digest);}
+   if(await merkleRootFromTxids(txids)!==b.merkle_root)return false;
+   // Hash blok dihitung ulang dari JSON kanonik header, lalu PoW:
+   // awalan nol hex sebanyak difficulty.
+   const header='{"difficulty":'+b.difficulty+',"index":'+b.index
+    +',"merkle_root":"'+b.merkle_root+'","nonce":'+nonceDec
+    +',"prev_hash":"'+b.prev_hash+'","timestamp":'+b.timestamp+'}';
+   if(hex(await sha256d(enc.encode(header)))!==b.hash)return false;
+   if(!b.hash.startsWith("0".repeat(b.difficulty)))return false;
+   // Batas ukuran blok 256 KB atas JSON kanonik blok utuh
+   // (Block::canonicalSize C++; semua string di sini ASCII tervalidasi,
+   // jadi panjang string sama dengan panjang byte).
+   const full='{"difficulty":'+b.difficulty+',"hash":"'+b.hash
+    +'","index":'+b.index+',"merkle_root":"'+b.merkle_root
+    +'","nonce":'+nonceDec+',"prev_hash":"'+b.prev_hash
+    +'","timestamp":'+b.timestamp+',"txs":['
+    +b.txs.map(canonicalTxFull).join(",")+"]}";
+   if(full.length>MAX_BLOCK_BYTES)return false;
+   // Coinbase: nonce = tinggi blok, amount = imbalan emisi + total fee,
+   // penerima alamat sah (kecuali alamat bakar genesis).
+   const cb=b.txs[0];
+   if(cb.nonce!==i||cb.amount!==blockReward(i)+totalFees)return false;
+   if(i>0&&!await validAddr(cb.recipient))return false;
+   // Coinbase yang matang di blok ini masuk saldo bisa dibelanjakan
+   // sebelum transaksi blok ini diproses, sama urutan C++.
+   while(immHead<immature.length&&immature[immHead].at<=i){
+    const im=immature[immHead++];
+    bal.set(im.to,(bal.get(im.to)||0)+im.amount);}
+   for(let j=1;j<b.txs.length;j++){
+    const tx=b.txs[j];
+    if(!await validAddr(tx.sender)||!await validAddr(tx.recipient))
+     return false;
+    // Pemeriksaan murah (nonce berurutan, saldo cukup) sebelum ECDSA.
+    if(tx.nonce!==(nonces.get(tx.sender)||0))return false;
+    if((bal.get(tx.sender)||0)<tx.amount+tx.fee)return false;
+    if(!await verifyTxSignature(tx,digests[j]))return false;
+    bal.set(tx.sender,bal.get(tx.sender)-tx.amount-tx.fee);
+    bal.set(tx.recipient,(bal.get(tx.recipient)||0)+tx.amount);
+    nonces.set(tx.sender,tx.nonce+1);}
+   immature.push({at:i+COINBASE_MATURITY,to:cb.recipient,amount:cb.amount});
+  }
+  return true;
+ }catch(e){return false;}}
 // --- BIP39 12 kata + BIP32 m/44'/8333'/akun'/0/0, SAMA PERSIS dengan
 // Android (Bip39.java): seed PBKDF2-HMAC-SHA512(mnemonic NFKD,"mnemonic",2048).
 const BIP39_WORDS="abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual adapt add addict address adjust admit adult advance advice aerobic affair afford afraid again age agent agree ahead aim air airport aisle alarm album alcohol alert alien all alley allow almost alone alpha already also alter always amateur amazing among amount amused analyst anchor ancient anger angle angry animal ankle announce annual another answer antenna antique anxiety any apart apology appear apple approve april arch arctic area arena argue arm armed armor army around arrange arrest arrive arrow art artefact artist artwork ask aspect assault asset assist assume asthma athlete atom attack attend attitude attract auction audit august aunt author auto autumn average avocado avoid awake aware away awesome awful awkward axis baby bachelor bacon badge bag balance balcony ball bamboo banana banner bar barely bargain barrel base basic basket battle beach bean beauty because become beef before begin behave behind believe below belt bench benefit best betray better between beyond bicycle bid bike bind biology bird birth bitter black blade blame blanket blast bleak bless blind blood blossom blouse blue blur blush board boat body boil bomb bone bonus book boost border boring borrow boss bottom bounce box boy bracket brain brand brass brave bread breeze brick bridge brief bright bring brisk broccoli broken bronze broom brother brown brush bubble buddy budget buffalo build bulb bulk bullet bundle bunker burden burger burst bus business busy butter buyer buzz cabbage cabin cable cactus cage cake call calm camera camp can canal cancel candy cannon canoe canvas canyon capable capital captain car carbon card cargo carpet carry cart case cash casino castle casual cat catalog catch category cattle caught cause caution cave ceiling celery cement census century cereal certain chair chalk champion change chaos chapter charge chase chat cheap check cheese chef cherry chest chicken chief child chimney choice choose chronic chuckle chunk churn cigar cinnamon circle citizen city civil claim clap clarify claw clay clean clerk clever click client cliff climb clinic clip clock clog close cloth cloud clown club clump cluster clutch coach coast coconut code coffee coil coin collect color column combine come comfort comic common company concert conduct confirm congress connect consider control convince cook cool copper copy coral core corn correct cost cotton couch country couple course cousin cover coyote crack cradle craft cram crane crash crater crawl crazy cream credit creek crew cricket crime crisp critic crop cross crouch crowd crucial cruel cruise crumble crunch crush cry crystal cube culture cup cupboard curious current curtain curve cushion custom cute cycle dad damage damp dance danger daring dash daughter dawn day deal debate debris decade december decide decline decorate decrease deer defense define defy degree delay deliver demand demise denial dentist deny depart depend deposit depth deputy derive describe desert design desk despair destroy detail detect develop device devote diagram dial diamond diary dice diesel diet differ digital dignity dilemma dinner dinosaur direct dirt disagree discover disease dish dismiss disorder display distance divert divide divorce dizzy doctor document dog doll dolphin domain donate donkey donor door dose double dove draft dragon drama drastic draw dream dress drift drill drink drip drive drop drum dry duck dumb dune during dust dutch duty dwarf dynamic eager eagle early earn earth easily east easy echo ecology economy edge edit educate effort egg eight either elbow elder electric elegant element elephant elevator elite else embark embody embrace emerge emotion employ empower empty enable enact end endless endorse enemy energy enforce engage engine enhance enjoy enlist enough enrich enroll ensure enter entire entry envelope episode equal equip era erase erode erosion error erupt escape essay essence estate eternal ethics evidence evil evoke evolve exact example excess exchange excite exclude excuse execute exercise exhaust exhibit exile exist exit exotic expand expect expire explain expose express extend extra eye eyebrow fabric face faculty fade faint faith fall false fame family famous fan fancy fantasy farm fashion fat fatal father fatigue fault favorite feature february federal fee feed feel female fence festival fetch fever few fiber fiction field figure file film filter final find fine finger finish fire firm first fiscal fish fit fitness fix flag flame flash flat flavor flee flight flip float flock floor flower fluid flush fly foam focus fog foil fold follow food foot force forest forget fork fortune forum forward fossil foster found fox fragile frame frequent fresh friend fringe frog front frost frown frozen fruit fuel fun funny furnace fury future gadget gain galaxy gallery game gap garage garbage garden garlic garment gas gasp gate gather gauge gaze general genius genre gentle genuine gesture ghost giant gift giggle ginger giraffe girl give glad glance glare glass glide glimpse globe gloom glory glove glow glue goat goddess gold good goose gorilla gospel gossip govern gown grab grace grain grant grape grass gravity great green grid grief grit grocery group grow grunt guard guess guide guilt guitar gun gym habit hair half hammer hamster hand happy harbor hard harsh harvest hat have hawk hazard head health heart heavy hedgehog height hello helmet help hen hero hidden high hill hint hip hire history hobby hockey hold hole holiday hollow home honey hood hope horn horror horse hospital host hotel hour hover hub huge human humble humor hundred hungry hunt hurdle hurry hurt husband hybrid ice icon idea identify idle ignore ill illegal illness image imitate immense immune impact impose improve impulse inch include income increase index indicate indoor industry infant inflict inform inhale inherit initial inject injury inmate inner innocent input inquiry insane insect inside inspire install intact interest into invest invite involve iron island isolate issue item ivory jacket jaguar jar jazz jealous jeans jelly jewel job join joke journey joy judge juice jump jungle junior junk just kangaroo keen keep ketchup key kick kid kidney kind kingdom kiss kit kitchen kite kitten kiwi knee knife knock know lab label labor ladder lady lake lamp language laptop large later latin laugh laundry lava law lawn lawsuit layer lazy leader leaf learn leave lecture left leg legal legend leisure lemon lend length lens leopard lesson letter level liar liberty library license life lift light like limb limit link lion liquid list little live lizard load loan lobster local lock logic lonely long loop lottery loud lounge love loyal lucky luggage lumber lunar lunch luxury lyrics machine mad magic magnet maid mail main major make mammal man manage mandate mango mansion manual maple marble march margin marine market marriage mask mass master match material math matrix matter maximum maze meadow mean measure meat mechanic medal media melody melt member memory mention menu mercy merge merit merry mesh message metal method middle midnight milk million mimic mind minimum minor minute miracle mirror misery miss mistake mix mixed mixture mobile model modify mom moment monitor monkey monster month moon moral more morning mosquito mother motion motor mountain mouse move movie much muffin mule multiply muscle museum mushroom music must mutual myself mystery myth naive name napkin narrow nasty nation nature near neck need negative neglect neither nephew nerve nest net network neutral never news next nice night noble noise nominee noodle normal north nose notable note nothing notice novel now nuclear number nurse nut oak obey object oblige obscure observe obtain obvious occur ocean october odor off offer office often oil okay old olive olympic omit once one onion online only open opera opinion oppose option orange orbit orchard order ordinary organ orient original orphan ostrich other outdoor outer output outside oval oven over own owner oxygen oyster ozone pact paddle page pair palace palm panda panel panic panther paper parade parent park parrot party pass patch path patient patrol pattern pause pave payment peace peanut pear peasant pelican pen penalty pencil people pepper perfect permit person pet phone photo phrase physical piano picnic picture piece pig pigeon pill pilot pink pioneer pipe pistol pitch pizza place planet plastic plate play please pledge pluck plug plunge poem poet point polar pole police pond pony pool popular portion position possible post potato pottery poverty powder power practice praise predict prefer prepare present pretty prevent price pride primary print priority prison private prize problem process produce profit program project promote proof property prosper protect proud provide public pudding pull pulp pulse pumpkin punch pupil puppy purchase purity purpose purse push put puzzle pyramid quality quantum quarter question quick quit quiz quote rabbit raccoon race rack radar radio rail rain raise rally ramp ranch random range rapid rare rate rather raven raw razor ready real reason rebel rebuild recall receive recipe record recycle reduce reflect reform refuse region regret regular reject relax release relief rely remain remember remind remove render renew rent reopen repair repeat replace report require rescue resemble resist resource response result retire retreat return reunion reveal review reward rhythm rib ribbon rice rich ride ridge rifle right rigid ring riot ripple risk ritual rival river road roast robot robust rocket romance roof rookie room rose rotate rough round route royal rubber rude rug rule run runway rural sad saddle sadness safe sail salad salmon salon salt salute same sample sand satisfy satoshi sauce sausage save say scale scan scare scatter scene scheme school science scissors scorpion scout scrap screen script scrub sea search season seat second secret section security seed seek segment select sell seminar senior sense sentence series service session settle setup seven shadow shaft shallow share shed shell sheriff shield shift shine ship shiver shock shoe shoot shop short shoulder shove shrimp shrug shuffle shy sibling sick side siege sight sign silent silk silly silver similar simple since sing siren sister situate six size skate sketch ski skill skin skirt skull slab slam sleep slender slice slide slight slim slogan slot slow slush small smart smile smoke smooth snack snake snap sniff snow soap soccer social sock soda soft solar soldier solid solution solve someone song soon sorry sort soul sound soup source south space spare spatial spawn speak special speed spell spend sphere spice spider spike spin spirit split spoil sponsor spoon sport spot spray spread spring spy square squeeze squirrel stable stadium staff stage stairs stamp stand start state stay steak steel stem step stereo stick still sting stock stomach stone stool story stove strategy street strike strong struggle student stuff stumble style subject submit subway success such sudden suffer sugar suggest suit summer sun sunny sunset super supply supreme sure surface surge surprise surround survey suspect sustain swallow swamp swap swarm swear sweet swift swim swing switch sword symbol symptom syrup system table tackle tag tail talent talk tank tape target task taste tattoo taxi teach team tell ten tenant tennis tent term test text thank that theme then theory there they thing this thought three thrive throw thumb thunder ticket tide tiger tilt timber time tiny tip tired tissue title toast tobacco today toddler toe together toilet token tomato tomorrow tone tongue tonight tool tooth top topic topple torch tornado tortoise toss total tourist toward tower town toy track trade traffic tragic train transfer trap trash travel tray treat tree trend trial tribe trick trigger trim trip trophy trouble truck true truly trumpet trust truth try tube tuition tumble tuna tunnel turkey turn turtle twelve twenty twice twin twist two type typical ugly umbrella unable unaware uncle uncover under undo unfair unfold unhappy uniform unique unit universe unknown unlock until unusual unveil update upgrade uphold upon upper upset urban urge usage use used useful useless usual utility vacant vacuum vague valid valley valve van vanish vapor various vast vault vehicle velvet vendor venture venue verb verify version very vessel veteran viable vibrant vicious victory video view village vintage violin virtual virus visa visit visual vital vivid vocal voice void volcano volume vote voyage wage wagon wait walk wall walnut want warfare warm warrior wash wasp waste water wave way wealth weapon wear weasel weather web wedding weekend weird welcome west wet whale what wheat wheel when where whip whisper wide width wife wild will win window wine wing wink winner winter wire wisdom wise wish witness wolf woman wonder wood wool word work world worry worth wrap wreck wrestle wrist write wrong yard year yellow you young youth zebra zero zone zoo".split(" ");
@@ -339,6 +565,6 @@ async function clipboardHijacked(pastedAddress,clipboardNow){
  return!!now&&now.address!==pastedAddress;}
 if(typeof module!=="undefined")module.exports={walletFromPriv,makeTx,validAddress,
  encryptPriv,decryptPriv,parseVaultBlob,balancesFromChain,newPriv,parseAmountLi,
- isSafeHttpsUrl,validateChain,validTxEncoding,mnemonicFromEntropy,generateMnemonic,validMnemonic,
+ isSafeHttpsUrl,validateChain,validateChainFull,parseChainJson,validTxEncoding,mnemonicFromEntropy,generateMnemonic,validMnemonic,
  seedFromMnemonic,derivePrivFromMnemonic,parsePaymentRequest,paymentUri,groupedAddress,looksSimilar,clipboardHijacked,MAX_SUPPLY_LI,VAULT_ITERATIONS,MIN_FEE_LI,FEE_TIERS,
  recommendedFeeForMempool,parseFeeQuote,validFee,maxSendableLi,canonicalTx};

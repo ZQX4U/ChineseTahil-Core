@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		C9984D1240F91581803C7B21 /* AES256.swift in Sources */ = {isa = PBXBuildFile; fileRef = B59F2AFCCF3D966D23A705FD /* AES256.swift */; };
+		E1C100000000000000000001 /* Enc1.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1C100000000000000000002 /* Enc1.swift */; };
 		6A701DDDDC3A8F42A11F08B0 /* AmountFee.swift in Sources */ = {isa = PBXBuildFile; fileRef = 585999DABBAD3E9540BFE9DF /* AmountFee.swift */; };
 		9F2C7A439168EC0EAE7E5706 /* BigUInt.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAA64F07B166C76F7425418B /* BigUInt.swift */; };
 		5C3CAD97AC88290F19C1E81B /* Bip39.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCF75AF09057241FCAF85A5D /* Bip39.swift */; };
@@ -35,6 +36,7 @@
 
 /* Begin PBXFileReference section */
 		B59F2AFCCF3D966D23A705FD /* AES256.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AES256.swift; sourceTree = "<group>"; };
+		E1C100000000000000000002 /* Enc1.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Enc1.swift; sourceTree = "<group>"; };
 		585999DABBAD3E9540BFE9DF /* AmountFee.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmountFee.swift; sourceTree = "<group>"; };
 		BAA64F07B166C76F7425418B /* BigUInt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BigUInt.swift; sourceTree = "<group>"; };
 		FCF75AF09057241FCAF85A5D /* Bip39.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bip39.swift; sourceTree = "<group>"; };
@@ -92,6 +94,7 @@
 			isa = PBXGroup;
 			children = (
 				B59F2AFCCF3D966D23A705FD /* AES256.swift */,
+				E1C100000000000000000002 /* Enc1.swift */,
 				585999DABBAD3E9540BFE9DF /* AmountFee.swift */,
 				BAA64F07B166C76F7425418B /* BigUInt.swift */,
 				FCF75AF09057241FCAF85A5D /* Bip39.swift */,
@@ -214,6 +217,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C9984D1240F91581803C7B21 /* AES256.swift in Sources */,
+				E1C100000000000000000001 /* Enc1.swift in Sources */,
 				6A701DDDDC3A8F42A11F08B0 /* AmountFee.swift in Sources */,
 				9F2C7A439168EC0EAE7E5706 /* BigUInt.swift in Sources */,
 				5C3CAD97AC88290F19C1E81B /* Bip39.swift in Sources */,
@@ -247,6 +251,8 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 5.0;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_TESTABILITY = YES;
@@ -261,6 +267,8 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 5.0;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -281,13 +289,15 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = CTWallet/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chinesetahil.wallet;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -303,13 +313,15 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = CTWallet/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chinesetahil.wallet;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};

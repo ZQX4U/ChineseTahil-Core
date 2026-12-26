@@ -59,8 +59,7 @@ English version: [README.en.md](README.en.md)
   dan dibatasi pada rentang 3–8 digit nol heksadesimal.
 
 Spesifikasi konsensus yang mengikat seluruh implementasi tercantum dalam
-`docs/consensus-spec.md`, dengan nilai uji dalam
-`tests/golden_vectors.json`.
+`docs/consensus-spec.md`.
 
 ## Menjalankan node
 
@@ -95,18 +94,21 @@ dengan izin tertulis pemilik layanan yang digunakan.
 ## Dompet
 
 - **CTWallet (Android)** terhubung langsung ke jaringan melalui protokol
-  antar-node pada port 8334.
+  antar-node pada port 8334 dan menawarkan enkripsi opsional `enc1`
+  apabila platform mendukung X25519.
 - **CTWallet Desktop** menandatangani transaksi secara lokal dan
   mengirimkannya melalui API HTTPS node, karena peramban tidak dapat
-  membuka koneksi antar-node mentah.
+  membuka koneksi antar-node mentah. Sebelum saldo dipercaya, dompet
+  desktop memverifikasi sendiri seluruh rantai yang diterima, termasuk
+  blok genesis, hash dan proof-of-work setiap blok, Merkle root, jadwal
+  tingkat kesulitan, tanda tangan transaksi, nonce, saldo, dan
+  kematangan coinbase.
 - Kunci privat dibuat dan disimpan terenkripsi kata sandi pada perangkat
   pengguna. Kehilangan frasa pemulihan berarti kehilangan akses atas dana
   pada alamat terkait.
 
 ## Pengujian
 
-    python3 -m unittest discover -s tests
-    python3 tests/aggressive_security_test.py
     cd cpp && ./tests/run_tests.sh
 
 Seluruh pengujian berjalan pada data sementara atau rantai uji lokal,
@@ -118,10 +120,22 @@ bukan jaringan yang sedang berjalan.
   `version`/`verack`, magic jaringan `CTAHIL`, pertukaran blok dan transaksi
   mempool, sinkronisasi berdasarkan total kerja terbesar, pembatasan laju
   pesan, batas koneksi per alamat IP, dan pemblokiran sementara bagi peer
-  yang berulang kali mengirim data tidak valid.
+  yang berulang kali mengirim data tidak valid. Enkripsi antar-node
+  bersifat opsional (`enc1`): bila kedua pihak menawarkan kemampuan
+  `enc1` dan kunci publik ephemeral X25519 yang sah pada pesan `version`,
+  pesan sesudah jabat tangan dienkripsi dengan kunci turunan HKDF-SHA256
+  dan AES-256-GCM. Peer lama yang tidak menawarkan `enc1` tetap dilayani
+  dengan jalur teks biasa selama masa peralihan. Enkripsi ini bersifat
+  oportunistik tanpa pinning identitas node, sehingga menghalangi
+  penyadapan pasif tetapi belum menghalangi penyerang aktif di tengah
+  jaringan yang menelanjangi negosiasi.
 - **8333 — API HTTP.** Layanan untuk CTWallet dan penjelajah blok, termasuk
-  `GET /chain`, `GET /balance/<alamat>`, dan `GET /fee`. API hanya terikat
-  pada `127.0.0.1` dan diterbitkan melalui HTTPS oleh reverse proxy.
+  `GET /chain`, `GET /balance/<alamat>`, dan `GET /fee`. `GET /chain`
+  tanpa parameter mengembalikan seluruh rantai; parameter `offset` dan
+  `limit` (1–500) mengembalikan irisan blok beserta metadata
+  `total_blocks`, `offset`, `limit`, `returned`, dan `next_offset`.
+  API hanya terikat pada `127.0.0.1` dan diterbitkan melalui HTTPS oleh
+  reverse proxy.
 
 ## Batasan dan risiko
 

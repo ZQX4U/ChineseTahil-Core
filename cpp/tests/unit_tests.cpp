@@ -40,6 +40,25 @@ static vector<Block> buildChain(const string& miner, const string& sink,
     }
     return blocks;
 }
+// Perpanjang rantai yang ada sampai tinggi `to`, coinbase ke cbTo.
+static vector<Block> extendChain(vector<Block> bs, long long to,
+                                 const string& cbTo) {
+    for (long long i = (long long)bs.size(); i <= to; i++) {
+        Block b; b.index = i; b.prevHash = bs.back().hash;
+        b.timestamp = 1735689600 + 200 * i;
+        b.difficulty = nextDifficulty(bs);
+        b.txs = {coinbase(cbTo, i)};
+        b.merkle = merkleRoot(b.txs);
+        string target(b.difficulty, '0');
+        while (true) {
+            b.hash = b.computeHash();
+            if (b.hash.rfind(target, 0) == 0) break;
+            b.nonce++;
+        }
+        bs.push_back(b);
+    }
+    return bs;
+}
 static Tx signedTx(Wallet& w, const string& to, long long amount, long long nonce,
                    long long fee = MIN_FEE) {
     Tx t; t.sender = w.address; t.recipient = to; t.amount = amount; t.fee = fee;
@@ -418,31 +437,14 @@ int main() {
     // ---- reorg batas persis 100 + prune mempool + fork work sama ----
     {
         auto prefix = buildChain(miner.address, sink.address, 50);
-        auto extend = [&](vector<Block> bs, long long to, const string& cbTo) {
-            for (long long i = (long long)bs.size(); i <= to; i++) {
-                Block b; b.index = i; b.prevHash = bs.back().hash;
-                b.timestamp = 1735689600 + 200 * i;
-                b.difficulty = nextDifficulty(bs);
-                b.txs = {coinbase(cbTo, i)};
-                b.merkle = merkleRoot(b.txs);
-                string target(b.difficulty, '0');
-                while (true) {
-                    b.hash = b.computeHash();
-                    if (b.hash.rfind(target, 0) == 0) break;
-                    b.nonce++;
-                }
-                bs.push_back(b);
-            }
-            return bs;
-        };
-        auto chainLocal = extend(prefix, 150, sink.address);   // reorg depth 100
-        auto chainFork = extend(prefix, 160, miner.address);
+        auto chainLocal = extendChain(prefix, 150, sink.address);  // depth 100
+        auto chainFork = extendChain(prefix, 160, miner.address);
         g_chain = chainLocal; g_mempool.clear(); g_mempoolSeen.clear();
         check("reorg tepat 100 blok diterima work lebih besar",
               replaceChainLocked(chainFork)
               && g_chain.back().hash == chainFork.back().hash);
-        auto equalA = extend(prefix, 60, sink.address);
-        auto equalB = extend(prefix, 60, miner.address);
+        auto equalA = extendChain(prefix, 60, sink.address);
+        auto equalB = extendChain(prefix, 60, miner.address);
         g_chain = equalA;
         check("fork work sama persis ditolak", !replaceChainLocked(equalB));
         // prune mempool sesudah reorg: nonce terpakai tx lain di fork
@@ -517,6 +519,117 @@ int main() {
         reloadLocked();
         check("reload rantai lebih ringan diabaikan",
               g_chain.back().hash == diskChain.back().hash);
+        // Fork-choice disk sama dengan P2P: rantai lokal vs fork coinbase
+        // sink sejak blok 1 (prefix bersama hanya genesis). Potongan
+        // rantai deterministik yang sama dipakai untuk semua kasus.
+        auto local101 = buildChain(miner.address, sink.address, 101);
+        auto fork102 = buildChain(miner.address, sink.address, 102, 200, {},
+                                  sink.address);
+        auto head = [](const vector<Block>& bs, size_t n) {
+            return vector<Block>(bs.begin(), bs.begin() + (long)n);
+        };
+        auto reloadFromDisk = [&](const vector<Block>& local,
+                                  const vector<Block>& disk) {
+            g_chain = local; g_mempool.clear(); g_mempoolSeen.clear();
+            saveChain(disk);
+            g_chainStamp = FileStamp{};
+            reloadLocked();
+            return g_chain.back().hash;
+        };
+        // equal-work berbeda (tinggi 60 vs 60): ditolak, lokal utuh
+        check("reload fork equal-work berbeda ditolak",
+              chainWork(head(local101, 61)) == chainWork(head(fork102, 61))
+              && head(local101, 61).back().hash != head(fork102, 61).back().hash
+              && reloadFromDisk(head(local101, 61), head(fork102, 61))
+                     == head(local101, 61).back().hash);
+        // reorg 101 blok walau work disk lebih besar: ditolak
+        check("reload reorg lebih dalam dari 100 blok ditolak",
+              chainWork(fork102) > chainWork(local101)
+              && reloadFromDisk(local101, fork102) == local101.back().hash);
+        // reorg tepat 100 blok dengan work lebih besar: diterima
+        check("reload reorg tepat 100 blok work lebih besar diterima",
+              chainWork(head(fork102, 102)) > chainWork(head(local101, 101))
+              && reloadFromDisk(head(local101, 101), head(fork102, 102))
+                     == head(fork102, 102).back().hash);
+        // ekstensi prefix sama (blok baru miner lokal di disk): diterima
+        auto extended = extendChain(local101, 104, sink.address);
+        check("reload ekstensi prefix sama diterima",
+              reloadFromDisk(local101, extended) == extended.back().hash);
+    }
+    // ---- pagination GET /chain: parser query + irisan/metadata ----
+    {
+        ChainPageRequest page;
+        check("pagination tanpa offset/limit = perilaku lama",
+              parseChainPageQuery("", page) && !page.paginated
+              && parseChainPageQuery("x=1", page) && !page.paginated
+              && parseChainPageQuery("x=1&y&Offset=5&LIMIT=5", page)
+              && !page.paginated);
+        check("pagination offset+limit terbaca, default terisi",
+              parseChainPageQuery("offset=0&limit=10", page) && page.paginated
+              && page.offset == 0 && page.limit == 10
+              && parseChainPageQuery("limit=500", page) && page.offset == 0
+              && page.limit == 500
+              && parseChainPageQuery("offset=9999999999", page)
+              && page.offset == 9999999999LL && page.limit == 500
+              && parseChainPageQuery("x=1&offset=007&limit=1", page)
+              && page.offset == 7 && page.limit == 1);
+        bool allBad = true;
+        for (const char* bad : {"offset=-1", "offset=", "offset", "offset=abc",
+                                "offset=1.5", "offset=+1", "offset=1e3",
+                                "offset=%31", "offset= 1", "offset=1 ",
+                                "offset=99999999999999999999",
+                                "limit=0", "limit=501", "limit=-5", "limit=",
+                                "limit", "limit=2.0",
+                                "offset=1&offset=2", "limit=1&limit=1",
+                                "offset=1&limit=2&offset=3", "x=1&limit=999"})
+            allBad = allBad && !parseChainPageQuery(bad, page);
+        check("pagination nilai buruk/duplikat/limit di luar 1..500 ditolak",
+              allBad);
+        // Blok sintetis (helper hanya mengiris, bukan memvalidasi):
+        // 11 blok indeks 0..10, hash unik per blok.
+        vector<Block> fake;
+        for (long long i = 0; i <= 10; i++) {
+            Block b; b.index = i; b.hash = "hash" + to_string(i);
+            fake.push_back(b);
+        }
+        auto pageJson = [&](const char* q) {
+            ChainPageRequest r;
+            parseChainPageQuery(q, r);
+            return chainPageJson(fake, r);
+        };
+        Json first = pageJson("offset=0&limit=3");
+        check("pagination halaman pertama + metadata",
+              first.o["blocks"].a.size() == 3
+              && first.o["blocks"].a[0].o["hash"].s == "hash0"
+              && first.o["blocks"].a[2].o["index"].n == 2
+              && first.o["height"].n == 10 && first.o["total_blocks"].n == 11
+              && first.o["offset"].n == 0 && first.o["limit"].n == 3
+              && first.o["returned"].n == 3 && first.o["next_offset"].n == 3);
+        Json tail = pageJson("offset=9&limit=500");
+        check("pagination halaman terakhir next_offset null",
+              tail.o["returned"].n == 2
+              && tail.o["blocks"].a[1].o["hash"].s == "hash10"
+              && tail.o["next_offset"].type == Json::NUL);
+        Json tipOnly = pageJson("offset=10&limit=1");
+        Json beyond = pageJson("offset=1000");
+        Json atEnd = pageJson("offset=11&limit=5");
+        check("pagination offset di/past ujung = irisan kosong sah",
+              tipOnly.o["returned"].n == 1
+              && tipOnly.o["next_offset"].type == Json::NUL
+              && beyond.o["returned"].n == 0 && beyond.o["blocks"].a.empty()
+              && beyond.o["offset"].n == 1000 && beyond.o["limit"].n == 500
+              && beyond.o["height"].n == 10
+              && beyond.o["next_offset"].type == Json::NUL
+              && atEnd.o["returned"].n == 0
+              && atEnd.o["next_offset"].type == Json::NUL);
+        Json limitOnly = pageJson("limit=2");
+        Json offsetOnly = pageJson("offset=10");
+        check("pagination hanya limit / hanya offset",
+              limitOnly.o["offset"].n == 0 && limitOnly.o["returned"].n == 2
+              && limitOnly.o["next_offset"].n == 2
+              && offsetOnly.o["limit"].n == 500
+              && offsetOnly.o["returned"].n == 1
+              && offsetOnly.o["next_offset"].type == Json::NUL);
     }
     // ---- skala: rantai 1200 blok ----
     {
@@ -606,6 +719,128 @@ int main() {
               chosen.size() == 3 && chosen[0].txid() == high.txid()
               && chosen[1].txid() == low.txid()
               && chosen[2].txid() == mid.txid());
+    }
+
+    // ---- enkripsi P2P opsional enc1: HKDF, roundtrip, penolakan ----
+    {
+        // vektor uji RFC 5869 kasus 1 (SHA-256)
+        vector<uint8_t> okm;
+        check("HKDF-SHA256 vektor RFC5869",
+              hkdfSha256(vector<uint8_t>(22, 0x0b),
+                         unhex("000102030405060708090a0b0c"),
+                         unhex("f0f1f2f3f4f5f6f7f8f9"), 42, okm)
+              && hexOf(okm) ==
+                  "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865");
+        auto mkPair = [](EncSession& a, EncSession& b) {
+            EphemeralKey ka, kb;
+            return EphemeralKey::generate(ka) && EphemeralKey::generate(kb)
+                && ka.pubHex().size() == 64 && isLowerHex(ka.pubHex(), 64)
+                && deriveEncSession(ka, kb.pub, true, a)
+                && deriveEncSession(kb, ka.pub, false, b)
+                && a.active && b.active
+                && a.sendKey == b.recvKey && a.recvKey == b.sendKey
+                && a.sendKey != a.recvKey;
+        };
+        EncSession init, resp;
+        check("enc1 ECDH+HKDF kunci arah terpisah cocok antar-pihak",
+              mkPair(init, resp));
+        string frame, plain;
+        Json fj;
+        check("enc1 roundtrip initiator->responder counter 0",
+              encEncryptFrame(init, "{\"type\": \"ping\"}", frame)
+              && parseJson(frame, fj) && fj.get("type")->s == "enc"
+              && fj.get("n")->n == 0
+              && encDecryptFrame(resp, fj, plain)
+              && plain == "{\"type\": \"ping\"}");
+        check("enc1 replay frame yang sama ditolak",
+              !encDecryptFrame(resp, fj, plain));
+        string frame2;
+        check("enc1 roundtrip responder->initiator counter 0",
+              encEncryptFrame(resp, "{\"type\": \"pong\"}", frame2)
+              && parseJson(frame2, fj)
+              && encDecryptFrame(init, fj, plain)
+              && plain == "{\"type\": \"pong\"}");
+        // kunci arah salah: frame i2r tidak bisa dibuka sesi initiator
+        // sendiri (kunci terima r2i + AAD r2i)
+        EncSession i2, r2;
+        string fI;
+        bool wrongDir = mkPair(i2, r2)
+            && encEncryptFrame(i2, "{\"type\": \"ping\"}", fI)
+            && parseJson(fI, fj) && !encDecryptFrame(i2, fj, plain);
+        check("enc1 kunci arah salah ditolak", wrongDir);
+        // counter lompat: frame n=1 tiba sebelum n=0
+        EncSession i3, r3;
+        string f0, f1;
+        bool skip = mkPair(i3, r3)
+            && encEncryptFrame(i3, "{\"type\": \"ping\"}", f0)
+            && encEncryptFrame(i3, "{\"type\": \"ping\"}", f1)
+            && parseJson(f1, fj) && !encDecryptFrame(r3, fj, plain)
+            && parseJson(f0, fj) && encDecryptFrame(r3, fj, plain);
+        check("enc1 counter lompat ditolak, urutan benar diterima", skip);
+        // ciphertext dirusak, tag dirusak, base64 rusak, field ekstra
+        EncSession i4, r4;
+        string good;
+        bool tamper = mkPair(i4, r4)
+            && encEncryptFrame(i4, "{\"type\": \"get_chain\"}", good)
+            && parseJson(good, fj);
+        Json badCt = fj;
+        badCt.o["ct"].s[0] = badCt.o["ct"].s[0] == 'A' ? 'B' : 'A';
+        Json badTag = fj;
+        {
+            vector<uint8_t> raw;
+            b64DecodeStrict(badTag.o["ct"].s, raw);
+            raw.back() ^= 1;
+            badTag.o["ct"] = Json::str(b64Encode(raw));
+        }
+        Json badB64 = fj; badB64.o["ct"] = Json::str("bukan!base64");
+        Json extra = fj; extra.o["x"] = Json::num(1);
+        Json plainMsg; parseJson("{\"type\": \"ping\"}", plainMsg);
+        check("enc1 ciphertext/tag/base64 rusak + field ekstra + teks "
+              "biasa sesudah sepakat ditolak",
+              tamper && !encDecryptFrame(r4, badCt, plain)
+              && !encDecryptFrame(r4, badTag, plain)
+              && !encDecryptFrame(r4, badB64, plain)
+              && !encDecryptFrame(r4, extra, plain)
+              && !encDecryptFrame(r4, plainMsg, plain)
+              && encDecryptFrame(r4, fj, plain)
+              && plain == "{\"type\": \"get_chain\"}");
+        // epk rusak -> tidak menawarkan enc1 (jatuh teks biasa), dan
+        // epk titik orde rendah gagal derive tanpa mengaktifkan sesi
+        auto versionWith = [](const string& caps, const string& epk) {
+            Json v;
+            parseJson("{\"type\":\"version\",\"magic\":\"CTAHIL\","
+                      "\"version\":1,\"height\":0,\"tip\":\""
+                      + string(64, '0') + "\",\"caps\":" + caps
+                      + ",\"epk\":\"" + epk + "\"}", v);
+            return v;
+        };
+        vector<uint8_t> epkOut;
+        EphemeralKey mine;
+        EncSession inactive;
+        string upperEpk = string(64, 'A');
+        check("enc1 epk rusak/huruf besar/tanpa caps = jatuh teks biasa",
+              !peerOffersEnc(versionWith("[\"range\"]", string(64, 'a')), epkOut)
+              && !peerOffersEnc(versionWith("[\"enc1\"]", upperEpk), epkOut)
+              && !peerOffersEnc(versionWith("[\"enc1\"]", "abc"), epkOut)
+              && !peerOffersEnc(versionWith("[\"enc1\"]", string(63, 'a')), epkOut)
+              && peerOffersEnc(versionWith("[\"range\",\"enc1\"]",
+                                           string(64, 'a')), epkOut)
+              && epkOut.size() == 32
+              && EphemeralKey::generate(mine)
+              && !deriveEncSession(mine, vector<uint8_t>(32, 0), true, inactive)
+              && !inactive.active);
+        // version tanpa epk = bentuk lama persis (tanpa enc1/epk)
+        g_chain = {genesis()};
+        Json plainVer = versionMsg(8334);
+        Json encVer = versionMsg(8334, mine.pubHex());
+        bool plainCapsOk = plainVer.get("epk") == nullptr;
+        for (auto& c : plainVer.get("caps")->a)
+            if (c.s == "enc1") plainCapsOk = false;
+        check("enc1 version teks biasa tanpa epk/enc1, version enc "
+              "memuat keduanya",
+              plainCapsOk && encVer.get("epk")
+              && encVer.get("epk")->s == mine.pubHex()
+              && peerOffersEnc(encVer, epkOut));
     }
 
     cout << "== unit: " << PASS << " lolos, " << FAIL << " gagal ==\n";

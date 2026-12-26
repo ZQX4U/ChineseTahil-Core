@@ -47,9 +47,6 @@ final class WalletStore: ObservableObject {
     }
     @Published var newsItems: [NewsItem] = []
     @Published var newsLoading = false
-    @Published var biometricEnabled: Bool {
-        didSet { UserDefaults.standard.set(biometricEnabled, forKey: "biometric_enabled") }
-    }
     @Published var isSyncing = false
     @Published var accountAddresses: [Int: String] = [:]
 
@@ -68,7 +65,6 @@ final class WalletStore: ObservableObject {
                                      max: AddressBook.maxContacts)
         watchList = AddressBook.parse(defaults.string(forKey: "watch_only") ?? "",
                                       max: AddressBook.maxWatch)
-        biometricEnabled = defaults.bool(forKey: "biometric_enabled")
         phase = KeychainStore.hasVault ? .locked : .welcome
         blocks = Self.loadChainCache()
     }
@@ -200,14 +196,6 @@ final class WalletStore: ObservableObject {
             defaults.set(fails, forKey: "pin_fails")
         }
     }
-    func unlockWithBiometrics() -> String? {
-        guard biometricEnabled,
-              let password = KeychainStore.loadBiometricPassword(
-                reason: t("bio_prompt_title")) else {
-            return "bio_unlock_failed"
-        }
-        return unlock(password: password)
-    }
     func lock() {
         mnemonic = nil
         accountAddresses = [:]
@@ -229,20 +217,7 @@ final class WalletStore: ObservableObject {
                                           stored: blob),
               KeychainStore.save(fresh, account: KeychainStore.vaultAccount)
         else { return "current_password_wrong" }
-        if biometricEnabled {
-            _ = KeychainStore.saveBiometricPassword(new)
-        }
         return nil
-    }
-    func enableBiometrics(password: String) -> Bool {
-        guard verifyPassword(password),
-              KeychainStore.saveBiometricPassword(password) else { return false }
-        biometricEnabled = true
-        return true
-    }
-    func disableBiometrics() {
-        KeychainStore.deleteBiometricPassword()
-        biometricEnabled = false
     }
     /// Frasa pemulihan hanya sesudah verifikasi kata sandi.
     func revealMnemonic(password: String) -> String? {

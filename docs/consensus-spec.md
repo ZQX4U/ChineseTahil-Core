@@ -1,10 +1,9 @@
 # Spesifikasi Konsensus ChineseTahil Core
 
-Dokumen ini menetapkan aturan konsensus yang wajib identik pada implementasi
-Python (`chinesetahil.py`), implementasi C++
-(`chinesetahil-cpp/src/main.cpp`), dan CTWallet. Nilai uji yang mengikat
-tercantum dalam `tests/golden_vectors.json`. Perbedaan antara kode dan
-dokumen ini merupakan cacat yang harus diperbaiki sebelum migrasi node.
+Dokumen ini menetapkan aturan konsensus yang wajib identik pada
+implementasi C++ (`cpp/`), CTWallet Android, CTWallet Desktop, dan
+CTWallet iPhone. Perbedaan antara kode dan dokumen ini merupakan cacat
+yang harus diperbaiki.
 
 Project: ChineseTahil Core. Pembuat: ZQ. Dompet: CTWallet.
 
@@ -121,6 +120,19 @@ Ketentuan pada bagian ini merupakan kebijakan node, bukan aturan konsensus.
   `verack`. Jenis pesan yang didukung adalah `get_chain`, `chain`,
   `get_blocks` dengan batch 200 blok, `get_mempool`, `mempool`, `tx`,
   `block`, `get_peers`, `peers`, `ping`, dan `pong`.
+- Enkripsi antar-node bersifat opsional (`enc1`) dan bukan aturan
+  konsensus. Pihak yang mendukungnya menawarkan kemampuan `enc1` beserta
+  kunci publik ephemeral X25519 (`epk`) pada pesan `version`; bila kedua
+  pihak menawarkan `enc1` dan `epk` yang sah, pesan sesudah jabat tangan
+  dikirim sebagai bingkai terenkripsi AES-256-GCM dengan kunci turunan
+  HKDF-SHA256 dan penghitung berurutan per arah. Peer yang tidak
+  menawarkan `enc1` tetap dilayani dengan jalur teks biasa selama masa
+  peralihan. Enkripsi ini belum memakai pinning identitas node.
+- `GET /chain` pada API HTTP mengembalikan seluruh rantai tanpa
+  parameter, atau irisan blok dengan parameter `offset` dan `limit`
+  (1–500) beserta metadata `total_blocks`, `offset`, `limit`,
+  `returned`, dan `next_offset`. Ketentuan ini merupakan kebijakan API,
+  bukan aturan konsensus.
 - Peer yang berulang kali mengirim data tidak valid diblokir sementara
   setelah tiga pelanggaran. Batas yang berlaku adalah paling banyak
   4 koneksi per alamat IP, 32 peer bersamaan, 60 pesan umum per menit
@@ -135,8 +147,3 @@ Ketentuan pada bagian ini merupakan kebijakan node, bukan aturan konsensus.
 
 Node utama jaringan adalah implementasi C++ (`cpp/`), yang melayani
 protokol antar-node pada port 8334 dan API HTTP pada port 8333.
-Implementasi Python adalah implementasi referensi untuk pengujian paritas
-dan pengembangan spesifikasi, bukan node utama jaringan publik. Paritas
-kedua implementasi dibuktikan oleh `tests/shadow_node_test.py`, yang
-menyinkronkan rantai uji yang sama dan membandingkan tinggi blok, hash
-blok terakhir, dan saldo alamat uji.

@@ -29,8 +29,6 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>CTWallet memakai kamera untuk memindai kode QR alamat pembayaran ChineseTahil.</string>
-	<key>NSFaceIDUsageDescription</key>
-	<string>CTWallet memakai Face ID untuk membuka wallet bila Anda mengaktifkannya di menu Keamanan.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

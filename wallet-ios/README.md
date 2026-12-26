@@ -37,6 +37,12 @@ rantai dan mempool, lalu **memvalidasi seluruh rantai di perangkat**
 median-time-past). Rantai baru hanya diterima bila total work-nya lebih
 besar dan reorg tidak lebih dalam dari 100 blok. Sinkronisasi berjalan
 otomatis tiap 15 detik selama aplikasi di depan, tanpa perlu masuk ulang.
+Enkripsi P2P opsional `enc1` (X25519 ephemeral + HKDF-SHA256 +
+AES-256-GCM lewat CryptoKit) dipakai bila node mendukungnya; node lama
+tetap dilayani teks biasa. Enkripsi ini oportunistik tanpa identitas
+node, jadi melindungi dari penyadap pasif, bukan dari penyerang aktif
+di tengah jaringan. Kata sandi adalah gerbang utama wallet; tidak ada
+Face ID/Touch ID.
 
 Bila P2P tidak terjangkau, wallet memakai API HTTPS node yang sama
 (`GET /chain`, `GET /fee`, `POST /tx`) sebagai cadangan; rantai dari API
@@ -59,9 +65,8 @@ Mining tidak ada di wallet.
 - Salah kata sandi lima kali mengunci wallet lima menit. Wallet terkunci
   otomatis setelah dua menit di latar belakang, dan layar privasi
   menutupi isi wallet di pratinjau multitasking.
-- Buka dengan Face ID/Touch ID bersifat opsional: kata sandi disimpan
-  sebagai item Keychain terpisah yang dilindungi kontrol akses biometrik
-  perangkat, hanya bila pengguna mengaktifkannya di menu Keamanan.
+- Membuka wallet wajib menggunakan kata sandi panjang; kata sandi
+  tidak pernah disimpan polos di perangkat.
 - Melihat frasa pemulihan atau kunci privat wajib kata sandi ulang;
   salinan rahasia di papan klip kedaluwarsa dalam 60 detik dan hanya
   lokal.
@@ -130,7 +135,7 @@ Tes itu memvalidasi vektor protokol yang sama dengan inti Swift
 (alamat kunci tes, akun turunan frasa, transaksi bertanda tangan contoh,
 genesis, jumlah/fee/maturity) dan struktur proyek. Tes itu bukan
 pengganti `swift test` dan build Xcode; keduanya tetap wajib dijalankan
-di Mac sebelum rilis, termasuk tes di iPhone asli (kamera QR, Face ID,
+di Mac sebelum rilis, termasuk tes di iPhone asli (kamera QR,
 Keychain, P2P, dan tampilan kaca).
 
 ## Lisensi

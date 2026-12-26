@@ -7,7 +7,7 @@ package com.chinesetahil.wallet;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 
-// Checklist Gemini Helium yang sebelumnya belum ada tesnya:
+// Daftar periksa tambahan:
 // 1) restore seed Android menghasilkan kunci/alamat yang sama dengan
 //    desktop (vektor emas dihitung independen di Python BIP39/BIP32,
 //    lalu kunci privatnya dimasukkan ke walletFromPriv desktop
@@ -16,7 +16,7 @@ import java.nio.charset.StandardCharsets;
 // 3) maturity coinbase 100 blok;
 // 4) negatif/nol/overflow ditolak, replay (tx sama/txid sama, ubah
 //    jumlah/nonce) tidak bisa dipakai ulang.
-public class TestGeminiChecklist {
+public class TestChecklist {
     static void check(boolean ok, String msg) {
         if (!ok) throw new AssertionError(msg);
     }

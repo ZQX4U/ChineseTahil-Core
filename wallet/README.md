@@ -17,6 +17,11 @@ ChineseTahil. Lisensi MIT; lihat berkas `LICENSE`.
   perangkat dan tidak pernah dikirim ke server.
 - Koneksi langsung ke node melalui protokol antar-node pada port 8334,
   dengan validasi rantai secara menyeluruh sebelum saldo ditampilkan.
+  Enkripsi P2P opsional `enc1` (X25519 ephemeral + HKDF-SHA256 +
+  AES-256-GCM) dipakai bila node mendukungnya; node lama dan perangkat
+  Android lama tanpa X25519 tetap dilayani teks biasa. Enkripsi ini
+  oportunistik tanpa identitas node, jadi melindungi dari penyadap
+  pasif, bukan dari penyerang aktif di tengah jaringan.
 - Saldo yang dapat digunakan dan saldo coinbase yang belum matang
   ditampilkan terpisah. Imbalan blok baru dapat digunakan setelah matang
   100 blok.

@@ -263,6 +263,45 @@ check(len(enc_key) == 32 and enc_key != mac_key, "kunci vault terpisah")
 tag = hmac_mod.new(mac_key, b"v2:210000:" + salt, hashlib.sha256).digest()
 check(len(tag) == 32, "tag vault")
 
+# --- Enkripsi P2P enc1: vektor HKDF + format persis node C++ ---
+def hkdf_sha256(ikm, salt, info, length=32):
+    prk = hmac_mod.new(salt, ikm, hashlib.sha256).digest()
+    out, t = b"", b""
+    for i in range(1, 256):
+        t = hmac_mod.new(prk, t + info + bytes([i]),
+                         hashlib.sha256).digest()
+        out += t
+        if len(out) >= length:
+            return out[:length]
+    raise AssertionError("hkdf terlalu panjang")
+
+
+# RFC 5869 kasus 1, 32 byte pertama (sama tes Android TestEnc1)
+check(hkdf_sha256(b"\x0b" * 22, bytes.fromhex("000102030405060708090a0b0c"),
+                  bytes.fromhex("f0f1f2f3f4f5f6f7f8f9")).hex()
+      == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf",
+      "HKDF RFC5869")
+# Salt/info enc1 mengikat magic + kedua epk urutan initiator,responder
+init_epk, resp_epk = bytes(range(32)), bytes(range(32, 64))
+salt = hashlib.sha256(b"CTAHIL\x00" + init_epk + resp_epk).digest()
+k_i2r = hkdf_sha256(b"\x11" * 32, salt,
+                    b"CTAHIL enc1 initiator->responder\x00"
+                    + init_epk + resp_epk)
+k_r2i = hkdf_sha256(b"\x11" * 32, salt,
+                    b"CTAHIL enc1 responder->initiator\x00"
+                    + init_epk + resp_epk)
+check(len(k_i2r) == 32 and k_i2r != k_r2i, "kunci enc1 per arah terpisah")
+enc1 = (ROOT / "Sources/CTWalletCore/Enc1.swift").read_text()
+for needle in ["Curve25519.KeyAgreement", "HKDF<SHA256>", "AES.GCM.seal",
+               "AES.GCM.open", "initiator->responder",
+               "responder->initiator", "|i2r|", "|r2i|",
+               "canImport(CryptoKit)"]:
+    check(needle in enc1, f"enc1 {needle}")
+node_client = (ROOT / "CTWallet/App/NodeClient.swift").read_text()
+for needle in ["Enc1.Ephemeral.generate()", "Enc1.peerEpk",
+               "encryptFrame", "decryptFrame", "reachedPeer"]:
+    check(needle in node_client, f"NodeClient enc1 {needle}")
+
 # --- Pemeriksaan statis proyek ---
 required = [
     "Package.swift", "README.md", "LICENSE",
@@ -272,6 +311,7 @@ required = [
     "CTWallet/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
     "CTWallet/Assets.xcassets/Logo.imageset/ct_logo.png",
     "Sources/CTWalletCore/Crypto.swift",
+    "Sources/CTWalletCore/Enc1.swift",
     "Sources/CTWalletCore/Bip39.swift",
     "Sources/CTWalletCore/ChainRules.swift",
     "Sources/CTWalletCore/Vault.swift",
@@ -291,10 +331,11 @@ check("com.chinesetahil.wallet" in pbxproj, "bundle id")
 check("IPHONEOS_DEPLOYMENT_TARGET = 16.0" in pbxproj, "iOS 16")
 info = (ROOT / "CTWallet/Info.plist").read_text()
 check("NSCameraUsageDescription" in info, "izin kamera")
-check("NSFaceIDUsageDescription" in info, "izin Face ID")
+usage_keys = re.findall(r"<key>(NS\w+UsageDescription)</key>", info)
+check(usage_keys == ["NSCameraUsageDescription"], "hanya izin kamera")
 check("<string>1.0.0</string>" in info, "versi Info.plist")
 i18n = (ROOT / "Sources/CTWalletCore/I18n.swift").read_text()
-check(i18n.count('": [') == 314, "314 kunci bahasa")
+check(i18n.count('": [') == 291, "291 kunci bahasa")
 news = (ROOT / "Sources/CTWalletCore/News.swift").read_text()
 check(news.count('("') >= 25, "25 sumber berita")
 node = (ROOT / "CTWallet/App/NodeClient.swift").read_text()
@@ -307,8 +348,12 @@ for needle in ["isLowerHex(pubkey, chars: 66)",
     check(needle in chain_rules, f"encoding kanonik {needle}")
 # Tidak ada saldo/status dummy dan tidak ada mining di wallet.
 all_swift = "\n".join(p.read_text() for p in ROOT.rglob("*.swift"))
-for forbidden in ["32500", "33546", "mineBlock", "startMining"]:
+for forbidden in ["32500", "33546", "mineBlock", "startMining",
+                  "LocalAuthentication", "LAContext", "FaceID",
+                  "faceID", "biometry"]:
     check(forbidden not in all_swift, f"tanpa {forbidden}")
+check("NSFaceIDUsageDescription" not in info, "tanpa izin Face ID")
+check("Enc1.swift" in pbxproj, "Enc1.swift masuk proyek Xcode")
 logo = ROOT / "CTWallet/Assets.xcassets/Logo.imageset/ct_logo.png"
 check(logo.stat().st_size > 500_000, "logo tahil 2K terpasang")
 

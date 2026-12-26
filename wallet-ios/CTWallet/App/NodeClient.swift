@@ -8,6 +8,10 @@ import Network
 /// Klien node ChineseTahil. Jalur utama sama dengan Android:
 /// P2P langsung TCP 8334 ke seed node, handshake version/verack,
 /// satu pesan JSON per baris, rantai divalidasi penuh lokal.
+/// Enkripsi opsional enc1 (lihat Enc1.swift) ditawarkan pada
+/// version; node lama tanpa enc1/epk sah dilayani teks biasa
+/// persis perilaku lama, dan kegagalan negosiasi sesudah version
+/// peer terbaca diulang sekali teks biasa.
 /// Cadangan baca/kirim lewat API HTTPS node yang sama
 /// (GET /chain, GET /fee, POST /tx) bila P2P tidak terjangkau;
 /// rantai dari API pun divalidasi penuh lokal sebelum diterima,
@@ -77,28 +81,39 @@ enum NodeClient {
         result.pendingNonce = pending
     }
 
+    /// Sambung + handshake, menawarkan enc1; bila negosiasi gagal
+    /// sesudah version peer terbaca, ulang sekali teks biasa.
+    private static func handshake(height: Int, tip: String)
+        async throws -> (P2PConnection, JSONValue) {
+        for offerEnc in [true, false] {
+            let connection = P2PConnection(host: seedHost, port: p2pPort,
+                                           offerEnc: offerEnc)
+            do {
+                try await connection.connect()
+                let version = try await connection.handshake(
+                    height: height, tip: tip)
+                return (connection, version)
+            } catch {
+                let retryPlain = offerEnc && connection.offeredEnc
+                    && connection.reachedPeer
+                connection.close()
+                if !retryPlain { throw error }
+            }
+        }
+        throw NodeError.invalid
+    }
+
     private static func syncP2P(localBlocks: [Block],
                                 address: String) async throws -> SyncResult {
-        let connection = P2PConnection(host: seedHost, port: p2pPort)
-        defer { connection.close() }
         let myHeight = localBlocks.isEmpty ? 0 : localBlocks.count - 1
         let myTip = localBlocks.last?.hash ?? ChainRules.zero64
-        try await connection.connect()
-        try await connection.send(
-            "{\"type\":\"version\",\"magic\":\"\(magic)\","
-            + "\"version\":\(protocolVersion),\"height\":\(myHeight),"
-            + "\"tip\":\"\(myTip)\",\"port\":0}")
-        let version = try await connection.readMessage()
-        guard version.field("type")?.stringValue == "version",
-              version.field("magic")?.stringValue == magic,
-              let peerHeight = version.field("height")?.intValue,
+        let (connection, version) = try await handshake(
+            height: myHeight, tip: myTip)
+        defer { connection.close() }
+        guard let peerHeight = version.field("height")?.intValue,
               peerHeight >= 0,
               let peerTip = version.field("tip")?.stringValue,
               peerTip.count == 64
-        else { throw NodeError.invalid }
-        let verack = try await connection.readMessage()
-        guard verack.field("type")?.stringValue == "verack",
-              verack.field("magic")?.stringValue == magic
         else { throw NodeError.invalid }
 
         var result = SyncResult(online: true, noteKey: "node_synced")
@@ -159,16 +174,10 @@ enum NodeClient {
         return await sendTxAPI(tx)
     }
     private static func sendTxP2P(_ tx: Tx) async -> Bool {
-        let connection = P2PConnection(host: seedHost, port: p2pPort)
-        defer { connection.close() }
         do {
-            try await connection.connect()
-            try await connection.send(
-                "{\"type\":\"version\",\"magic\":\"\(magic)\","
-                + "\"version\":\(protocolVersion),\"height\":0,"
-                + "\"tip\":\"\(ChainRules.zero64)\",\"port\":0}")
-            _ = try await connection.readMessage() // version
-            _ = try await connection.readMessage() // verack
+            let (connection, _) = try await handshake(
+                height: 0, tip: ChainRules.zero64)
+            defer { connection.close() }
             try await connection.send("{\"type\":\"tx\",\"tx\":\(tx.jsonString())}")
             try await connection.send("{\"type\":\"get_mempool\"}")
             let reply = try await connection.readMessage()
@@ -217,12 +226,58 @@ final class P2PConnection: @unchecked Sendable {
     private let connection: NWConnection
     private var buffer = Data()
     private let queue = DispatchQueue(label: "ctwallet.p2p")
+    private let offerEnc: Bool
+    private var session: Enc1.Session?  // nil = teks biasa
+    private(set) var offeredEnc = false
+    private(set) var reachedPeer = false
+    var encrypted: Bool { session != nil }
 
-    init(host: String, port: UInt16) {
+    init(host: String, port: UInt16, offerEnc: Bool = true) {
+        self.offerEnc = offerEnc
         connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: NWEndpoint.Port(rawValue: port)!,
             using: .tcp)
+    }
+
+    /// Handshake initiator: kirim version (+caps enc1/epk bila
+    /// CryptoKit tersedia), baca version teks biasa peer, turunkan
+    /// sesi bila peer sepakat enc1+epk sah, lalu baca verack
+    /// terenkripsi/teks biasa sesuai kesepakatan. Mengembalikan
+    /// version peer yang sudah divalidasi dasar.
+    func handshake(height: Int, tip: String) async throws -> JSONValue {
+        let ephemeral = offerEnc ? Enc1.Ephemeral.generate() : nil
+        offeredEnc = ephemeral != nil
+        var versionJson = "{\"type\":\"version\",\"magic\":"
+            + "\"\(NodeClient.magic)\",\"version\":"
+            + "\(NodeClient.protocolVersion),\"height\":\(height),"
+            + "\"tip\":\"\(tip)\",\"port\":0"
+        if let ephemeral {
+            versionJson += ",\"caps\":[\"range\",\"peers\",\"orphan\","
+                + "\"enc1\"],\"epk\":\"\(ephemeral.publicKeyHex)\""
+        }
+        try await sendRaw(versionJson + "}")
+        let version = try await readRawMessage()
+        guard version.field("type")?.stringValue == "version",
+              version.field("magic")?.stringValue == NodeClient.magic,
+              let peerVersion = version.field("version")?.intValue,
+              peerVersion >= 1,
+              let peerHeight = version.field("height")?.intValue,
+              peerHeight >= 0,
+              let peerTip = version.field("tip")?.stringValue,
+              peerTip.count == 64
+        else { throw NodeError.invalid }
+        reachedPeer = true
+        if let ephemeral, let peerEpk = Enc1.peerEpk(version: version) {
+            session = ephemeral.derive(peerEpk: peerEpk, initiator: true)
+            // derive gagal: session tetap nil -> verack teks biasa,
+            // sama node C++ initiatorHandshake.
+        }
+        let verack = try await readMessage()
+        guard verack.field("type")?.stringValue == "verack",
+              verack.field("magic")?.stringValue == NodeClient.magic
+        else { throw NodeError.invalid }
+        return version
     }
     func connect() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -253,6 +308,16 @@ final class P2PConnection: @unchecked Sendable {
         }
     }
     func send(_ line: String) async throws {
+        if let session {
+            guard let frame = session.encryptFrame(line) else {
+                throw NodeError.invalid
+            }
+            try await sendRaw(frame)
+            return
+        }
+        try await sendRaw(line)
+    }
+    func sendRaw(_ line: String) async throws {
         let data = Data((line + "\n").utf8)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: data, completion: .contentProcessed { error in
@@ -262,6 +327,16 @@ final class P2PConnection: @unchecked Sendable {
         }
     }
     func readMessage() async throws -> JSONValue {
+        let raw = try await readRawMessage()
+        guard let session else { return raw }
+        // Sesudah enc1 disepakati, frame teks biasa/counter salah/
+        // tag rusak ditolak (sama node C++ PeerConn::readMsg).
+        guard let plaintext = session.decryptFrame(raw) else {
+            throw NodeError.invalid
+        }
+        return try StrictJSON.parse(plaintext)
+    }
+    func readRawMessage() async throws -> JSONValue {
         let deadline = Date().addingTimeInterval(60)
         while true {
             if let newline = buffer.firstIndex(of: 0x0a) {

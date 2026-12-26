@@ -11,7 +11,8 @@ lihat berkas `LICENSE`.
 Dokumen ini menjelaskan CTWallet versi komputer. Aplikasi dapat dibuka
 melalui berkas `index.html` pada peramban komputer atau disajikan dari
 folder ini menggunakan server lokal, misalnya `python3 -m http.server`.
-Paket aplikasi Windows berbasis Electron tersedia dalam `windows-build/`.
+Paket pemasangan untuk Windows, macOS, dan Linux diterbitkan melalui
+GitHub Releases.
 
 ## Fitur dan keamanan
 
@@ -25,13 +26,17 @@ Paket aplikasi Windows berbasis Electron tersedia dalam `windows-build/`.
   sedikit 12 karakter) pada penyimpanan lokal perangkat. Kunci privat tidak
   dikirim ke server. Berkas cadangan terenkripsi dapat diunduh dan
   dipulihkan melalui menu Keamanan.
-- Saldo, riwayat, dan alamat pantauan dihitung dari rantai node setelah
-  struktur rantai divalidasi, termasuk urutan indeks, batas jumlah dalam
-  suplai maksimum, serta ketiadaan ID transaksi dan nonce duplikat. Apabila
-  node tidak dapat dihubungi, status koneksi ditampilkan apa adanya dan
-  saldo tidak ditampilkan seolah-olah mutakhir. Dompet versi komputer tidak
-  memverifikasi Proof of Work dan tanda tangan seluruh rantai secara
-  mandiri; isi rantai diperoleh dari node HTTPS `node.zqx4u.biz.id`.
+- Saldo, riwayat, dan alamat pantauan dihitung dari rantai node hanya
+  setelah seluruh rantai diverifikasi secara mandiri setara aturan node:
+  genesis persis, hash blok dan merkle root dihitung ulang, Proof of Work
+  dan jadwal difficulty, median-time-past, coinbase sebesar imbalan blok
+  ditambah total fee, serta setiap transaksi biasa diperiksa alamat, nonce
+  berurutan, saldo dengan kematangan coinbase 100 blok, dan tanda tangan
+  ECDSA low-S. Rantai yang gagal satu pemeriksaan pun ditolak seluruhnya.
+  Apabila node tidak dapat dihubungi atau rantainya tidak sah, status
+  koneksi ditampilkan apa adanya dan saldo tidak ditampilkan seolah-olah
+  mutakhir. Isi rantai diperoleh dari node HTTPS `node.zqx4u.biz.id`,
+  tetapi tidak dipercaya sebelum verifikasi tersebut lulus.
 - Transaksi ditandatangani secara lokal dengan ECDSA secp256k1, nonce
   deterministik RFC 6979, dan tanda tangan low-S, kemudian dikirim melalui
   API HTTPS node. Peramban tidak dapat membuka koneksi TCP mentah untuk
@@ -97,8 +102,11 @@ terenkripsi, bukan menyalin folder aplikasi.
 
 - Electron 33 sudah tidak menerima pembaruan keamanan Chromium; naikkan ke
   versi Electron yang masih didukung sebelum rilis publik luas.
-- Isi rantai dipercaya dari node HTTPS (lihat bagian fitur dan keamanan);
-  node yang jahat dapat menampilkan saldo palsu, tetapi tidak dapat mengambil
-  kunci privat atau memalsukan tanda tangan pengguna.
+- Isi rantai dari node HTTPS diverifikasi penuh secara mandiri sebelum
+  dipercaya (lihat bagian fitur dan keamanan), jadi node yang jahat tidak
+  dapat menampilkan saldo dari rantai yang tidak sah. Node tetap dapat
+  menahan rantai terbaru atau menyajikan rantai sah yang lebih pendek
+  (eclipse), karena dompet versi komputer hanya terhubung ke satu node
+  HTTPS dan tidak membandingkan total work antar-node.
 - Kata sandi adalah satu-satunya pelindung berkas vault yang dicuri dari
   perangkat; gunakan kata sandi panjang yang unik.

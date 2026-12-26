@@ -57,8 +57,7 @@ Versi Bahasa Indonesia: [README.md](README.md)
 - Target block time is 60 seconds; difficulty retargets every 10 blocks
   and is bounded to 3–8 leading hexadecimal zeros.
 
-The binding consensus specification is in `docs/consensus-spec.md`, with
-test vectors in `tests/golden_vectors.json`.
+The binding consensus specification is in `docs/consensus-spec.md`.
 
 ## Running a node
 
@@ -93,18 +92,21 @@ service owner.
 ## Wallets
 
 - **CTWallet (Android)** connects directly to the network over the
-  peer-to-peer protocol on port 8334.
+  peer-to-peer protocol on port 8334 and offers optional `enc1`
+  encryption where the platform supports X25519.
 - **CTWallet Desktop** signs transactions locally and submits them
   through the node's HTTPS API, because browsers cannot open raw
-  peer-to-peer connections.
+  peer-to-peer connections. Before trusting a balance, the desktop wallet
+  verifies the full received chain itself, including the genesis block,
+  every block hash and proof of work, Merkle roots, the difficulty
+  schedule, transaction signatures, nonces, balances, and coinbase
+  maturity.
 - Private keys are created and stored password-encrypted on the user's
   device. Losing the recovery phrase means losing access to the funds
   at that address.
 
 ## Testing
 
-    python3 -m unittest discover -s tests
-    python3 tests/aggressive_security_test.py
     cd cpp && ./tests/run_tests.sh
 
 All tests run on temporary data or local test chains, not on the live
@@ -116,11 +118,21 @@ network.
   magic `CTAHIL`, block and mempool transaction exchange,
   synchronisation by greatest total work, message rate limiting,
   per-IP connection limits, and temporary bans for peers that repeatedly
-  send invalid data.
+  send invalid data. Peer encryption is optional (`enc1`): when both
+  sides offer the `enc1` capability and a valid ephemeral X25519 public
+  key in the `version` message, post-handshake messages are encrypted
+  with HKDF-SHA256-derived keys and AES-256-GCM. Older peers that do not
+  offer `enc1` are still served over the plaintext path during the
+  transition. This encryption is opportunistic without node identity
+  pinning, so it prevents passive eavesdropping but does not yet prevent
+  an active man-in-the-middle from stripping the negotiation.
 - **8333 — HTTP API.** Service for CTWallet and the block explorer,
-  including `GET /chain`, `GET /balance/<address>`, and `GET /fee`. The
-  API binds to `127.0.0.1` only and is published over HTTPS by a reverse
-  proxy.
+  including `GET /chain`, `GET /balance/<address>`, and `GET /fee`.
+  `GET /chain` without parameters returns the full chain; the `offset`
+  and `limit` parameters (1–500) return a slice of blocks with
+  `total_blocks`, `offset`, `limit`, `returned`, and `next_offset`
+  metadata. The API binds to `127.0.0.1` only and is published over
+  HTTPS by a reverse proxy.
 
 ## Limitations and risks
 

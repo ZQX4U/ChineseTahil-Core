@@ -296,7 +296,10 @@ cd "$(dirname "$BIN")"
 if python3 tests/parity_tests.py; then ok "paritas Python/C++"; else bad "paritas Python/C++"; fi
 
 echo "== ketahanan: 51%/selfish/fuzz/eclipse/slowloris/relay/crash/stress =="
-if python3 tests/resilience_tests.py; then ok "ketahanan DeepSeek lokal"; else bad "ketahanan DeepSeek lokal"; fi
+if python3 tests/resilience_tests.py; then ok "ketahanan lokal"; else bad "ketahanan lokal"; fi
+
+echo "== enkripsi P2P opsional enc1 + fallback teks biasa =="
+if python3 tests/enc_p2p_tests.py; then ok "enkripsi P2P enc1"; else bad "enkripsi P2P enc1"; fi
 
 echo "== hasil: $PASS lolos, $FAIL gagal =="
 [ "$FAIL" -eq 0 ]

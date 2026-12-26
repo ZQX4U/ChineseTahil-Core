@@ -37,19 +37,17 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
     freeaddrinfo(res);
     if (fd < 0) { cerr << "[P2P] Gagal sambung peer " << host << ":" << port << "\n" << flush; return false; }
     cerr << "[P2P] Tersambung peer " << host << ":" << port << ", sinkron...\n" << flush;
-    sendAll(fd, versionMsg(myPort).dump() + "\n");
-    string buf; Json msg;
-    if (!readLineMsg(fd, buf, msg) || !validVersion(msg)) { close(fd); return false; }
+    // Initiator: tawarkan enc1+epk; peer lama membalas teks biasa dan
+    // sinkron berjalan persis perilaku lama, peer baru sepakat
+    // terenkripsi mulai verack (lihat initiatorHandshake di p2p.h).
+    PeerConn conn(fd);
+    Json msg;
+    if (!initiatorHandshake(conn, myPort, msg)) { close(fd); return false; }
     bool range = false;
     if (auto* caps = msg.get("caps"); caps && caps->type == Json::ARR)
         for (auto& c : caps->a) if (c.type == Json::STR && c.s == "range") range = true;
     long long claimedHeight = msg.get("height")->n;
     string claimedTip = msg.get("tip")->s;
-    if (!readLineMsg(fd, buf, msg)) { close(fd); return false; }
-    auto* at = msg.get("type"); auto* am = msg.get("magic");
-    if (!at || at->s != "verack" || !am || am->s != NETWORK_MAGIC) {
-        close(fd); return false;
-    }
     vector<Block> cand; bool haveChain = false;
     bool sameTip = false;
     {
@@ -73,7 +71,7 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
             Json req; req.type = Json::OBJ;
             req.o["type"] = Json::str("get_blocks");
             req.o["from"] = Json::num(start); req.o["count"] = Json::num(200);
-            if (!sendAll(fd, req.dump() + "\n") || !readLineMsg(fd, buf, msg, 60)) break;
+            if (!conn.sendMsg(req.dump()) || conn.readMsg(msg, 60) != CT_MSG_OK) break;
             auto* rt = msg.get("type"); auto* bl = msg.get("blocks");
             auto* rf = msg.get("from");
             if (!rt || rt->s != "blocks" || !bl || bl->type != Json::ARR
@@ -98,8 +96,8 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
         haveChain = !bad && (long long)cand.size() == claimedHeight + 1
             && !cand.empty() && cand.back().hash == claimedTip;
     } else {
-        sendAll(fd, "{\"type\": \"get_chain\"}\n");
-        if (readLineMsg(fd, buf, msg, 60)) {
+        conn.sendMsg("{\"type\": \"get_chain\"}");
+        if (conn.readMsg(msg, 60) == CT_MSG_OK) {
             auto* bl = msg.get("blocks");
             if (bl) haveChain = chainFromJson(*bl, cand);
         }
@@ -110,8 +108,8 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
         changed = replaceChainLocked(cand);
         if (changed) tryOrphansLocked(host + ":" + to_string(port));
     }
-    sendAll(fd, "{\"type\": \"get_mempool\"}\n");
-    if (readLineMsg(fd, buf, msg, 60)) {
+    conn.sendMsg("{\"type\": \"get_mempool\"}");
+    if (conn.readMsg(msg, 60) == CT_MSG_OK) {
         auto* txs = msg.get("txs");
         if (txs && txs->type == Json::ARR && txs->a.size() <= 1000) {
             lock_guard<mutex> lock(g_mu);

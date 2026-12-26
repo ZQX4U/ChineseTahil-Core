@@ -2,6 +2,14 @@
 // Modul: Jaringan P2P 8334: handshake, relay, orphan, ban peer, handler pesan.
 // Kode dipindahkan apa adanya dari main.cpp (refactor struktur,
 // tanpa perubahan konsensus/perilaku).
+//
+// Enkripsi P2P opsional "enc1": negosiasi lewat caps+epk pada pesan
+// version yang sudah ada; peer lama (tanpa enc1/epk sah, termasuk
+// wallet Android/iPhone lama) tetap dilayani teks biasa persis seperti
+// sebelumnya. Ini enkripsi oportunistik TANPA identitas node: kunci
+// ephemeral X25519 per koneksi, tanpa pinning/sertifikat, sehingga
+// melindungi dari penyadap pasif tetapi BUKAN dari MITM aktif yang
+// mengganti epk di tengah jalan. Jangan klaim terautentikasi.
 #include "mempool.h"
 #include "json.h"
 static bool sendAll(int fd, const string& data) {
@@ -73,7 +81,11 @@ static bool addPeer(const string& host, long long port) {
     g_peers.insert(ep);
     return true;
 }
-static Json versionMsg(int myPort) {
+// epkHex kosong = version teks biasa persis perilaku lama (tanpa caps
+// enc1, tanpa field epk). Initiator selalu menawarkan epk ephemeral;
+// responder hanya membalas epk bila initiator menawarkan enc1+epk sah
+// dan penurunan kunci berhasil (lihat handleP2P).
+static Json versionMsg(int myPort, const string& epkHex = "") {
     Json m; m.type = Json::OBJ;
     lock_guard<mutex> lock(g_mu);
     reloadLocked();
@@ -84,6 +96,10 @@ static Json versionMsg(int myPort) {
     m.o["port"] = Json::num(myPort);
     Json caps; caps.type = Json::ARR;
     caps.a = {Json::str("range"), Json::str("peers"), Json::str("orphan")};
+    if (!epkHex.empty()) {
+        caps.a.push_back(Json::str("enc1"));
+        m.o["epk"] = Json::str(epkHex);
+    }
     m.o["caps"] = caps;
     return m;
 }
@@ -119,8 +135,381 @@ static MsgStatus readLineMsgStatus(int fd, string& buf, Json& out,
     out = Json();  // reset: parser menolak duplicate key pada objek bekas
     return (parseJson(line, out) && out.type == Json::OBJ) ? CT_MSG_OK : CT_MSG_BAD;
 }
-static bool readLineMsg(int fd, string& buf, Json& out, int deadlineSec = 10) {
-    return readLineMsgStatus(fd, buf, out, deadlineSec) == CT_MSG_OK;
+// ---- Enkripsi P2P opsional enc1 (lihat catatan batas di kepala file) ----
+// Skema: X25519 ephemeral (OpenSSL EVP) -> HKDF-SHA256 (RFC 5869, di
+// atas hmacSha256 yang sudah ada di transaction_sign.h) -> dua kunci AES-256-GCM terpisah per arah
+// (initiator->responder dan responder->initiator). Salt dan info HKDF
+// mengikat magic CTAHIL dan kedua epk (urutan initiator, responder),
+// jadi kunci terikat transkrip negosiasi koneksi ini. Nonce GCM 12
+// byte = 4 byte nol || counter 64-bit big-endian per arah mulai 0;
+// AAD = "CTAHIL|i2r|" atau "CTAHIL|r2i|" || counter big-endian.
+// Frame sesudah handshake: satu baris JSON
+// {"type":"enc","n":counter,"ct":base64(ciphertext||tag16)} dengan
+// plaintext = JSON pesan lama persis. Counter wajib persis berurutan.
+static string b64Encode(const vector<uint8_t>& in) {
+    static const char* A =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    string out;
+    for (size_t i = 0; i < in.size(); i += 3) {
+        size_t rem = in.size() - i;
+        uint32_t v = (uint32_t)in[i] << 16;
+        if (rem > 1) v |= (uint32_t)in[i + 1] << 8;
+        if (rem > 2) v |= in[i + 2];
+        out += A[(v >> 18) & 63]; out += A[(v >> 12) & 63];
+        out += rem > 1 ? A[(v >> 6) & 63] : '=';
+        out += rem > 2 ? A[v & 63] : '=';
+    }
+    return out;
+}
+static bool b64DecodeStrict(const string& s, vector<uint8_t>& out) {
+    out.clear();
+    if (s.empty() || s.size() % 4) return false;
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    size_t pad = 0;
+    if (s.back() == '=') pad++;
+    if (s.size() >= 2 && s[s.size() - 2] == '=') pad++;
+    for (size_t i = 0; i < s.size(); i += 4) {
+        int v[4];
+        for (int k = 0; k < 4; k++) {
+            char c = s[i + k];
+            if (c == '=') {
+                if (i + 4 != s.size() || k < 2) return false;
+                v[k] = 0;
+            } else {
+                v[k] = val(c);
+                if (v[k] < 0) return false;
+            }
+        }
+        uint32_t x = ((uint32_t)v[0] << 18) | ((uint32_t)v[1] << 12)
+                   | ((uint32_t)v[2] << 6) | (uint32_t)v[3];
+        out.push_back((uint8_t)(x >> 16));
+        out.push_back((uint8_t)(x >> 8));
+        out.push_back((uint8_t)x);
+    }
+    out.resize(out.size() - pad);
+    // kanonik saja: bit sisa pada karakter terakhir wajib nol
+    return b64Encode(out) == s;
+}
+static bool hkdfSha256(const vector<uint8_t>& ikm,
+                       const vector<uint8_t>& salt,
+                       const vector<uint8_t>& info, size_t len,
+                       vector<uint8_t>& out) {
+    if (len == 0 || len > 255 * 32) return false;
+    vector<uint8_t> prk = hmacSha256(
+        salt.empty() ? vector<uint8_t>(32, 0) : salt, ikm);
+    out.clear();
+    vector<uint8_t> t;
+    for (uint8_t i = 1; out.size() < len; i++) {
+        vector<uint8_t> msg = t;
+        msg.insert(msg.end(), info.begin(), info.end());
+        msg.push_back(i);
+        t = hmacSha256(prk, msg);
+        out.insert(out.end(), t.begin(), t.end());
+    }
+    out.resize(len);
+    OPENSSL_cleanse(prk.data(), prk.size());
+    return true;
+}
+struct EphemeralKey {
+    EVP_PKEY* pkey = nullptr;
+    vector<uint8_t> pub;  // 32 byte X25519
+    EphemeralKey() = default;
+    EphemeralKey(const EphemeralKey&) = delete;
+    EphemeralKey& operator=(const EphemeralKey&) = delete;
+    ~EphemeralKey() { EVP_PKEY_free(pkey); }
+    string pubHex() const { return hexOf(pub); }  // hex huruf kecil 64
+    static bool generate(EphemeralKey& out) {
+        EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_X25519, nullptr);
+        if (!ctx) return false;
+        EVP_PKEY* k = nullptr;
+        bool ok = EVP_PKEY_keygen_init(ctx) > 0
+               && EVP_PKEY_keygen(ctx, &k) > 0 && k;
+        EVP_PKEY_CTX_free(ctx);
+        if (!ok) { EVP_PKEY_free(k); return false; }
+        vector<uint8_t> pub(32);
+        size_t len = pub.size();
+        if (EVP_PKEY_get_raw_public_key(k, pub.data(), &len) != 1
+            || len != 32) {
+            EVP_PKEY_free(k); return false;
+        }
+        EVP_PKEY_free(out.pkey);
+        out.pkey = k; out.pub = pub;
+        return true;
+    }
+};
+// Tawaran sah hanya bila caps memuat "enc1" DAN epk hex huruf kecil
+// persis 64 char. Selain itu (peer lama, epk rusak/huruf besar, caps
+// tanpa enc1) pemanggil WAJIB jatuh ke teks biasa, bukan memutus.
+static bool peerOffersEnc(const Json& version, vector<uint8_t>& epkOut) {
+    auto* caps = version.get("caps");
+    auto* epk = version.get("epk");
+    if (!caps || caps->type != Json::ARR || !epk || epk->type != Json::STR)
+        return false;
+    bool has = false;
+    for (auto& c : caps->a)
+        if (c.type == Json::STR && c.s == "enc1") has = true;
+    if (!has || !isLowerHex(epk->s, 64)) return false;
+    epkOut = unhex(epk->s);
+    return epkOut.size() == 32;
+}
+struct EncSession {
+    bool active = false;
+    bool initiator = false;
+    array<uint8_t, 32> sendKey{}, recvKey{};
+    uint64_t sendCtr = 0, recvCtr = 0;
+    EncSession() = default;
+    EncSession(const EncSession&) = delete;
+    EncSession& operator=(const EncSession&) = delete;
+    ~EncSession() {
+        OPENSSL_cleanse(sendKey.data(), sendKey.size());
+        OPENSSL_cleanse(recvKey.data(), recvKey.size());
+    }
+};
+// ECDH + HKDF. Gagal (termasuk epk titik orde rendah yang menghasilkan
+// shared secret nol) mengembalikan false dan out tetap tidak aktif,
+// sehingga pemanggil jatuh ke teks biasa sebelum mode disepakati.
+static bool deriveEncSession(const EphemeralKey& mine,
+                             const vector<uint8_t>& peerEpk,
+                             bool initiator, EncSession& out) {
+    if (!mine.pkey || mine.pub.size() != 32 || peerEpk.size() != 32)
+        return false;
+    EVP_PKEY* peer = EVP_PKEY_new_raw_public_key(
+        EVP_PKEY_X25519, nullptr, peerEpk.data(), peerEpk.size());
+    if (!peer) return false;
+    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new(mine.pkey, nullptr);
+    vector<uint8_t> shared(32);
+    size_t slen = shared.size();
+    bool ok = ctx && EVP_PKEY_derive_init(ctx) > 0
+           && EVP_PKEY_derive_set_peer(ctx, peer) > 0
+           && EVP_PKEY_derive(ctx, shared.data(), &slen) > 0 && slen == 32;
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(peer);
+    bool allZero = true;
+    for (uint8_t b : shared) if (b) allZero = false;
+    if (!ok || allZero) {
+        OPENSSL_cleanse(shared.data(), shared.size());
+        return false;
+    }
+    const vector<uint8_t>& initEpk = initiator ? mine.pub : peerEpk;
+    const vector<uint8_t>& respEpk = initiator ? peerEpk : mine.pub;
+    vector<uint8_t> saltIn(NETWORK_MAGIC, NETWORK_MAGIC + strlen(NETWORK_MAGIC));
+    saltIn.push_back(0);
+    saltIn.insert(saltIn.end(), initEpk.begin(), initEpk.end());
+    saltIn.insert(saltIn.end(), respEpk.begin(), respEpk.end());
+    vector<uint8_t> salt = sha256(saltIn);
+    auto infoFor = [&](const char* dir) {
+        string prefix = string(NETWORK_MAGIC) + " enc1 " + dir;
+        vector<uint8_t> info(prefix.begin(), prefix.end());
+        info.push_back(0);
+        info.insert(info.end(), initEpk.begin(), initEpk.end());
+        info.insert(info.end(), respEpk.begin(), respEpk.end());
+        return info;
+    };
+    vector<uint8_t> kI2R, kR2I;
+    ok = hkdfSha256(shared, salt, infoFor("initiator->responder"), 32, kI2R)
+      && hkdfSha256(shared, salt, infoFor("responder->initiator"), 32, kR2I);
+    OPENSSL_cleanse(shared.data(), shared.size());
+    if (!ok) return false;
+    const vector<uint8_t>& send = initiator ? kI2R : kR2I;
+    const vector<uint8_t>& recv = initiator ? kR2I : kI2R;
+    copy(send.begin(), send.end(), out.sendKey.begin());
+    copy(recv.begin(), recv.end(), out.recvKey.begin());
+    OPENSSL_cleanse(kI2R.data(), kI2R.size());
+    OPENSSL_cleanse(kR2I.data(), kR2I.size());
+    out.initiator = initiator;
+    out.sendCtr = 0; out.recvCtr = 0;
+    out.active = true;
+    return true;
+}
+static array<uint8_t, 12> encNonce(uint64_t ctr) {
+    array<uint8_t, 12> nonce{};
+    for (int i = 0; i < 8; i++)
+        nonce[4 + i] = (uint8_t)(ctr >> (56 - 8 * i));
+    return nonce;
+}
+static vector<uint8_t> encAad(bool initiatorToResponder, uint64_t ctr) {
+    string prefix = string(NETWORK_MAGIC)
+                  + (initiatorToResponder ? "|i2r|" : "|r2i|");
+    vector<uint8_t> aad(prefix.begin(), prefix.end());
+    for (int i = 0; i < 8; i++) aad.push_back((uint8_t)(ctr >> (56 - 8 * i)));
+    return aad;
+}
+static bool aesGcmEncrypt(const array<uint8_t, 32>& key,
+                          const array<uint8_t, 12>& nonce,
+                          const vector<uint8_t>& aad,
+                          const string& plaintext,
+                          vector<uint8_t>& ctTag) {
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return false;
+    vector<uint8_t> ct(plaintext.size());
+    array<uint8_t, 16> tag{};
+    int len = 0;
+    bool ok = EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr,
+                                 nullptr, nullptr) == 1
+        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN,
+                               (int)nonce.size(), nullptr) == 1
+        && EVP_EncryptInit_ex(ctx, nullptr, nullptr,
+                              key.data(), nonce.data()) == 1
+        && EVP_EncryptUpdate(ctx, nullptr, &len, aad.data(),
+                             (int)aad.size()) == 1;
+    if (ok && !plaintext.empty())
+        ok = EVP_EncryptUpdate(ctx, ct.data(), &len,
+                               (const uint8_t*)plaintext.data(),
+                               (int)plaintext.size()) == 1
+          && len == (int)plaintext.size();
+    if (ok)
+        ok = EVP_EncryptFinal_ex(ctx, ct.data() + ct.size(), &len) == 1
+          && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG,
+                                 (int)tag.size(), tag.data()) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) return false;
+    ctTag = ct;
+    ctTag.insert(ctTag.end(), tag.begin(), tag.end());
+    return true;
+}
+static bool aesGcmDecrypt(const array<uint8_t, 32>& key,
+                          const array<uint8_t, 12>& nonce,
+                          const vector<uint8_t>& aad,
+                          const vector<uint8_t>& ctTag,
+                          string& plaintext) {
+    if (ctTag.size() < 16) return false;
+    size_t ctLen = ctTag.size() - 16;
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return false;
+    vector<uint8_t> pt(ctLen);
+    int len = 0;
+    bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr,
+                                 nullptr, nullptr) == 1
+        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN,
+                               (int)nonce.size(), nullptr) == 1
+        && EVP_DecryptInit_ex(ctx, nullptr, nullptr,
+                              key.data(), nonce.data()) == 1
+        && EVP_DecryptUpdate(ctx, nullptr, &len, aad.data(),
+                             (int)aad.size()) == 1;
+    if (ok && ctLen)
+        ok = EVP_DecryptUpdate(ctx, pt.data(), &len, ctTag.data(),
+                               (int)ctLen) == 1 && len == (int)ctLen;
+    if (ok)
+        ok = EVP_CIPHER_CTX_ctrl(
+                 ctx, EVP_CTRL_GCM_SET_TAG, 16,
+                 const_cast<uint8_t*>(ctTag.data() + ctLen)) == 1
+          && EVP_DecryptFinal_ex(ctx, pt.data() + pt.size(), &len) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) return false;
+    plaintext.assign((const char*)pt.data(), pt.size());
+    return true;
+}
+static bool encEncryptFrame(EncSession& s, const string& plaintext,
+                            string& frame) {
+    if (!s.active || s.sendCtr > (uint64_t)INT64_MAX - 1) return false;
+    vector<uint8_t> ctTag;
+    if (!aesGcmEncrypt(s.sendKey, encNonce(s.sendCtr),
+                       encAad(s.initiator, s.sendCtr), plaintext, ctTag))
+        return false;
+    frame = "{\"type\":\"enc\",\"n\":" + to_string(s.sendCtr)
+          + ",\"ct\":\"" + b64Encode(ctTag) + "\"}";
+    s.sendCtr++;
+    return true;
+}
+// Counter salah/replay/lompat, tag/ciphertext rusak, base64 rusak,
+// atau bentuk frame menyimpang semuanya false; pemanggil memperlakukan
+// sebagai misbehavior (strike + putus), sama payload rusak.
+static bool encDecryptFrame(EncSession& s, const Json& frame,
+                            string& plaintext) {
+    if (!s.active || frame.type != Json::OBJ || frame.o.size() != 3)
+        return false;
+    auto* type = frame.get("type");
+    auto* n = frame.get("n");
+    auto* ct = frame.get("ct");
+    if (!type || type->type != Json::STR || type->s != "enc"
+        || !n || n->type != Json::NUM || n->n < 0
+        || (uint64_t)n->n != s.recvCtr
+        || !ct || ct->type != Json::STR)
+        return false;
+    vector<uint8_t> ctTag;
+    if (!b64DecodeStrict(ct->s, ctTag) || ctTag.size() < 16
+        || ctTag.size() - 16 > MAX_MSG)
+        return false;
+    if (!aesGcmDecrypt(s.recvKey, encNonce(s.recvCtr),
+                       encAad(!s.initiator, s.recvCtr), ctTag, plaintext))
+        return false;
+    s.recvCtr++;
+    return true;
+}
+// Abstraksi koneksi peer: send/read pesan seragam teks biasa atau
+// terenkripsi. Deadline anti-slowloris per pesan, batas MAX_MSG per
+// baris frame, rate limit/ban/orphan/relay/fork-choice di pemanggil
+// tidak berubah. Sesudah mode terenkripsi disepakati, pesan teks biasa
+// (type bukan "enc") ditolak sebagai CT_MSG_BAD.
+struct PeerConn {
+    int fd;
+    string buf;
+    EncSession enc;
+    explicit PeerConn(int f) : fd(f) {}
+    PeerConn(const PeerConn&) = delete;
+    PeerConn& operator=(const PeerConn&) = delete;
+    bool sendRawLine(const string& line) { return sendAll(fd, line + "\n"); }
+    bool sendMsg(const string& line) {
+        if (!enc.active) return sendRawLine(line);
+        // Frame terenkripsi wajib muat MAX_MSG (base64 mengembang
+        // plaintext); pesan yang tidak muat tidak dikirim dan counter
+        // tidak terpakai. Sinkron range 200 blok adalah jalur utama.
+        size_t b64Len = 4 * ((line.size() + 16 + 2) / 3);
+        size_t overhead = string("{\"type\":\"enc\",\"n\":,\"ct\":\"\"}").size()
+                        + to_string(enc.sendCtr).size();
+        if (line.size() > MAX_MSG || b64Len + overhead > MAX_MSG)
+            return false;
+        string frame;
+        if (!encEncryptFrame(enc, line, frame)) return false;
+        return sendRawLine(frame);
+    }
+    MsgStatus readRaw(Json& out, int deadlineSec = 10) {
+        return readLineMsgStatus(fd, buf, out, deadlineSec);
+    }
+    MsgStatus readMsg(Json& out, int deadlineSec = 10) {
+        Json raw;
+        MsgStatus ms = readRaw(raw, deadlineSec);
+        if (ms != CT_MSG_OK) return ms;
+        if (!enc.active) { out = raw; return CT_MSG_OK; }
+        string plaintext;
+        if (!encDecryptFrame(enc, raw, plaintext)) return CT_MSG_BAD;
+        out = Json();
+        return (parseJson(plaintext, out) && out.type == Json::OBJ)
+                   ? CT_MSG_OK : CT_MSG_BAD;
+    }
+};
+// Jabat tangan sisi initiator (syncFromPeer + broadcastMsg): kirim
+// version(+epk), baca version teks biasa peer, turunkan kunci bila
+// peer sepakat enc1+epk sah, lalu baca verack terenkripsi bila
+// sepakat / teks biasa bila tidak. Peer lama mengabaikan epk dan
+// membalas version+verack teks biasa; jalur itu persis perilaku lama.
+static bool initiatorHandshake(PeerConn& conn, int myPort,
+                               Json& peerVersion) {
+    EphemeralKey mine;
+    bool offered = EphemeralKey::generate(mine);
+    if (!conn.sendRawLine(
+            versionMsg(myPort, offered ? mine.pubHex() : "").dump()))
+        return false;
+    if (conn.readRaw(peerVersion) != CT_MSG_OK
+        || !validVersion(peerVersion))
+        return false;
+    vector<uint8_t> peerEpk;
+    if (offered && peerOffersEnc(peerVersion, peerEpk))
+        deriveEncSession(mine, peerEpk, true, conn.enc);
+    // derive gagal: enc tetap tidak aktif -> verack dibaca teks biasa.
+    Json ack;
+    if (conn.readMsg(ack) != CT_MSG_OK) return false;
+    auto* at = ack.get("type");
+    auto* am = ack.get("magic");
+    return at && at->type == Json::STR && at->s == "verack"
+        && am && am->type == Json::STR && am->s == NETWORK_MAGIC;
 }
 static bool seenRelay(const string& key) {
     lock_guard<mutex> lock(g_ban_mu);
@@ -153,15 +542,11 @@ static void broadcastMsg(const string& line, const string& excludeEndpoint) {
                 timeval tv{5, 0};
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-                if (::connect(fd, res->ai_addr, res->ai_addrlen) == 0
-                    && sendAll(fd, versionMsg(g_myP2pPort).dump() + "\n")) {
-                    string buf; Json m;
-                    if (readLineMsg(fd, buf, m) && validVersion(m)
-                        && readLineMsg(fd, buf, m)) {
-                        auto* at = m.get("type"); auto* am = m.get("magic");
-                        if (at && at->s == "verack" && am && am->s == NETWORK_MAGIC)
-                            sendAll(fd, line + "\n");
-                    }
+                if (::connect(fd, res->ai_addr, res->ai_addrlen) == 0) {
+                    PeerConn conn(fd);
+                    Json m;
+                    if (initiatorHandshake(conn, g_myP2pPort, m))
+                        conn.sendMsg(line);
                 }
                 close(fd);
             }
@@ -215,21 +600,35 @@ static void storeOrphanLocked(const Block& b) {
 static void handleP2P(int fd, const string& peerIp, int myPort) {
     timeval tv{10, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    string buf; Json msg;
-    if (!readLineMsg(fd, buf, msg) || !validVersion(msg)) {
+    PeerConn conn(fd);
+    Json msg;
+    if (conn.readRaw(msg) != CT_MSG_OK || !validVersion(msg)) {
         strikePeer(peerIp); close(fd); return;
     }
     string endpoint = peerIp;
     auto* pp = msg.get("port");
     if (pp && pp->type == Json::NUM && addPeer(peerIp, pp->n))
         endpoint = peerIp + ":" + to_string(pp->n);
-    sendAll(fd, versionMsg(myPort).dump() + "\n");
+    // Responder: sepakat enkripsi hanya bila initiator menawarkan
+    // enc1+epk sah dan penurunan kunci berhasil; selain itu version
+    // dan verack teks biasa persis perilaku lama (wallet lama aman).
+    // Bila sepakat, version memuat epk responder dan verack sudah
+    // terenkripsi (counter responder mulai 0).
+    string myEpkHex;
+    vector<uint8_t> peerEpk;
+    if (peerOffersEnc(msg, peerEpk)) {
+        EphemeralKey mine;
+        if (EphemeralKey::generate(mine)
+            && deriveEncSession(mine, peerEpk, false, conn.enc))
+            myEpkHex = mine.pubHex();
+    }
+    conn.sendRawLine(versionMsg(myPort, myEpkHex).dump());
     Json ack; ack.type = Json::OBJ;
     ack.o["type"] = Json::str("verack"); ack.o["magic"] = Json::str(NETWORK_MAGIC);
-    sendAll(fd, ack.dump() + "\n");
+    conn.sendMsg(ack.dump());
     while (true) {
         // deadline absolut 60 dtk per pesan P2P (handshake di atas 10 dtk)
-        MsgStatus ms = readLineMsgStatus(fd, buf, msg, 60);
+        MsgStatus ms = conn.readMsg(msg, 60);
         if (ms == CT_MSG_EOF) break;
         if (ms == CT_MSG_BAD) { strikePeer(peerIp); break; }  // payload rusak = misbehavior
         auto* type = msg.get("type");
@@ -350,7 +749,7 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
                 }
             }
         } else ok = false;  // tipe pesan asing
-        if (!reply.empty()) sendAll(fd, reply + "\n");
+        if (!reply.empty()) conn.sendMsg(reply);
         if (!ok) { strikePeer(peerIp); break; }
     }
     close(fd);

@@ -227,5 +227,184 @@ const txid=n=>n.toString(16).padStart(64,"0");
   "file:///etc/passwd","//evil.example","bukan url",""])
   assert.strictEqual(c.isSafeHttpsUrl(bad),false,bad);
 
+ // --- validateChainFull: rantai tes sah ditambang lokal di tes ini ---
+ // Pembangun rantai memakai SHA256d Node secara independen dari
+ // wallet-core, jadi kesepakatan keduanya adalah pemeriksaan silang.
+ // Genesis asli wajib; blok 1-10 difficulty 4, retarget di blok 11
+ // menurunkan ke 3 (jarak timestamp 200 detik), lalu tetap 3.
+ // Coinbase blok 1 matang di blok 101 dan dibelanjakan di sana.
+ const{createHash}=require("crypto");
+ const sha256dBuf=b=>createHash("sha256")
+  .update(createHash("sha256").update(b).digest()).digest();
+ const txidOf=tx=>sha256dBuf(Buffer.from(JSON.stringify(
+  tx.sender==="COINBASE"
+   ?{amount:tx.amount,nonce:tx.nonce,pubkey:tx.pubkey,
+     recipient:tx.recipient,sender:tx.sender,sig:tx.sig}
+   :{amount:tx.amount,fee:tx.fee,nonce:tx.nonce,pubkey:tx.pubkey,
+     recipient:tx.recipient,sender:tx.sender}))).toString("hex");
+ const merkleOf=txs=>{let layer=txs.map(t=>Buffer.from(t.txid,"hex"));
+  while(layer.length>1){
+   if(layer.length%2)layer.push(layer[layer.length-1]);
+   const next=[];
+   for(let i=0;i<layer.length;i+=2)
+    next.push(sha256dBuf(Buffer.concat([layer[i],layer[i+1]])));
+   layer=next;}
+  return layer[0].toString("hex");};
+ const headerOf=b=>'{"difficulty":'+b.difficulty+',"index":'+b.index
+  +',"merkle_root":"'+b.merkle_root+'","nonce":'+b.nonce
+  +',"prev_hash":"'+b.prev_hash+'","timestamp":'+b.timestamp+'}';
+ const hashOf=b=>sha256dBuf(Buffer.from(headerOf(b))).toString("hex");
+ const mineHeader=b=>{b.nonce=0;const target="0".repeat(b.difficulty);
+  while(true){b.hash=hashOf(b);
+   if(b.hash.startsWith(target))return b;b.nonce++;}};
+ const remine=b=>{for(const t of b.txs)t.txid=txidOf(t);
+  b.merkle_root=merkleOf(b.txs);return mineHeader(b);};
+ const coinbaseTx=(to,height,fees=0)=>({sender:"COINBASE",recipient:to,
+  amount:50000+fees,nonce:height,pubkey:"",sig:[]});
+ const GENESIS_TS=1735689600;
+ const genesisTx=coinbaseTx("CTGENESISBURNADDRESS00000000000000",0);
+ genesisTx.txid=txidOf(genesisTx);
+ const genesis={index:0,timestamp:GENESIS_TS,prev_hash:"0".repeat(64),
+  merkle_root:merkleOf([genesisTx]),nonce:31900,difficulty:4,
+  hash:"00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18",
+  txs:[genesisTx]};
+ assert.strictEqual(genesis.merkle_root,
+  "773270f853acde2b9d5bce2801ceb37420f73a6546bc2f35ef160abaf2858896");
+ assert.strictEqual(hashOf(genesis),genesis.hash,"hash genesis asli");
+ const other=await c.walletFromPriv(2n);
+ const spendTx=await c.makeTx(w,other.address,1000,0,1);
+ const fullChain=[genesis];
+ for(let h=1;h<=101;h++){
+  const txs=h===101?[coinbaseTx(w.address,h,1),{...spendTx}]
+   :[coinbaseTx(w.address,h)];
+  fullChain.push(remine({index:h,timestamp:GENESIS_TS+h*200,
+   prev_hash:fullChain[h-1].hash,merkle_root:"",nonce:0,
+   difficulty:h<=10?4:3,hash:"",txs}));}
+ assert.strictEqual(fullChain[10].difficulty,4);
+ assert.strictEqual(fullChain[11].difficulty,3,"retarget turun di blok 11");
+ assert.strictEqual(await c.validateChainFull([genesis]),true,"genesis saja");
+ assert.strictEqual(await c.validateChainFull(fullChain),true,"rantai sah");
+ assert.strictEqual(await c.validateChainFull(fullChain.slice(0,51)),true,
+  "awalan rantai sah");
+ const cloneChain=()=>structuredClone(fullChain);
+ const lastOf=chain=>chain[chain.length-1];
+ // hash rusak: awalan PoW tetap, isi hash diubah
+ let mutated=cloneChain();
+ lastOf(mutated).hash=lastOf(mutated).hash.slice(0,63)
+  +(lastOf(mutated).hash[63]==="0"?"1":"0");
+ assert.strictEqual(await c.validateChainFull(mutated),false,"hash rusak");
+ // PoW rusak: hash dihitung ulang dengan benar tetapi tanpa awalan nol
+ mutated=cloneChain();
+ {const b=lastOf(mutated);
+  do{b.nonce++;b.hash=hashOf(b);}while(b.hash.startsWith("000"));}
+ assert.strictEqual(await c.validateChainFull(mutated),false,"PoW rusak");
+ // prev_hash putus: blok ditambang ulang agar hash/PoW tetap sah
+ mutated=cloneChain();
+ lastOf(mutated).prev_hash="0".repeat(64);mineHeader(lastOf(mutated));
+ assert.strictEqual(await c.validateChainFull(mutated),false,"prev_hash putus");
+ // merkle salah: header ditambang ulang dengan merkle_root palsu
+ mutated=cloneChain();
+ lastOf(mutated).merkle_root=txidOf(coinbaseTx(other.address,101));
+ mineHeader(lastOf(mutated));
+ assert.strictEqual(await c.validateChainFull(mutated),false,"merkle salah");
+ // coinbase digelembungkan 1 li, ditambang ulang penuh
+ mutated=cloneChain();
+ lastOf(mutated).txs[0].amount+=1;remine(lastOf(mutated));
+ assert.strictEqual(await c.validateChainFull(mutated),false,
+  "coinbase digelembungkan");
+ // tanda tangan palsu: s digeser 1 (txid tidak memuat sig, jadi hanya
+ // verifikasi ECDSA yang dapat menolaknya)
+ mutated=cloneChain();
+ {const s=BigInt("0x"+lastOf(mutated).txs[1].sig[1])+1n;
+  lastOf(mutated).txs[1].sig[1]=s.toString(16).padStart(64,"0");}
+ assert.strictEqual(await c.validateChainFull(mutated),false,
+  "tanda tangan palsu");
+ // tanda tangan high-S (s diganti N-s) ditolak walau ECDSA sah
+ mutated=cloneChain();
+ {const N=0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+  const s=N-BigInt("0x"+lastOf(mutated).txs[1].sig[1]);
+  lastOf(mutated).txs[1].sig[1]=s.toString(16).padStart(64,"0");}
+ assert.strictEqual(await c.validateChainFull(mutated),false,"high-S");
+ // maturity dilanggar: hanya coinbase blok 1 (50.000 li) yang matang di
+ // blok 101, jadi belanja 50.000 + fee 1 melebihi saldo matang walau
+ // total coinbase belum matang jauh lebih besar
+ mutated=cloneChain();
+ lastOf(mutated).txs[1]=await c.makeTx(w,other.address,50000,0,1);
+ remine(lastOf(mutated));
+ assert.strictEqual(await c.validateChainFull(mutated),false,
+  "saldo matang tidak cukup");
+ // nonce melompat (1 sebelum 0) ditolak
+ mutated=cloneChain();
+ lastOf(mutated).txs[1]=await c.makeTx(w,other.address,1000,1,1);
+ remine(lastOf(mutated));
+ assert.strictEqual(await c.validateChainFull(mutated),false,"nonce melompat");
+ // difficulty menyimpang dari jadwal retarget, ditambang ulang
+ mutated=cloneChain();
+ lastOf(mutated).difficulty=2;mineHeader(lastOf(mutated));
+ assert.strictEqual(await c.validateChainFull(mutated),false,
+  "difficulty menyimpang");
+ // timestamp tidak melebihi median-time-past 11 blok
+ mutated=cloneChain();
+ lastOf(mutated).timestamp=mutated[95].timestamp;mineHeader(lastOf(mutated));
+ assert.strictEqual(await c.validateChainFull(mutated),false,
+  "median-time-past");
+ // timestamp terlalu jauh di masa depan (> sekarang + 7200)
+ mutated=cloneChain();
+ lastOf(mutated).timestamp=Math.floor(Date.now()/1000)+10000;
+ mineHeader(lastOf(mutated));
+ assert.strictEqual(await c.validateChainFull(mutated),false,
+  "timestamp masa depan");
+ // penerima coinbase bukan alamat sah, ditambang ulang penuh
+ mutated=cloneChain();
+ {let bad=w.address.slice(0,-1)+(w.address.endsWith("1")?"2":"1");
+  assert.strictEqual(await c.validAddress(bad),false);
+  lastOf(mutated).txs[0].recipient=bad;remine(lastOf(mutated));}
+ assert.strictEqual(await c.validateChainFull(mutated),false,
+  "penerima coinbase tidak sah");
+ // genesis palsu: nonce lain dengan PoW difficulty 4 yang sah tetap
+ // ditolak karena genesis harus persis
+ {const fake=structuredClone(genesis);fake.nonce=31901;
+  while(true){fake.hash=hashOf(fake);
+   if(fake.hash.startsWith("0000"))break;fake.nonce++;}
+  assert.notStrictEqual(fake.hash,genesis.hash);
+  assert.strictEqual(await c.validateChainFull([fake]),false,
+   "genesis palsu ber-PoW sah");}
+ // genesis dengan coinbase digelembungkan, ditambang ulang
+ {const fake=structuredClone(genesis);fake.txs[0].amount=50001;remine(fake);
+  assert.strictEqual(await c.validateChainFull([fake]),false,
+   "genesis coinbase digelembungkan");}
+ // bentuk rusak tidak melempar, hanya false
+ for(const bad of[null,undefined,42,"rantai",[],[null],[{}],
+  [{...genesis,txs:"bukan array"}],[{...genesis,extra:1}]])
+  assert.strictEqual(await c.validateChainFull(bad),false,
+   "bentuk rusak "+JSON.stringify(bad));
+ // nonce blok di atas 2^53 (seperti penambang kedua di rantai live,
+ // sekitar 10^18) wajib diterima dalam bentuk desimal persis, dan
+ // parseChainJson menjaga presisinya dari teks JSON node; JSON.parse
+ // biasa membulatkannya sehingga rantai yang sama ditolak
+ mutated=cloneChain();
+ {const b=lastOf(mutated);let n=1000000000000000000n;
+  while(true){b.nonce=n.toString();b.hash=hashOf(b);
+   if(b.hash.startsWith("000"))break;n++;}}
+ assert.strictEqual(await c.validateChainFull(mutated),true,
+  "nonce blok besar bentuk string desimal");
+ {const bigIntNonce=structuredClone(mutated);
+  lastOf(bigIntNonce).nonce=BigInt(lastOf(bigIntNonce).nonce);
+  assert.strictEqual(await c.validateChainFull(bigIntNonce),true,
+   "nonce blok besar bentuk BigInt");}
+ const nodeText=JSON.stringify({blocks:mutated})
+  .replace(/"nonce":"(\d{16,})"/g,'"nonce":$1');
+ const parsedBlocks=c.parseChainJson(nodeText);
+ assert.ok(Array.isArray(parsedBlocks),"parseChainJson mengembalikan blocks");
+ assert.strictEqual(typeof lastOf(parsedBlocks).nonce,"string");
+ assert.strictEqual(await c.validateChainFull(parsedBlocks),true,
+  "rantai nonce besar dari teks JSON node");
+ assert.strictEqual(
+  await c.validateChainFull(JSON.parse(nodeText).blocks),false,
+  "JSON.parse biasa membulatkan nonce besar");
+ for(const bad of[null,42,"bukan json","{}",'{"blocks":{}}','{"blocks":null}'])
+  assert.strictEqual(c.parseChainJson(bad),null,
+   "parseChainJson rusak "+JSON.stringify(bad));
+
  console.log("DESKTOP WALLET CORE OK");
 })().catch(e=>{console.error(e);process.exit(1);});

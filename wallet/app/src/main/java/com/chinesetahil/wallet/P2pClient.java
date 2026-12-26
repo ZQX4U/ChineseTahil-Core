@@ -13,10 +13,23 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.crypto.Cipher;
+import javax.crypto.KeyAgreement;
+import javax.crypto.Mac;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Client P2P ChineseTahil gaya Bitcoin: wallet menyambung langsung ke node
@@ -25,6 +38,18 @@ import java.util.Map;
  * Handshake: kirim version (magic CTAHIL, versi protokol, tinggi blok,
  * hash tip), terima version + verack peer. Sesudah itu get_chain/chain,
  * get_mempool/mempool, tx, ping/pong.
+ *
+ * Enkripsi opsional "enc1" persis node C++ (src/p2p.h): version
+ * menawarkan caps enc1 + epk X25519 ephemeral (hex kecil 64); bila
+ * peer membalas enc1+epk sah, kunci per arah diturunkan ECDH +
+ * HKDF-SHA256 dan semua frame sesudah version adalah
+ * {"type":"enc","n":counter,"ct":base64(ciphertext||tag16)}
+ * AES-256-GCM, counter wajib berurutan mulai 0. Peer lama (tanpa
+ * enc1/epk sah) dan HP lama tanpa X25519 JCA (Android &lt; 13)
+ * jatuh ke teks biasa persis perilaku lama. Ini enkripsi
+ * oportunistik tanpa identitas node: melindungi dari penyadap
+ * pasif, bukan MITM aktif yang mengganti epk. Kriptografi standar
+ * JCA (X25519/AES-GCM/HmacSHA256), bukan algoritma buatan sendiri.
  *
  * Kelas ini murni Java (tanpa Android) supaya bisa dites di desktop
  * melawan node P2P Python lokal. Parser JSON-nya ketat: duplicate key,
@@ -51,8 +76,13 @@ public class P2pClient implements AutoCloseable {
     private InputStream in;
     private OutputStream out;
     private byte[] pending = new byte[0];
+    private EncSession enc;  // null = teks biasa (peer/HP lama)
+    private boolean reachedPeer;  // version peer sudah terbaca
     public long peerHeight = -1;
     public String peerTip = null;
+
+    /** True bila sesi P2P ini terenkripsi enc1. */
+    public boolean encrypted() { return enc != null; }
 
     public P2pClient(String host, int port) {
         this.host = host;
@@ -66,27 +96,58 @@ public class P2pClient implements AutoCloseable {
     /** Sambung + handshake version/verack. Lempar IOException bila gagal/nakal. */
     public void connect(long myHeight, String myTip) throws IOException {
         try {
-            socket = new Socket();
-            socket.connect(new InetSocketAddress(host, port), 8000);
-            socket.setSoTimeout(READ_TIMEOUT_MS);
-            socket.setTcpNoDelay(true);
-            in = socket.getInputStream();
-            out = socket.getOutputStream();
-            // port 0: wallet tidak mendengarkan, jangan diiklankan sebagai peer
-            send("{\"type\":\"version\",\"magic\":\"" + MAGIC + "\",\"version\":"
-                    + PROTOCOL_VERSION + ",\"height\":" + myHeight
-                    + ",\"tip\":\"" + myTip + "\",\"port\":0}");
-            Map<String, Object> version = readMsg();
-            if (!validVersion(version)) throw new IOException("handshake peer tidak valid");
-            peerHeight = (Long) version.get("height");
-            peerTip = (String) version.get("tip");
-            Map<String, Object> verack = readMsg();
-            if (!"verack".equals(verack.get("type")) || !MAGIC.equals(verack.get("magic")))
-                throw new IOException("verack peer tidak valid");
+            doConnect(myHeight, myTip, true);
         } catch (IOException | RuntimeException e) {
+            boolean retryPlain = reachedPeer;
             close();  // jangan tinggalkan socket terbuka bila handshake gagal
-            throw e;
+            // Peer terjangkau tetapi negosiasi enc1 gagal (mis. epk
+            // orde rendah / frame verack rusak): satu kali ulang teks
+            // biasa persis perilaku lama, jangan gagal sinkron total.
+            // Peer tidak terjangkau tidak diulang (timeout dobel).
+            if (!retryPlain) throw e;
+            try {
+                doConnect(myHeight, myTip, false);
+            } catch (IOException | RuntimeException e2) {
+                close();
+                throw e2;
+            }
         }
+    }
+
+    private void doConnect(long myHeight, String myTip, boolean offerEnc)
+            throws IOException {
+        reachedPeer = false;
+        enc = null;
+        socket = new Socket();
+        socket.connect(new InetSocketAddress(host, port), 8000);
+        socket.setSoTimeout(READ_TIMEOUT_MS);
+        socket.setTcpNoDelay(true);
+        in = socket.getInputStream();
+        out = socket.getOutputStream();
+        pending = new byte[0];
+        EncSession.Ephemeral mine = offerEnc ? EncSession.generate() : null;
+        // port 0: wallet tidak mendengarkan, jangan diiklankan sebagai peer
+        String versionJson = "{\"type\":\"version\",\"magic\":\"" + MAGIC
+                + "\",\"version\":" + PROTOCOL_VERSION + ",\"height\":" + myHeight
+                + ",\"tip\":\"" + myTip + "\",\"port\":0";
+        if (mine != null)
+            versionJson += ",\"caps\":[\"range\",\"peers\",\"orphan\",\"enc1\"]"
+                    + ",\"epk\":\"" + mine.pubHex() + "\"";
+        sendRaw(versionJson + "}");
+        Map<String, Object> version = readRawMsg();
+        if (!validVersion(version)) throw new IOException("handshake peer tidak valid");
+        reachedPeer = true;
+        peerHeight = (Long) version.get("height");
+        peerTip = (String) version.get("tip");
+        if (mine != null) {
+            byte[] peerEpk = EncSession.peerEpk(version);
+            if (peerEpk != null) enc = mine.derive(peerEpk, true);
+            // derive gagal: enc tetap null -> verack dibaca teks biasa,
+            // sama node C++ initiatorHandshake.
+        }
+        Map<String, Object> verack = readMsg();
+        if (!"verack".equals(verack.get("type")) || !MAGIC.equals(verack.get("magic")))
+            throw new IOException("verack peer tidak valid");
     }
 
     static boolean validVersion(Map<String, Object> msg) {
@@ -162,9 +223,14 @@ public class P2pClient implements AutoCloseable {
         return false;
     }
 
-    void send(String json) throws IOException {
+    void sendRaw(String json) throws IOException {
         out.write((json + "\n").getBytes(StandardCharsets.UTF_8));
         out.flush();
+    }
+
+    void send(String json) throws IOException {
+        if (enc == null) { sendRaw(json); return; }
+        sendRaw(enc.encryptFrame(json));
     }
 
     private static int indexOfNewline(byte[] b, int off, int len) {
@@ -183,6 +249,20 @@ public class P2pClient implements AutoCloseable {
     }
 
     Map<String, Object> readMsg() throws IOException {
+        Map<String, Object> raw = readRawMsg();
+        if (enc == null) return raw;
+        // Sesudah enc1 disepakati, frame teks biasa / counter salah /
+        // tag rusak semuanya ditolak (sama node C++ PeerConn::readMsg).
+        String plaintext = enc.decryptFrame(raw);
+        Object parsed = new Json(plaintext).parse();
+        if (!(parsed instanceof Map))
+            throw new IOException("pesan terenkripsi peer bukan objek");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> msg = (Map<String, Object>) parsed;
+        return msg;
+    }
+
+    Map<String, Object> readRawMsg() throws IOException {
         // Pindai hanya chunk yang baru datang. Versi lama menyalin dan
         // memindai ulang seluruh pesan tiap chunk 64 KB (toByteArray di
         // dalam loop), jadi pesan rantai besar biayanya kuadratik dan
@@ -226,7 +306,282 @@ public class P2pClient implements AutoCloseable {
 
     @Override
     public void close() {
+        if (enc != null) { enc.wipe(); enc = null; }
         try { if (socket != null) socket.close(); } catch (Exception ignored) {}
+    }
+
+    /**
+     * Sesi enc1 sisi initiator (wallet selalu initiator), format
+     * persis node C++ src/p2p.h: salt HKDF = SHA256("CTAHIL" || 0x00
+     * || epkInitiator || epkResponder), info = "CTAHIL enc1
+     * initiator->responder" / "responder->initiator" || 0x00 || kedua
+     * epk urutan yang sama, nonce GCM 4 byte nol || counter BE64,
+     * AAD "CTAHIL|i2r|"/"CTAHIL|r2i|" || counter BE64.
+     */
+    static final class EncSession {
+        private final byte[] sendKey;
+        private final byte[] recvKey;
+        private final boolean initiator;
+        private long sendCtr;
+        private long recvCtr;
+
+        private EncSession(byte[] sendKey, byte[] recvKey, boolean initiator) {
+            this.sendKey = sendKey;
+            this.recvKey = recvKey;
+            this.initiator = initiator;
+        }
+
+        void wipe() {
+            Arrays.fill(sendKey, (byte) 0);
+            Arrays.fill(recvKey, (byte) 0);
+        }
+
+        /** Kunci ephemeral X25519 satu koneksi; null bila JCA tidak
+         *  mendukung (Android lama) sehingga pemanggil teks biasa. */
+        static final class Ephemeral {
+            private final PrivateKey priv;
+            private final byte[] pub;  // 32 byte mentah
+
+            private Ephemeral(PrivateKey priv, byte[] pub) {
+                this.priv = priv;
+                this.pub = pub;
+            }
+
+            String pubHex() { return hexLower(pub); }
+
+            EncSession derive(byte[] peerEpk, boolean initiator) {
+                try {
+                    if (peerEpk == null || peerEpk.length != 32) return null;
+                    // SPKI X25519: awalan DER tetap + kunci mentah 32 byte
+                    byte[] spki = new byte[44];
+                    byte[] prefix = {0x30, 0x2a, 0x30, 0x05, 0x06, 0x03,
+                            0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00};
+                    System.arraycopy(prefix, 0, spki, 0, prefix.length);
+                    System.arraycopy(peerEpk, 0, spki, prefix.length, 32);
+                    PublicKey peer = KeyFactory.getInstance("X25519")
+                            .generatePublic(new X509EncodedKeySpec(spki));
+                    KeyAgreement ka = KeyAgreement.getInstance("X25519");
+                    ka.init(priv);
+                    ka.doPhase(peer, true);
+                    byte[] shared = ka.generateSecret();
+                    try {
+                        if (shared.length != 32) return null;
+                        boolean allZero = true;
+                        for (byte b : shared) if (b != 0) allZero = false;
+                        if (allZero) return null;  // titik orde rendah
+                        byte[] initEpk = initiator ? pub : peerEpk;
+                        byte[] respEpk = initiator ? peerEpk : pub;
+                        byte[] saltIn = concat(
+                                MAGIC.getBytes(StandardCharsets.UTF_8),
+                                new byte[1], initEpk, respEpk);
+                        byte[] salt = MessageDigest.getInstance("SHA-256")
+                                .digest(saltIn);
+                        byte[] kI2R = hkdfSha256(shared, salt, info(
+                                "initiator->responder", initEpk, respEpk));
+                        byte[] kR2I = hkdfSha256(shared, salt, info(
+                                "responder->initiator", initEpk, respEpk));
+                        return new EncSession(
+                                initiator ? kI2R : kR2I,
+                                initiator ? kR2I : kI2R, initiator);
+                    } finally {
+                        Arrays.fill(shared, (byte) 0);
+                    }
+                } catch (Exception e) {
+                    return null;
+                }
+            }
+
+            private static byte[] info(String dir, byte[] initEpk,
+                                       byte[] respEpk) {
+                return concat((MAGIC + " enc1 " + dir)
+                                .getBytes(StandardCharsets.UTF_8),
+                        new byte[1], initEpk, respEpk);
+            }
+        }
+
+        static Ephemeral generate() {
+            try {
+                KeyPair kp = KeyPairGenerator.getInstance("X25519")
+                        .generateKeyPair();
+                byte[] spki = kp.getPublic().getEncoded();
+                if (spki == null || spki.length != 44) return null;
+                byte[] pub = Arrays.copyOfRange(spki, 12, 44);
+                return new Ephemeral(kp.getPrivate(), pub);
+            } catch (Throwable e) {
+                // NoSuchAlgorithmException di Android < 13: teks biasa
+                return null;
+            }
+        }
+
+        /** epk peer sah hanya bila caps memuat enc1 dan epk hex
+         *  huruf kecil persis 64; selain itu null (teks biasa). */
+        static byte[] peerEpk(Map<String, Object> version) {
+            Object caps = version.get("caps");
+            Object epk = version.get("epk");
+            if (!(caps instanceof List) || !(epk instanceof String))
+                return null;
+            boolean has = false;
+            for (Object c : (List<?>) caps)
+                if ("enc1".equals(c)) has = true;
+            if (!has || !isLowerHex((String) epk, 64)) return null;
+            return unhex((String) epk);
+        }
+
+        String encryptFrame(String plaintext) throws IOException {
+            byte[] pt = plaintext.getBytes(StandardCharsets.UTF_8);
+            if (pt.length > MAX_MSG_BYTES || sendCtr < 0)
+                throw new IOException("pesan terlalu besar untuk frame enc");
+            byte[] ctTag;
+            try {
+                ctTag = aesGcm(Cipher.ENCRYPT_MODE, sendKey, sendCtr,
+                        initiator, pt);
+            } catch (Exception e) {
+                throw new IOException("enkripsi frame gagal", e);
+            }
+            String frame = "{\"type\":\"enc\",\"n\":" + sendCtr
+                    + ",\"ct\":\"" + b64Encode(ctTag) + "\"}";
+            if (frame.length() > MAX_MSG_BYTES)
+                throw new IOException("frame enc melebihi batas pesan");
+            sendCtr++;
+            return frame;
+        }
+
+        String decryptFrame(Map<String, Object> frame) throws IOException {
+            if (frame.size() != 3 || !"enc".equals(frame.get("type"))
+                    || !(frame.get("n") instanceof Long)
+                    || (Long) frame.get("n") != recvCtr
+                    || !(frame.get("ct") instanceof String))
+                throw new IOException("frame enc peer tidak valid");
+            byte[] ctTag = b64DecodeStrict((String) frame.get("ct"));
+            if (ctTag == null || ctTag.length < 16
+                    || ctTag.length - 16 > MAX_MSG_BYTES)
+                throw new IOException("frame enc peer tidak valid");
+            byte[] pt;
+            try {
+                pt = aesGcm(Cipher.DECRYPT_MODE, recvKey, recvCtr,
+                        !initiator, ctTag);
+            } catch (Exception e) {
+                throw new IOException("dekripsi frame peer gagal", e);
+            }
+            recvCtr++;
+            return new String(pt, StandardCharsets.UTF_8);
+        }
+
+        private static byte[] aesGcm(int mode, byte[] key, long ctr,
+                                     boolean initiatorToResponder,
+                                     byte[] input) throws Exception {
+            byte[] nonce = new byte[12];
+            byte[] ctrBe = new byte[8];
+            for (int i = 0; i < 8; i++) {
+                ctrBe[i] = (byte) (ctr >>> (56 - 8 * i));
+                nonce[4 + i] = ctrBe[i];
+            }
+            byte[] aad = concat((MAGIC + (initiatorToResponder
+                            ? "|i2r|" : "|r2i|"))
+                    .getBytes(StandardCharsets.UTF_8), ctrBe);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(mode, new SecretKeySpec(key, "AES"),
+                    new GCMParameterSpec(128, nonce));
+            cipher.updateAAD(aad);
+            return cipher.doFinal(input);
+        }
+
+        /** HKDF-SHA256 RFC 5869 di atas HmacSHA256 JCA. */
+        static byte[] hkdfSha256(byte[] ikm, byte[] salt, byte[] info)
+                throws Exception {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(
+                    salt.length == 0 ? new byte[32] : salt, "HmacSHA256"));
+            byte[] prk = mac.doFinal(ikm);
+            try {
+                byte[] out = new byte[32];
+                mac.init(new SecretKeySpec(prk, "HmacSHA256"));
+                mac.update(info);
+                mac.update((byte) 1);
+                System.arraycopy(mac.doFinal(), 0, out, 0, 32);
+                return out;
+            } finally {
+                Arrays.fill(prk, (byte) 0);
+            }
+        }
+
+        private static byte[] concat(byte[]... parts) {
+            int len = 0;
+            for (byte[] p : parts) len += p.length;
+            byte[] out = new byte[len];
+            int off = 0;
+            for (byte[] p : parts) {
+                System.arraycopy(p, 0, out, off, p.length);
+                off += p.length;
+            }
+            return out;
+        }
+
+        static String hexLower(byte[] data) {
+            StringBuilder sb = new StringBuilder(data.length * 2);
+            for (byte b : data)
+                sb.append(Character.forDigit((b >> 4) & 15, 16))
+                  .append(Character.forDigit(b & 15, 16));
+            return sb.toString();
+        }
+
+        static byte[] unhex(String s) {
+            byte[] out = new byte[s.length() / 2];
+            for (int i = 0; i < out.length; i++)
+                out[i] = (byte) Integer.parseInt(
+                        s.substring(2 * i, 2 * i + 2), 16);
+            return out;
+        }
+
+        // Base64 standar (RFC 4648) manual: java.util.Base64 baru
+        // ada Android API 26, wallet minSdk 24. Dekode ketat kanonik
+        // sama node C++ b64DecodeStrict.
+        private static final String B64 =
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                + "0123456789+/";
+
+        static String b64Encode(byte[] in) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < in.length; i += 3) {
+                int rem = in.length - i;
+                int v = (in[i] & 255) << 16;
+                if (rem > 1) v |= (in[i + 1] & 255) << 8;
+                if (rem > 2) v |= in[i + 2] & 255;
+                sb.append(B64.charAt((v >> 18) & 63));
+                sb.append(B64.charAt((v >> 12) & 63));
+                sb.append(rem > 1 ? B64.charAt((v >> 6) & 63) : '=');
+                sb.append(rem > 2 ? B64.charAt(v & 63) : '=');
+            }
+            return sb.toString();
+        }
+
+        static byte[] b64DecodeStrict(String s) {
+            if (s.isEmpty() || s.length() % 4 != 0) return null;
+            int pad = 0;
+            if (s.charAt(s.length() - 1) == '=') pad++;
+            if (s.length() >= 2 && s.charAt(s.length() - 2) == '=') pad++;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            for (int i = 0; i < s.length(); i += 4) {
+                int[] v = new int[4];
+                for (int k = 0; k < 4; k++) {
+                    char c = s.charAt(i + k);
+                    if (c == '=') {
+                        if (i + 4 != s.length() || k < 2) return null;
+                        v[k] = 0;
+                    } else {
+                        v[k] = B64.indexOf(c);
+                        if (v[k] < 0) return null;
+                    }
+                }
+                int x = (v[0] << 18) | (v[1] << 12) | (v[2] << 6) | v[3];
+                out.write((x >> 16) & 255);
+                out.write((x >> 8) & 255);
+                out.write(x & 255);
+            }
+            byte[] bytes = out.toByteArray();
+            bytes = Arrays.copyOf(bytes, bytes.length - pad);
+            return b64Encode(bytes).equals(s) ? bytes : null;
+        }
     }
 
     /** Parser JSON ketat: objek/array/string/integer/true/false/null saja. */

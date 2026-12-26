@@ -1,8 +1,7 @@
 # Keamanan ChineseTahil Core
 
 Dokumen ini merangkum langkah pengerasan keamanan dan risiko yang masih
-tersisa pada ChineseTahil Core, project yang dikembangkan oleh ZQ. Audit dan
-pengerasan kode dilaksanakan pada 24 Desember 2026. Blok genesis dan aturan
+tersisa pada ChineseTahil Core, project yang dikembangkan oleh ZQ. Pengerasan kode dilaksanakan secara bertahap sejak 24 Desember 2026. Blok genesis dan aturan
 ekonomi tidak berubah selama proses tersebut: hash genesis
 `00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18`,
 suplai maksimum 1.000.000 CT, imbalan blok awal 50 CT, dan pengurangan
@@ -16,7 +15,10 @@ imbalan separuh setiap 10.000 blok.
   1.000 transaksi dengan paling banyak 25 transaksi per pengirim, batas
   pesan antar-node 10 MB, dan batas isi permintaan API 256 KB.
 - Pemilihan rantai berdasarkan total kerja terbesar; reorganisasi yang
-  lebih dalam dari 100 blok ditolak.
+  lebih dalam dari 100 blok ditolak. Aturan yang sama berlaku untuk
+  rantai yang dimuat ulang dari berkas lokal: rantai disk dengan total
+  kerja yang sama tetapi berbeda ditolak, dan reorganisasi dari disk
+  yang lebih dalam dari 100 blok ditolak.
 - Cap waktu blok wajib melampaui median cap waktu 11 blok sebelumnya
   (median-time-past) dan tidak boleh lebih dari 2 jam di masa depan.
 - Penyesuaian tingkat kesulitan merupakan bagian dari aturan validasi dan
@@ -54,6 +56,24 @@ imbalan separuh setiap 10.000 blok.
   koneksi dan laju pesan per alamat IP, orphan pool terbatas, serta
   pemblokiran sementara bagi peer yang berulang kali mengirim data tidak
   valid.
+- Enkripsi antar-node bersifat opsional (`enc1`): kunci ephemeral X25519
+  dipertukarkan pada pesan `version`, kunci sesi per arah diturunkan
+  dengan HKDF-SHA256, dan pesan sesudah jabat tangan dienkripsi dengan
+  AES-256-GCM beserta penghitung berurutan untuk menolak pemutaran ulang
+  bingkai. Peer lama tanpa `enc1` tetap dilayani melalui jalur teks
+  biasa selama masa peralihan. Enkripsi ini belum memakai pinning
+  identitas node, sehingga sifatnya oportunistik: menghalangi penyadapan
+  pasif, tetapi penyerang aktif di tengah jaringan masih dapat
+  menelanjangi negosiasi enkripsi.
+- `GET /chain` mendukung parameter `offset` dan `limit` (1–500) untuk
+  mengambil rantai secara bertahap; tanpa parameter, perilaku lama
+  yang mengembalikan seluruh rantai dipertahankan.
+- CTWallet Desktop memverifikasi sendiri seluruh rantai yang diterima
+  melalui API HTTPS sebelum saldo dipercaya, termasuk blok genesis,
+  hash dan proof-of-work setiap blok, Merkle root, jadwal tingkat
+  kesulitan, tanda tangan, nonce, saldo, dan kematangan coinbase.
+  Verifikasi ini menjamin kesahihan rantai yang diterima, bukan bahwa
+  rantai tersebut adalah yang terpanjang di jaringan.
 
 ## Keputusan desain
 
@@ -93,105 +113,3 @@ layak digunakan sebagai jaringan berskala kecil dan sarana pembelajaran,
 tetapi tidak layak menyimpan nilai yang besar sebelum audit independen dan
 distribusi node yang nyata tercapai.
 
-## Riwayat audit
-
-Audit adversarial pada 24 Desember 2026 menemukan dan menutup sejumlah
-celah, antara lain penghentian validator akibat transaksi rusak, penyimpanan
-blok tidak valid dari mempool yang kedaluwarsa setelah reorganisasi,
-penghitungan ulang genesis yang dapat dimanfaatkan untuk menguras CPU,
-penerimaan kunci JSON duplikat dan nilai NaN, penyelundupan permintaan HTTP,
-penerimaan alamat tidak kanonik pada implementasi C++, ketiadaan pembatasan
-laju pada protokol antar-node, pengeluaran coinbase sebelum matang pada
-dompet, penerimaan rantai saingan tanpa pemeriksaan total kerja, serta
-kerentanan XSS pada penjelajah blok melalui kolom numerik dari node yang
-tidak tepercaya. Setelah perbaikan, pengujian Python, C++, dan vektor BIP39
-lulus, dan serangan langsung terhadap API ditolak tanpa menghentikan node.
-
-Audit lanjutan pada tanggal yang sama menambahkan sinkronisasi per batch
-200 blok, orphan pool, pemblokiran peer yang mengirim tanda tangan atau
-Proof of Work tidak valid, pembatasan penyebaran alamat peer, penghapusan
-duplikasi penerusan pesan, kedaluwarsa mempool 72 jam, batas ukuran blok
-256 KB, dan penerapan coinbase maturity 100 blok pada seluruh implementasi.
-
-## Audit checklist Gemini Helium + putaran ketiga (2026-12-24 malam)
-Tes baru `tests/test_gemini_checklist.py`, `tests/test_explorer.py`,
-`tests/test_api_cli.py`, dan `tests/shadow_node_test.py` dinaikkan ke
-501 blok: paritas Python/C++ (seluruh 502 blok identik, saldo 3 alamat,
-sinkron balik C++ ke Python), halving/suplai sampai era akhir
-(total 999.940 CT), maturity generik H+99 ditolak/H+100 diterima,
-reorg rollback nonce/saldo/maturity + mempool konflik, difficulty
-stress (batas persis retarget, clamp 3-8, osilasi), negatif/nol/
-overflow/replay, payload P2P rusak, genesis sama Python/golden/C++,
-explorer reorg (detail/tx yatim dibersihkan) dan XSS.
-Celah yang ditemukan dan ditutup di Python:
-- Timestamp sama dengan median-time-past diterima; spec mewajibkan
-  lebih besar dari median (seperti Bitcoin). C++ masih memakai `<`
-  saat audit ini ditulis dan wajib disamakan ke `<=` sebelum cutover,
-  kalau tidak blok timestamp=median diterima C++ tapi ditolak Python.
-- Reload rantai dari disk menerima fork equal-work berbeda dan reorg
-  lebih dalam dari 100 blok, melewati fork-choice P2P; sekarang disk
-  tunduk aturan yang sama, dan save proses basi tidak menimpa rantai
-  disk yang lebih berat/equal-divergen/ter-reorg dalam.
-- Addr gossip P2P menerima hostname/IP privat (node bisa diarahkan
-  menyambung layanan internal/SSRF); gossip sekarang hanya IP publik
-  literal, peer eksplisit/handshake lokal tetap boleh privat.
-- Balasan sinkron peer tidak dibatasi batch/total/tinggi klaim
-  (penelanan memori), blok/rantai invalid yang sama divalidasi ulang
-  berulang (bakar ECDSA), relay menyambung semua peer berurutan,
-  rate limit pesan umum memutus sinkron rantai besar; semuanya
-  dibatasi (batch 200, cache penolakan, fanout relay 8, bucket
-  sinkron terpisah, skip unduh bila tip sama).
-- Validator crash oleh struktur bersarang sangat dalam, perhitungan
-  reward berputar untuk tinggi raksasa, `_mempool_seen` tumbuh tanpa
-  batas, mempool antar-proses saling menimpa.
-- API di belakang Caddy melihat semua klien sebagai 127.0.0.1 sehingga
-  rate limit jadi global (satu penyerang mengunci semua pengguna);
-  sekarang IP asli dari X-Forwarded-For entri terakhir hanya bila peer
-  loopback. Ditambah header CSP/X-Frame-Options/Referrer-Policy,
-  ETag 304 untuk /chain, 405 untuk HEAD/TRACE/dll, batas 64 koneksi
-  bersamaan, dan CT_DATA_DIR untuk tes terisolasi.
-- CLI membuat wallet untuk perintah baca, menulis kunci privat sebelum
-  chmod 600, crash pada jumlah nan, dan selalu mencetak imbalan 50 CT;
-  sekarang wallet lazy + O_EXCL 600, jumlah Decimal persis per li,
-  imbalan aktual sesudah halving.
-- Explorer menampilkan detail/tx yatim sesudah reorg, reward era 5
-  salah (1,563 vs 1,562 CT core), dan crash pada bentuk data rusak;
-  sekarang detail terikat hash, tx dicari ulang per txid, saldo basi
-  ditandai, bentuk rantai divalidasi, reward floor seperti core.
-Sisa risiko jujur: 51%/eclipse selagi node dan penambang sedikit,
-satu VPS titik tunggal, ECDSA Python murni lambat (~200 ms/verify,
-timing side-channel), model akun dengan fee minimum 1 li dan tier
-mempool anti-spam, difficulty nol-hex kasar, validasi rantai O(n),
-/chain mengembalikan seluruh rantai (ETag membantu, pagination belum),
-belum audit manusia luar. Tidak ada klaim 100% aman.
-
-## Uji ketahanan lanjutan (lab lokal, 2026-12-25)
-`tests/test_resilience.py` dan `tests/test_features.py` menjalankan
-simulasi di lab terisolasi pada rantai uji, bukan jaringan hidup:
-serangan mayoritas work dan selfish mining (fork lebih berat memang
-mereorganisasi blok jujur; fork minoritas ditolak; batas reorganisasi
-tepat 100 blok diterima dan 101 ditolak), fuzz validator 1.500 mutasi
-dan parser JSON, eclipse/Sybil (diversitas peer, cap 256, fanout relay
-8), slowloris dan pesan raksasa P2P, RFC 6979 deterministik dan low-S,
-ekuivalensi perkalian skalar Jacobian terhadap affine, crash recovery,
-persistensi restart, skala 1.000 blok, serta seluruh fitur CLI/API/
-dispatch P2P dan paritas tiga bahasa explorer. Serangan yang tidak
-relevan untuk PoW model akun tanpa kontrak (MEV, flash loan,
-reentrancy) disaring keluar.
-Temuan putaran ini yang ditutup: berkas rantai korup sebelumnya dapat
-direset diam-diam ke genesis lalu ditimpa mining berikutnya; sekarang
-penyimpanan menolak menimpa berkas korup/tidak valid dan keadaan memori
-di-rollback. Parser JSON kini membatasi kedalaman nesting 64 tingkat,
-berkas sementara penulisan atomik unik dan anti-symlink, socket
-handshake yang gagal selalu ditutup, pencarian explorer untuk awalan
-hash/txid yang semua digit tidak lagi disangka nomor blok, dan ECDSA
-Python dipercepat dari sekitar 200 ms menjadi belasan ms per verifikasi
-tanpa mengubah hasil tanda tangan.
-Sisa risiko yang tidak dapat ditutup kode saja tetap sama: mayoritas
-daya komputasi dan eclipse/Sybil selama node dan penambang sedikit,
-satu server sebagai titik tunggal, ECDSA buatan sendiri yang tidak
-konstan-waktu, fee tetap bertingkat yang belum berupa pasar fee,
-kesulitan nol-heksadesimal yang
-kasar, validasi dan saldo O(n) terhadap panjang rantai, serta belum
-adanya audit independen. Simulasi membuktikan perilaku aturan, bukan
-keamanan jaringan yang sudah terdistribusi.

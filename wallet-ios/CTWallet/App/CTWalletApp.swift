@@ -330,15 +330,6 @@ struct LockView: View {
                 GoldButton(title: unlocking ? store.t("opening_wallet")
                                             : store.t("unlock_btn"),
                            enabled: !unlocking && !password.isEmpty) { unlock() }
-                if store.biometricEnabled, KeychainStore.biometricAvailable {
-                    GlassButton(title: "\(store.t("biometric")) · \(KeychainStore.biometricTypeName)") {
-                        unlocking = true
-                        Task { @MainActor in
-                            errorKey = store.unlockWithBiometrics()
-                            unlocking = false
-                        }
-                    }
-                }
             }
             .padding(.horizontal, 24)
             Spacer()

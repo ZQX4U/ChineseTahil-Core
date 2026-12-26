@@ -122,6 +122,11 @@ static TxResult addTxReasonLocked(const Tx& tx, bool persist = true,
 static bool addTxLocked(const Tx& tx) { return addTxReasonLocked(tx) == TX_OK; }
 // Ambil rantai+mempool terbaru dari disk bila proses lain (miner/send)
 // mengubahnya; file korup/lebih ringan tidak menimpa state di memori.
+// Fork-choice disk SAMA dengan P2P (replaceChainLocked): work harus
+// strictly greater (fork equal-work berbeda ditolak, tidak menggeser
+// rantai lokal) dan reorg lebih dalam dari 100 blok ditolak; ekstensi
+// prefix yang sama (blok baru miner lokal) tetap diterima karena
+// depth 0 dan work-nya lebih besar.
 static void reloadLocked() {
     if (stampOf(chainPath()) == g_chainStamp
         && stampOf(mempoolPath()) == g_mempoolStamp) return;
@@ -135,8 +140,9 @@ static void reloadLocked() {
             size_t common = 0;
             while (common < g_chain.size() && common < disk.size()
                    && g_chain[common] == disk[common]) common++;
-            if (chainWork(disk) >= chainWork(g_chain) && validateChain(disk, common)
-                && (disk.back().hash != g_chain.back().hash || disk.size() != g_chain.size())) {
+            if (g_chain.size() - common <= 100
+                && chainWork(disk) > chainWork(g_chain)
+                && validateChain(disk, common)) {
                 g_chain = disk; adopted = true;
             }
         }

@@ -210,4 +210,67 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(AddressBook.parse(AddressBook.serialize(list),
                                          max: AddressBook.maxContacts), list)
     }
+    func testEnc1PeerEpk() throws {
+        // Sah hanya caps enc1 + epk hex huruf kecil 64; selain itu
+        // nil sehingga wallet jatuh ke teks biasa (node lama).
+        let good = try StrictJSON.parse(
+            "{\"caps\":[\"range\",\"enc1\"],\"epk\":\""
+            + String(repeating: "a", count: 64) + "\"}")
+        XCTAssertEqual(Enc1.peerEpk(version: good)?.count, 32)
+        for bad in [
+            "{\"caps\":[\"range\"],\"epk\":\""
+                + String(repeating: "a", count: 64) + "\"}",
+            "{\"caps\":[\"enc1\"],\"epk\":\""
+                + String(repeating: "A", count: 64) + "\"}",
+            "{\"caps\":[\"enc1\"],\"epk\":\"abc\"}",
+            "{\"caps\":[\"enc1\"]}",
+        ] {
+            XCTAssertNil(Enc1.peerEpk(
+                version: try StrictJSON.parse(bad)), bad)
+        }
+    }
+    #if canImport(CryptoKit)
+    func testEnc1RoundTripAndReject() throws {
+        let ea = try XCTUnwrap(Enc1.Ephemeral.generate())
+        let eb = try XCTUnwrap(Enc1.Ephemeral.generate())
+        XCTAssertEqual(ea.publicKeyHex.count, 64)
+        XCTAssertEqual(ea.publicKeyHex, ea.publicKeyHex.lowercased())
+        let initiator = try XCTUnwrap(
+            ea.derive(peerEpk: eb.publicKey, initiator: true))
+        let responder = try XCTUnwrap(
+            eb.derive(peerEpk: ea.publicKey, initiator: false))
+        let f0 = try XCTUnwrap(
+            initiator.encryptFrame("{\"type\":\"ping\"}"))
+        XCTAssertTrue(f0.hasPrefix("{\"type\":\"enc\",\"n\":0,\"ct\":\""))
+        XCTAssertEqual(
+            responder.decryptFrame(try StrictJSON.parse(f0)),
+            "{\"type\":\"ping\"}")
+        // Replay frame yang sama ditolak.
+        XCTAssertNil(responder.decryptFrame(try StrictJSON.parse(f0)))
+        let r0 = try XCTUnwrap(responder.encryptFrame(
+            "{\"type\":\"verack\",\"magic\":\"CTAHIL\"}"))
+        XCTAssertEqual(
+            initiator.decryptFrame(try StrictJSON.parse(r0)),
+            "{\"type\":\"verack\",\"magic\":\"CTAHIL\"}")
+        // Tamper ciphertext ditolak, frame sah tetap diterima.
+        let f1 = try XCTUnwrap(
+            initiator.encryptFrame("{\"type\":\"get_mempool\"}"))
+        var tampered = f1
+        let ctStart = try XCTUnwrap(
+            tampered.range(of: "\"ct\":\"")?.upperBound)
+        let first = tampered[ctStart]
+        tampered.replaceSubrange(
+            ctStart...ctStart, with: first == "A" ? "B" : "A")
+        XCTAssertNil(responder.decryptFrame(
+            try StrictJSON.parse(tampered)))
+        XCTAssertEqual(
+            responder.decryptFrame(try StrictJSON.parse(f1)),
+            "{\"type\":\"get_mempool\"}")
+        // Frame teks biasa sesudah enc ditolak; epk nol ditolak.
+        XCTAssertNil(responder.decryptFrame(
+            try StrictJSON.parse("{\"type\":\"ping\"}")))
+        XCTAssertNil(ea.derive(peerEpk: [UInt8](repeating: 0, count: 32),
+                               initiator: true))
+    }
+    #endif
 }

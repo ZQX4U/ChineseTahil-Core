@@ -332,9 +332,9 @@ function renderFeeSummary(){
   +esc(status)+'</div><div class="muted small" style="margin-top:4px;line-height:1.55">'
   +esc(t("feeNote"))+"</div>";}
 async function loadChain(){
- try{const data=JSON.parse(await fetchCapped(NODE+"/chain",{},67108864));
-  if(!validateChain(data.blocks))throw Error("rantai tidak valid");
-  chain=data.blocks;nodeState="ok";
+ try{const blocks=parseChainJson(await fetchCapped(NODE+"/chain",{},67108864));
+  if(!blocks||!await validateChainFull(blocks))throw Error("rantai tidak valid");
+  chain=blocks;nodeState="ok";
  }catch(e){chain=null;nodeState="bad";}
  renderStatus();render();fetchFee();}
 function renderStats(){
