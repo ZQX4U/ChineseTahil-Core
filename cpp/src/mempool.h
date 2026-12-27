@@ -6,6 +6,27 @@
 // ---- state node bersama (P2P 8334 + API HTTP 8333 localhost) ----
 static mutex g_mu;
 static vector<Block> g_chain;
+// Snapshot rantai tak berubah untuk pembaca: diambil di bawah g_mu
+// dalam O(1), serialisasi/perhitungan O(rantai) berjalan di luar
+// mutex. Diperbarui setiap g_chain diganti (commit/reload/start).
+static shared_ptr<const vector<Block>> g_chainSnap;
+// Cache serialisasi array blok + ringkasan, kunci tip+ukuran rantai:
+// polling penjelajah/situs tidak lagi membangun JSON seluruh rantai
+// di bawah mutex pada setiap permintaan.
+static shared_ptr<const string> g_blocksJsonCache, g_summaryJsonCache;
+static string g_cacheTip;
+static size_t g_cacheSize = 0;
+static void refreshChainSnapLocked() {
+    g_chainSnap = make_shared<const vector<Block>>(g_chain);
+    g_blocksJsonCache.reset();
+    g_summaryJsonCache.reset();
+    g_cacheTip.clear();
+    g_cacheSize = 0;
+}
+static shared_ptr<const vector<Block>> chainSnapLocked() {
+    if (!g_chainSnap) refreshChainSnapLocked();
+    return g_chainSnap;
+}
 static vector<Tx> g_mempool;
 static map<string, long long> g_mempoolSeen;  // txid -> waktu pertama terlihat
 static FileStamp g_chainStamp, g_mempoolStamp;
@@ -16,6 +37,7 @@ enum TxResult { TX_OK, TX_REJECT, TX_SIG };
 static void broadcastTx(const Tx& tx, const string& excludeEndpoint);
 static void broadcastBlock(const Block& b, const string& excludeEndpoint);
 static bool replaceChainLocked(const vector<Block>& cand);
+static void reloadLocked();
 static void tryOrphansLocked(const string& excludeEndpoint);
 
 // State pending: saldo matang di blok berikutnya + efek mempool berurutan
@@ -58,6 +80,13 @@ static void pruneExpiredLocked() {
 }
 // Buang tx mempool yang jadi invalid (termasuk/sesudah reorg), tulis ulang file
 static void pruneMempoolLocked() {
+    if (g_mempool.empty()) {
+        // Hasil sama seperti pemindaian penuh (tetap kosong dan berkas
+        // ditulis ulang), tanpa memindai seluruh rantai di bawah lock.
+        writeMempoolFile(g_mempool);
+        g_mempoolStamp = stampOf(mempoolPath());
+        return;
+    }
     set<string> included;
     for (auto& b : g_chain) for (auto& t : b.txs) included.insert(t.txid());
     map<string,long long> bal, nonces;
@@ -77,6 +106,16 @@ static void pruneMempoolLocked() {
     writeMempoolFile(g_mempool);
     g_mempoolStamp = stampOf(mempoolPath());
 }
+// Komit rantai yang sudah tervalidasi; pemanggil memegang g_mu.
+static bool commitChainLocked(const vector<Block>& cand) {
+    FileLock lock;
+    g_chain = cand;
+    refreshChainSnapLocked();
+    saveChain(g_chain);
+    g_chainStamp = stampOf(chainPath());
+    pruneMempoolLocked();  // rollback nonce/saldo/maturity: tx basi dibuang
+    return true;
+}
 static bool replaceChainLocked(const vector<Block>& cand) {
     if (cand.empty() || cand.size() > 1000000) return false;
     // Prefix bersama dari isi PERSIS sama, bukan cuma hash (hash tidak
@@ -87,12 +126,32 @@ static bool replaceChainLocked(const vector<Block>& cand) {
     if (g_chain.size() - common > 100) return false;  // reorg terlalu dalam
     if (chainWork(cand) <= chainWork(g_chain)) return false;  // fork choice: work terbesar
     if (!validateChain(cand, common)) return false;
-    FileLock lock;
-    g_chain = cand;
-    saveChain(g_chain);
-    g_chainStamp = stampOf(chainPath());
-    pruneMempoolLocked();  // rollback nonce/saldo/maturity: tx basi dibuang
-    return true;
+    return commitChainLocked(cand);
+}
+// Validasi kandidat di LUAR g_mu terhadap snapshot dasar, lalu komit
+// singkat di bawah lock. Bila rantai bergerak selama validasi, jatuh
+// ke jalur terkunci penuh agar fork-choice tetap persis.
+static bool replaceChainPrepared(const vector<Block>& cand,
+                                 const shared_ptr<const vector<Block>>& base) {
+    if (!base || cand.empty() || cand.size() > 1000000) return false;
+    size_t common = 0;
+    while (common < base->size() && common < cand.size()
+           && (*base)[common] == cand[common]) common++;
+    if (base->size() - common > 100) return false;
+    if (chainWork(cand) <= chainWork(*base)) return false;
+    if (!validateChain(cand, common)) return false;
+    lock_guard<mutex> lock(g_mu);
+    reloadLocked();
+    if (g_chain.size() == base->size() && !g_chain.empty()
+        && g_chain.back().hash == base->back().hash)
+        return commitChainLocked(cand);
+    return replaceChainLocked(cand);
+}
+// Snapshot rantai terbaru (reload disk dulu) untuk pembaca di luar lock.
+static shared_ptr<const vector<Block>> snapshotChain() {
+    lock_guard<mutex> lock(g_mu);
+    reloadLocked();
+    return chainSnapLocked();
 }
 static TxResult addTxReasonLocked(const Tx& tx, bool persist = true,
                                   bool applyFeePolicy = true) {
@@ -143,7 +202,7 @@ static void reloadLocked() {
             if (g_chain.size() - common <= 100
                 && chainWork(disk) > chainWork(g_chain)
                 && validateChain(disk, common)) {
-                g_chain = disk; adopted = true;
+                g_chain = disk; refreshChainSnapLocked(); adopted = true;
             }
         }
     }

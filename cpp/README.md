@@ -20,7 +20,10 @@ antarmuka baris perintah.
 
 ## Aturan konsensus
 
-Spesifikasi yang mengikat tercantum dalam `../docs/consensus-spec.md`.
+Spesifikasi yang mengikat tercantum dalam
+`../chinesetahil/docs/consensus-spec.md` dan nilai ujinya dalam
+`../chinesetahil/tests/golden_vectors.json`. Implementasi C++ dan Python
+wajib menghasilkan perilaku konsensus yang identik.
 
 - Suplai maksimum **1.000.000 CT**. Jadwal emisi menghasilkan total
   999.940 CT dan tidak pernah melampaui batas tersebut.
@@ -60,7 +63,9 @@ Spesifikasi yang mengikat tercantum dalam `../docs/consensus-spec.md`.
   10 MB, jumlah peer paling banyak 32, dan batas waktu koneksi 10 detik.
 - Blok genesis bersifat tetap: hash
   `00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18`,
-  nonce 31900, dan cap waktu 1735689600.
+  nonce 31900, dan cap waktu 1735689600. Nilai tersebut identik dengan
+  implementasi Python sehingga kedua implementasi dapat saling beroperasi
+  dan CTWallet dapat terhubung ke jaringan yang sama.
 
 ## Pembangunan
 
@@ -114,7 +119,14 @@ merupakan cara yang dianjurkan.
   terautentikasi. Frame terenkripsi tetap dibatasi 10 MB.
 - **Port 8333 — API HTTP.** Layanan untuk CTWallet dan penjelajah blok,
   hanya terikat pada `127.0.0.1` dan diterbitkan melalui HTTPS oleh reverse
-  proxy.
+  proxy. `GET /summary` mengembalikan ringkasan rantai (tinggi, tip,
+  kesulitan, total transaksi, dan jumlah beredar dalam li) untuk polling
+  situs dan penjelajah. `GET /chain` mendukung `offset`/`limit` untuk
+  halaman blok; tanpa parameter, seluruh rantai dikembalikan demi
+  kompatibilitas cadangan dan wallet lama, dengan serialisasi yang
+  di-cache per tip. Respons `get_chain` antar-node dibatasi 10 MB dan
+  tiga permintaan per menit per IP; rantai yang lebih besar wajib
+  disinkronkan per batch `get_blocks`.
 
     ./chinesetahild node
     ./chinesetahild node --peer <host:8334>
@@ -132,10 +144,6 @@ boleh dijalankan sebagai root.
     GET  /assets/ct-sycee.png -> logo penjelajah blok (PNG tertanam di binary)
     GET  /favicon.ico         -> logo yang sama (ikon tab browser)
     GET  /chain               -> {"blocks": [...], "height": N}
-    GET  /chain?offset=O&limit=L
-                              -> irisan blok (limit 1-500) beserta
-                                 total_blocks, offset, limit, returned,
-                                 dan next_offset
     GET  /balance/<alamat>    -> {"balance": <li>, "spendable": <li>,
                                   "immature": <li>, "maturity_blocks": 100,
                                   "height": N}
@@ -150,8 +158,24 @@ boleh dijalankan sebagai root.
 
     ./tests/run_tests.sh
 
-Pengujian berjalan secara lokal pada rantai uji, tanpa penambangan pada
-jaringan yang aktif.
+Pengujian mencakup pembangunan, unit inti (genesis dan golden vectors,
+jadwal imbalan dan suplai hingga era akhir, penyesuaian tingkat kesulitan,
+batas coinbase maturity, penolakan jumlah negatif, nol, dan melampaui batas,
+pemutaran ulang, tanda tangan high-S, reorganisasi beserta pemulihan nonce,
+saldo, dan kematangan coinbase), penambangan dan pengiriman melalui mempool,
+penolakan blok dan tanda tangan tidak valid, API HTTP, sinkronisasi dua node
+lokal, ketahanan parser dan API terhadap masukan tidak valid, persistensi
+dompet dan penambangan, penanganan berkas rusak, serta kesetaraan perilaku
+implementasi Python dan C++ pada rantai uji 520 blok, serta uji ketahanan
+(`tests/resilience_tests.py`: simulasi serangan mayoritas dan selfish
+mining, fuzzing parser dan validator, batas peer per subnet, slowloris,
+relay tiga node, node dan penambang yang berjalan bersamaan, pemulihan
+sesudah proses dimatikan paksa, dan beban konkurensi), serta enkripsi
+P2P opsional `enc1` (`tests/enc_p2p_tests.py`: sinkron dua node
+terenkripsi dibuktikan lewat proxy pencatat, fallback teks biasa untuk
+klien lama dan `epk` rusak, fork/reorg lewat koneksi terenkripsi, dan
+penolakan frame rusak/replay). Seluruh pengujian
+berjalan secara lokal tanpa penambangan pada jaringan yang aktif.
 Untuk transaksi bernilai besar, tunggu paling sedikit 6 konfirmasi;
 peluang pembalikan turun tajam dengan jumlah konfirmasi, tetapi tidak
 pernah nol selama penyerang menguasai sebagian daya komputasi.

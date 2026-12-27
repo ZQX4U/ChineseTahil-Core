@@ -5,8 +5,11 @@
 #include "p2p.h"
 #include "json.h"
 static bool corsAllowed(const string& origin) {
+    // Origin "null" (file://, sandbox iframe, redirect) tidak
+    // dipercaya: siapa pun dapat mengirimnya. CTWallet Desktop
+    // mengakses API node lewat proses utama Electron, bukan CORS.
     static const set<string> allowed = {"https://node.zqx4u.biz.id",
-        "https://zqx4u.biz.id", "https://www.zqx4u.biz.id", "null"};
+        "https://zqx4u.biz.id", "https://www.zqx4u.biz.id"};
     if (allowed.count(origin)) return true;
     for (const char* scheme : {"http://", "https://"})
         for (const char* host : {"localhost", "127.0.0.1"}) {
@@ -321,71 +324,104 @@ static void handleConn(int fd, const string& peerIp) {
         return;
     }
     // bucket terpisah sama api.py: /chain 120, GET lain 300, POST 60
+    string payload;
+    bool havePayload = false;
     if (!rateOk(clientIp, method == "POST" ? 60 : path == "/chain" ? 120 : 300,
                 1, method == "POST" ? "api-post"
                    : path == "/chain" ? "api-chain" : "api-get")) {
         resp.o["ok"] = Json::boolean(false); code = 429;
-    } else {
+    } else if (isGet && path == "/chain") {
+        ChainPageRequest page;
+        if (!parseChainPageQuery(query, page)) {
+            resp.o["ok"] = Json::boolean(false); code = 400;
+        } else if (!page.paginated) {
+            // Seluruh rantai tetap tersedia demi kompatibilitas
+            // cadangan/wallet, tetapi serialisasinya di-cache per tip
+            // dan dibangun di luar mutex (lihat blocksJsonCached).
+            CachedChainJson cached = blocksJsonCached();
+            payload = "{\"blocks\": " + *cached.blocksJson
+                + ", \"height\": " + to_string(cached.height) + "}";
+            havePayload = true;
+        } else {
+            auto snap = snapshotChain();
+            resp = chainPageJson(*snap, page);
+        }
+    } else if (isGet && path == "/summary") {
+        payload = *summaryJsonCached();
+        havePayload = true;
+    } else if (isGet && path.rfind("/balance/", 0) == 0) {
+        string addr = path.substr(9);
+        if (!validAddress(addr)) { resp.o["ok"] = Json::boolean(false); code = 400; }
+        else {
+            shared_ptr<const vector<Block>> snap;
+            vector<Tx> mempool;
+            {
+                lock_guard<mutex> lock(g_mu);
+                reloadLocked();
+                snap = chainSnapLocked();
+                mempool = g_mempool;
+            }
+            long long height = snap->back().index;
+            AddrBalance bal = balanceOf(*snap, addr, height + 1);
+            long long spendable = bal.spendableChain;
+            for (auto& t : mempool)
+                if (t.sender == addr) spendable -= t.amount + t.fee;
+            resp.o["balance"] = Json::num(bal.total);
+            resp.o["spendable"] = Json::num(max(0LL, spendable));
+            resp.o["immature"] =
+                Json::num(max(0LL, bal.total - bal.spendableChain));
+            resp.o["maturity_blocks"] = Json::num(COINBASE_MATURITY);
+            resp.o["height"] = Json::num(height);
+        }
+    } else if (isGet && path == "/fee") {
         lock_guard<mutex> lock(g_mu);
         reloadLocked();
-        if (isGet && path == "/chain") {
-            ChainPageRequest page;
-            if (!parseChainPageQuery(query, page)) {
-                resp.o["ok"] = Json::boolean(false); code = 400;
-            } else if (!page.paginated) {
-                resp.o["blocks"] = chainToJson(g_chain);
-                resp.o["height"] = Json::num(g_chain.back().index);
-            } else resp = chainPageJson(g_chain, page);
-        } else if (isGet && path.rfind("/balance/", 0) == 0) {
-            string addr = path.substr(9);
-            if (!validAddress(addr)) { resp.o["ok"] = Json::boolean(false); code = 400; }
-            else {
-                long long total = balances(g_chain)[addr];
-                long long spendableChain =
-                    spendableBalances(g_chain, g_chain.back().index + 1)[addr];
-                long long spendable = spendableChain;
-                for (auto& t : g_mempool) if (t.sender == addr) spendable -= t.amount + t.fee;
-                resp.o["balance"] = Json::num(total);
-                resp.o["spendable"] = Json::num(max(0LL, spendable));
-                resp.o["immature"] = Json::num(max(0LL, total - spendableChain));
-                resp.o["maturity_blocks"] = Json::num(COINBASE_MATURITY);
-                resp.o["height"] = Json::num(g_chain.back().index);
+        resp.o["min_fee"] = Json::num(MIN_FEE);
+        resp.o["recommended_fee"] =
+            Json::num(recommendedFee((long long)g_mempool.size()));
+        resp.o["mempool"] = Json::num((long long)g_mempool.size());
+        Json tiers; tiers.type = Json::ARR;
+        for (auto& tier : FEE_TIERS) {
+            Json pair; pair.type = Json::ARR;
+            pair.a = {Json::num(tier[0]), Json::num(tier[1])};
+            tiers.a.push_back(pair);
+        }
+        resp.o["tiers"] = tiers;
+    } else if (isGet && (path == "/" || path == "/explorer")) {
+        lock_guard<mutex> lock(g_mu);
+        reloadLocked();
+        resp.o["service"] = Json::str("ChineseTahil");
+        resp.o["height"] = Json::num(g_chain.back().index);
+    } else if (method == "POST" && path == "/tx") {
+        Json j; Tx t;
+        bool parsed = parseJson(body, j) && txFromJson(j, t);
+        bool ok = false;
+        if (parsed) {
+            lock_guard<mutex> lock(g_mu);
+            reloadLocked();
+            ok = addTxReasonLocked(t) == TX_OK;
+        }
+        if (ok) broadcastTx(t, "");
+        resp.o["ok"] = Json::boolean(ok);
+    } else if (method == "POST" && path == "/block") {
+        Json j; Block b; bool ok = false;
+        if (parseJson(body, j) && blockFromJson(j, b)) {
+            auto snap = snapshotChain();
+            vector<Block> cand = *snap; cand.push_back(b);
+            ok = replaceChainPrepared(cand, snap);
+            if (ok) {
+                broadcastBlock(b, "");
+                lock_guard<mutex> lock(g_mu);
+                tryOrphansLocked("");
             }
-        } else if (isGet && path == "/fee") {
-            resp.o["min_fee"] = Json::num(MIN_FEE);
-            resp.o["recommended_fee"] =
-                Json::num(recommendedFee((long long)g_mempool.size()));
-            resp.o["mempool"] = Json::num((long long)g_mempool.size());
-            Json tiers; tiers.type = Json::ARR;
-            for (auto& tier : FEE_TIERS) {
-                Json pair; pair.type = Json::ARR;
-                pair.a = {Json::num(tier[0]), Json::num(tier[1])};
-                tiers.a.push_back(pair);
-            }
-            resp.o["tiers"] = tiers;
-        } else if (isGet && (path == "/" || path == "/explorer")) {
-            resp.o["service"] = Json::str("ChineseTahil");
-            resp.o["height"] = Json::num(g_chain.back().index);
-        } else if (method == "POST" && path == "/tx") {
-            Json j; Tx t;
-            bool ok = parseJson(body, j) && txFromJson(j, t)
-                && addTxReasonLocked(t) == TX_OK;
-            if (ok) broadcastTx(t, "");
-            resp.o["ok"] = Json::boolean(ok);
-        } else if (method == "POST" && path == "/block") {
-            Json j; Block b; bool ok = false;
-            if (parseJson(body, j) && blockFromJson(j, b)) {
-                vector<Block> cand = g_chain; cand.push_back(b);
-                ok = replaceChainLocked(cand);
-                if (ok) { broadcastBlock(b, ""); tryOrphansLocked(""); }
-            }
-            resp.o["ok"] = Json::boolean(ok);
-            resp.o["height"] = Json::num(g_chain.back().index);
-        } else if (!isGet && method != "POST") {
-            resp.o["ok"] = Json::boolean(false); code = 405;
-        } else { resp.o["ok"] = Json::boolean(false); code = 404; }
-    }
-    string payload = resp.dump();
+        }
+        resp.o["ok"] = Json::boolean(ok);
+        lock_guard<mutex> lock(g_mu);
+        resp.o["height"] = Json::num(g_chain.back().index);
+    } else if (!isGet && method != "POST") {
+        resp.o["ok"] = Json::boolean(false); code = 405;
+    } else { resp.o["ok"] = Json::boolean(false); code = 404; }
+    if (!havePayload) payload = resp.dump();
     ostringstream out;
     out << "HTTP/1.1 " << code
         << (code == 200 ? " OK" : code == 400 ? " Bad Request"

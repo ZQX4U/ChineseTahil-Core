@@ -204,6 +204,50 @@ static map<string, long long> spendableBalances(const vector<Block>& blocks, lon
     }
     return bal;
 }
+// Saldo satu alamat dalam satu lintasan tanpa membangun peta seluruh
+// alamat: total dan bagian coinbase yang sudah matang di spendableAt.
+struct AddrBalance { long long total = 0, spendableChain = 0; };
+static AddrBalance balanceOf(const vector<Block>& blocks,
+                             const string& addr, long long spendableAt) {
+    AddrBalance out;
+    for (auto& b : blocks) for (auto& t : b.txs) {
+        if (t.sender == addr && t.sender != "COINBASE") {
+            out.total -= t.amount + t.fee;
+            out.spendableChain -= t.amount + t.fee;
+        }
+        if (t.recipient == addr) {
+            out.total += t.amount;
+            if (t.sender != "COINBASE"
+                || b.index + COINBASE_MATURITY <= spendableAt)
+                out.spendableChain += t.amount;
+        }
+    }
+    return out;
+}
+// Ringkasan rantai untuk situs/penjelajah: statistik asli tanpa
+// mengirim seluruh rantai. circulatingLi sama rumus situs: coinbase
+// bukan alamat bakar dikurangi total fee (fee daur ulang, bukan emisi).
+struct ChainSummary {
+    long long height = -1, totalBlocks = 0, totalTxs = 0;
+    long long circulatingLi = 0; int difficulty = 0; string tip;
+};
+static ChainSummary computeChainSummary(const vector<Block>& blocks) {
+    ChainSummary out;
+    out.totalBlocks = (long long)blocks.size();
+    if (!blocks.empty()) {
+        out.height = blocks.back().index;
+        out.tip = blocks.back().hash;
+        out.difficulty = blocks.back().difficulty;
+    }
+    for (auto& b : blocks) for (auto& t : b.txs) {
+        out.totalTxs++;
+        if (t.sender == "COINBASE") {
+            if (t.recipient != "CTGENESISBURNADDRESS00000000000000")
+                out.circulatingLi += t.amount;
+        } else out.circulatingLi -= t.fee;
+    }
+    return out;
+}
 static bool validAddress(const string& addr) {
     if (addr.rfind("CT",0)!=0 || addr.size()>40) return false;
     static const string A="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";

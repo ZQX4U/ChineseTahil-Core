@@ -100,6 +100,8 @@ public enum ChainRules {
     public static let genesisTimestamp: Int64 = 1_735_689_600
     public static let genesisBurnAddress = "CTGENESISBURNADDRESS00000000000000"
     public static let maxTxPerBlock = 100
+    /// Batas ukuran blok konsensus (JSON kanonik), sama node C++.
+    public static let maxBlockBytes = 256 * 1024
     public static let maxReorg = 100
 
     public static func scheduledReward(height: Int) -> Int64 {
@@ -256,6 +258,34 @@ public enum ChainRules {
         return local.count - common
     }
 
+    /// Ukuran byte JSON kanonik blok utuh, persis
+    /// Block::canonicalSize node C++: kunci terurut, tanpa spasi,
+    /// tx memuat txid dan sig. Semua string ASCII tervalidasi.
+    public static func canonicalBlockSize(_ block: Block) -> Int {
+        var out = "{\"difficulty\":\(block.difficulty)"
+            + ",\"hash\":\"\(block.hash)\""
+            + ",\"index\":\(block.index)"
+            + ",\"merkle_root\":\"\(block.merkleRoot)\""
+            + ",\"nonce\":\(block.nonce)"
+            + ",\"prev_hash\":\"\(block.prevHash)\""
+            + ",\"timestamp\":\(block.timestamp),\"txs\":["
+        for (j, tx) in block.txs.enumerated() {
+            if j > 0 { out += "," }
+            out += "{\"amount\":\(tx.amountLi)"
+            if !tx.isCoinbase { out += ",\"fee\":\(tx.feeLi)" }
+            out += ",\"nonce\":\(tx.nonce)"
+                + ",\"pubkey\":\"\(tx.pubkey)\""
+                + ",\"recipient\":\"\(tx.recipient)\""
+                + ",\"sender\":\"\(tx.sender)\",\"sig\":["
+            if !tx.sigR.isEmpty {
+                out += "\"\(tx.sigR)\",\"\(tx.sigS)\""
+            }
+            out += "],\"txid\":\"\(tx.txid)\"}"
+        }
+        out += "]}"
+        return out.utf8.count
+    }
+
     /// Validasi konsensus penuh, termasuk fee dan maturity.
     public static func validate(blocks: [Block],
                                 now: Int64 = Int64(Date().timeIntervalSince1970)) -> Bool {
@@ -274,7 +304,7 @@ public enum ChainRules {
                 guard block.prevHash == blocks[i - 1].hash else { return false }
                 let previous = blocks[max(0, i - 11)..<i]
                     .map { $0.timestamp }.sorted()
-                guard block.timestamp >= previous[previous.count / 2]
+                guard block.timestamp > previous[previous.count / 2]
                 else { return false }
                 var expected = blocks[i - 1].difficulty
                 if i >= 11, i % 10 == 1 {
@@ -304,6 +334,8 @@ public enum ChainRules {
                 lots[address] = remaining
             }
             guard !block.txs.isEmpty, block.txs.count <= maxTxPerBlock
+            else { return false }
+            guard canonicalBlockSize(block) <= maxBlockBytes
             else { return false }
             var totalFees: Int64 = 0
             for (j, tx) in block.txs.enumerated() {

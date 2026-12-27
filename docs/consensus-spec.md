@@ -55,12 +55,15 @@ Project: ChineseTahil Core. Pembuat: ZQ. Dompet: CTWallet.
 - Merkle root dihitung dari ID transaksi. Lapisan dengan jumlah elemen
   ganjil menduplikat elemen terakhir, dan setiap pasangan di-hash dengan
   SHA256d.
-- Target waktu blok adalah 60 detik. Tingkat kesulitan disesuaikan setiap
-  10 blok: apabila 10 blok terakhir terbentuk lebih cepat dari separuh
-  target, tingkat kesulitan bertambah satu; apabila lebih lambat dari dua
-  kali target, tingkat kesulitan berkurang satu. Tingkat kesulitan dibatasi
-  pada rentang 3–8 digit nol heksadesimal, dan nilai yang dinyatakan dalam
-  blok wajib sama dengan hasil aturan ini.
+- Target waktu blok adalah 60 detik. Tingkat kesulitan disesuaikan pada
+  blok yang tingginya habis dibagi 10 ditambah satu (blok 11, 21, dan
+  seterusnya), berdasarkan selisih cap waktu blok terakhir dan blok
+  sembilan tingkat sebelumnya, yaitu sembilan interval dengan target
+  540 detik: apabila selisih itu kurang dari 270 detik, tingkat kesulitan
+  bertambah satu; apabila lebih dari 1080 detik, tingkat kesulitan
+  berkurang satu. Tingkat kesulitan dibatasi pada rentang 3–8 digit nol
+  heksadesimal, dan nilai yang dinyatakan dalam blok wajib sama dengan
+  hasil aturan ini.
 - Setiap blok memuat paling banyak 100 transaksi dan berukuran paling besar
   256 KB.
 - Cap waktu blok wajib melampaui median cap waktu 11 blok sebelumnya dan

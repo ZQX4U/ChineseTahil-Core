@@ -28,8 +28,8 @@
 #include "block.h"
 #include "transaction_sign.h"
 #include "chain.h"
-#include "json.h"
 #include "mempool.h"
+#include "json.h"
 #include "p2p.h"
 #include "http.h"
 #include "server.h"
@@ -48,7 +48,11 @@ int main(int argc, char** argv) {
         if (!loadWalletFile(w, true)) return 1;
         cout << "Alamat : " << w.address << "\n";
         cout << "Pubkey : " << hexOf(w.pub) << "\n";
-        cout << "Private key tersimpan di data/wallet.txt (0600), jangan dibagikan/dihapus.\n";
+        cout << "PERINGATAN: kunci privat CLI tersimpan polos di "
+                "data/wallet.txt (izin 0600). Siapa pun yang membaca "
+                "berkas itu menguasai koinnya. Cadangkan secara aman, "
+                "jangan dibagikan, dan jangan simpan saldo besar di "
+                "wallet CLI; gunakan CTWallet berkatasandi.\n";
         return 0;
     }
     if (cmd == "mine" || cmd == "miner") {

@@ -38,6 +38,8 @@ public final class ChainRules {
     public static final String GENESIS_HASH =
         "00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18";
     public static final long GENESIS_TS = 1735689600L;
+    /** Batas ukuran blok konsensus (JSON kanonik), sama node C++. */
+    public static final int MAX_BLOCK_BYTES = 256 * 1024;
 
     private ChainRules() {}
 
@@ -279,6 +281,48 @@ public final class ChainRules {
         return out.toString();
     }
 
+    /**
+     * Ukuran byte JSON kanonik blok utuh, persis Block::canonicalSize
+     * node C++: kunci terurut, tanpa spasi, tx memuat txid dan sig.
+     * Semua string di sini ASCII tervalidasi (alamat/hex), jadi
+     * panjang string sama dengan panjang byte.
+     */
+    public static int canonicalBlockSize(String[] b) {
+        StringBuilder out = new StringBuilder();
+        out.append("{\"difficulty\":").append(b[6])
+           .append(",\"hash\":\"").append(b[2])
+           .append("\",\"index\":").append(b[0])
+           .append(",\"merkle_root\":\"").append(merkle(b[4]))
+           .append("\",\"nonce\":").append(b[3])
+           .append(",\"prev_hash\":\"").append(b[1])
+           .append("\",\"timestamp\":").append(b[5])
+           .append(",\"txs\":[");
+        String[] txs = b[4].split(";", -1);
+        for (int j = 0; j < txs.length; j++) {
+            if (j > 0) out.append(",");
+            String[] f = txs[j].split("[:>]", -1);
+            out.append("{\"amount\":").append(f[2]);
+            if (!f[0].equals("COINBASE"))
+                out.append(",\"fee\":").append(f[3]);
+            out.append(",\"nonce\":").append(f[4])
+               .append(",\"pubkey\":\"").append(f[6])
+               .append("\",\"recipient\":\"").append(f[1])
+               .append("\",\"sender\":\"").append(f[0])
+               .append("\",\"sig\":[");
+            if (!f[5].isEmpty()) {
+                String[] sig = f[5].split(",", -1);
+                for (int k = 0; k < sig.length; k++) {
+                    if (k > 0) out.append(",");
+                    out.append("\"").append(sig[k]).append("\"");
+                }
+            }
+            out.append("],\"txid\":\"").append(txid(txs[j]))
+               .append("\"}");
+        }
+        out.append("]}");
+        return out.length();
+    }
+
     /** Validasi konsensus penuh rantai internal, termasuk fee. */
     public static boolean validate(List<String[]> blocks) {
         try {
@@ -301,7 +345,7 @@ public final class ChainRules {
                     for (int j = Math.max(0, i - 11); j < i; j++)
                         prev.add(Long.parseLong(blocks.get(j)[5]));
                     java.util.Collections.sort(prev);
-                    if (ts < prev.get(prev.size() / 2)) return false;
+                    if (ts <= prev.get(prev.size() / 2)) return false;
                     int expect;
                     if (i < 11 || i % 10 != 1) {
                         expect = Integer.parseInt(blocks.get(i - 1)[6]);
@@ -321,6 +365,7 @@ public final class ChainRules {
                 maturity.beginBlock(i);
                 String[] txs = b[4].split(";", -1);
                 if (txs.length < 1 || txs.length > 100) return false;
+                if (canonicalBlockSize(b) > MAX_BLOCK_BYTES) return false;
                 long totalFees = 0;
                 for (int j = 0; j < txs.length; j++) {
                     String[] f = txs[j].split("[:>]", -1);

@@ -104,9 +104,12 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
     }
     bool changed = false;
     if (haveChain) {
-        lock_guard<mutex> lock(g_mu);
-        changed = replaceChainLocked(cand);
-        if (changed) tryOrphansLocked(host + ":" + to_string(port));
+        auto snap = snapshotChain();
+        changed = replaceChainPrepared(cand, snap);
+        if (changed) {
+            lock_guard<mutex> lock(g_mu);
+            tryOrphansLocked(host + ":" + to_string(port));
+        }
     }
     conn.sendMsg("{\"type\": \"get_mempool\"}");
     if (conn.readMsg(msg, 60) == CT_MSG_OK) {
@@ -150,13 +153,17 @@ static void serveListener(int port, bool p2p) {
         char ipbuf[64] = {0};
         inet_ntop(AF_INET, &peer.sin_addr, ipbuf, sizeof(ipbuf));
         string ip = ipbuf;
-        if (peers >= 32 || (p2p && isBanned(ip))) { close(fd); continue; }
+        // Slot P2P global 64 (maks 4/IP di bawah): menghabiskan slot
+        // butuh banyak IP, bukan segelintir koneksi diam.
+        if (peers >= (p2p ? 64 : 32) || (p2p && isBanned(ip))) {
+            close(fd); continue;
+        }
         string connKey = (p2p ? "p2p:" : "api:") + ip;
         {
             lock_guard<mutex> lock(g_ban_mu);
             // API di belakang Caddy: semua klien tampak 127.0.0.1, cap
-            // per-IP 4 akan membatasi seluruh internet; cap global 32
-            // di atas tetap berlaku. P2P langsung tetap 4 per IP.
+            // per-IP 4 akan membatasi seluruh internet; cap global API
+            // 32 di atas tetap berlaku. P2P langsung tetap 4 per IP.
             if (g_conn_per_ip[connKey] >= (p2p ? 4 : 32)) { close(fd); continue; }
             g_conn_per_ip[connKey]++;
         }
@@ -187,6 +194,7 @@ static int runNode(int p2pPort, int apiPort, const string& peer) {
             return 1;
         }
         g_chain = disk;
+        refreshChainSnapLocked();
         g_chainStamp = stampOf(chainPath());
         g_mempoolStamp = stampOf(mempoolPath());
         for (auto& t : readMempoolFile()) addTxReasonLocked(t, false, false);

@@ -290,6 +290,11 @@ document.querySelectorAll("#langRow button").forEach(b=>b.onclick=()=>{
  lang=b.dataset.lang;localStorage.setItem("ct_lang",lang);
  $("authMsg").textContent="";$("sendMsg").textContent="";applyLang();});
 async function fetchCapped(url,options,maxBytes){
+ // Di Electron, API node lewat proses utama (Origin file:// "null"
+ // tidak dipercaya CORS). Di peramban biasa, sajikan dari localhost.
+ if(window.ctNode&&url.startsWith(NODE+"/")){
+  return window.ctNode.fetch(url.slice(NODE.length),
+   {...options,maxBytes});}
  const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),20000);
  try{const r=await fetch(url,{...options,signal:ctl.signal});
   if(!r.ok)throw Error("http "+r.status);

@@ -25,9 +25,10 @@ app.whenReady().then(async()=>{
   document.querySelector('[data-p="keamanan"]').click();
   $('password').value='kata-sandi-panjang-123';
   $('confirmPassword').value='kata-sandi-panjang-123';
+  $('ackPassword').checked=true;$('ackPassword').dispatchEvent(new Event('change'));
   $('authBtn').click();
   await new Promise(x=>setTimeout(x,2500));
-  r.seedWords=$('seedWords').textContent.trim().split(/\\s+/).length;
+  r.seedWords=$('seedWords').children.length;
   r.seedVisible=!$('seedBox').hidden;
   r.addr1=$('addr').textContent;
   $('seedSavedBtn').click();
@@ -64,10 +65,11 @@ app.whenReady().then(async()=>{
   $('seedBtn').click();
   $('password').value='kata-sandi-baru-456';
   $('confirmPassword').value='kata-sandi-baru-456';
+  $('ackPassword').checked=true;$('ackPassword').dispatchEvent(new Event('change'));
   $('seedInput').value='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
   $('doSeedBtn').click();
   await new Promise(x=>setTimeout(x,2500));
-  r.addrRestored=$('addr').textContent;
+  r.addrRestored=$('addr').textContent.split(' ').join('');
   r.fontStyle=getComputedStyle(document.body).fontStyle;
   r.vaultV=JSON.parse(localStorage.getItem('ct_vault')).v;
   r.vaultIter=JSON.parse(localStorage.getItem('ct_vault')).iter;
@@ -86,15 +88,18 @@ app.whenReady().then(async()=>{
  assert.strictEqual(res.vaultV,2);assert.strictEqual(res.vaultIter,600000);
  assert.ok(res.wrongMsg.length>0);
 
- // Fase 2: semua fitur dengan rantai tiruan + pemulihan dari data rusak.
+ // Fase 2: semua fitur dengan rantai fixture valid (genesis asli,
+ // PoW difficulty 4, coinbase blok 1 ke alamat abandon...about matang
+ // di tinggi 100) + pemulihan dari data rusak. Fixture diverifikasi
+ // validateChainFull=true; dibuat sekali, bukan data jaringan live.
+ await run('window.__ctFixtureBlocks='+JSON.stringify(
+  JSON.parse(require('fs').readFileSync(
+   require('path').join(__dirname,'test-chain-fixture.json'),'utf8')).blocks)+';true');
  const res2=await run(`(async()=>{
   const $=id=>document.getElementById(id);const r={};
   window.confirm=()=>true;window.alert=()=>{};
-  const addr=$('addr').textContent;
-  const txid=n=>n.toString(16).padStart(64,'0');
-  const blocks=Array.from({length:101},(_,i)=>({index:i,txs:[
-   {sender:'COINBASE',recipient:i===0?addr:'CT2Qew9628up4XwNAGWsP66GfaBhicW973g',
-    amount:50000,nonce:0,pubkey:'',sig:[],txid:txid(i+1)}]}));
+  const addr=$('addr').textContent.split(' ').join('');
+  const blocks=window.__ctFixtureBlocks;
   let sentTx=null;
   window.fetch=async(url,opts)=>{
    if(String(url).endsWith('/tx')){sentTx=JSON.parse(opts.body);
@@ -133,6 +138,9 @@ app.whenReady().then(async()=>{
   $('to').value='CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94';
   $('amount').value='1,5';
   $('sendBtn').click();
+  await new Promise(x=>setTimeout(x,800));
+  r.confirmShown=!$('confirmModal').hidden;
+  $('confirmYes').click();
   await new Promise(x=>setTimeout(x,1200));
   r.sentAmount=sentTx&&sentTx.amount;r.sentNonce=sentTx&&sentTx.nonce;
   r.sentLowS=sentTx&&BigInt('0x'+sentTx.sig[1])<=
@@ -151,7 +159,7 @@ app.whenReady().then(async()=>{
   r.showSeedWrongHidden=$('seedBox').hidden;
   $('password').value='kata-sandi-baru-456';$('showSeedBtn').click();
   await new Promise(x=>setTimeout(x,7000));
-  r.showSeedWords=$('seedWords').textContent.trim().split(/\\s+/).length;r.showSeedMsg=$('authMsg').textContent;r.showSeedHidden=$('seedBox').hidden;
+  r.showSeedWords=$('seedWords').children.length;r.showSeedMsg=$('authMsg').textContent;r.showSeedHidden=$('seedBox').hidden;
   $('seedSavedBtn').click();
   return r;})()`);
  console.log(JSON.stringify(res2,null,1));
@@ -163,6 +171,7 @@ app.whenReady().then(async()=>{
  assert.strictEqual(res2.contactsAfterDelete,0);
  assert.strictEqual(res2.watchRows,1);
  assert.strictEqual(res2.watchAfterDelete,0);
+ assert.strictEqual(res2.confirmShown,true);
  assert.strictEqual(res2.sentAmount,1500);
  assert.strictEqual(res2.sentNonce,0);
  assert.strictEqual(res2.sentLowS,true);
@@ -189,10 +198,11 @@ app.whenReady().then(async()=>{
   $('seedBtn').click();
   $('password').value='kata-sandi-pulih-789';
   $('confirmPassword').value='kata-sandi-pulih-789';
+  $('ackPassword').checked=true;$('ackPassword').dispatchEvent(new Event('change'));
   $('seedInput').value='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
   $('doSeedBtn').click();
   await new Promise(x=>setTimeout(x,2500));
-  r.recoveredAddr=$('addr').textContent;
+  r.recoveredAddr=$('addr').textContent.split(' ').join('');
   return r;})()`);
  console.log(JSON.stringify(res3,null,1));
  assert.ok(res3.navRendered.length>0);

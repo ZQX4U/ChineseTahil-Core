@@ -48,14 +48,28 @@ pkg update -y
 pkg install -y git clang openssl curl
 
 REPO_DIR="$HOME/ChineseTahil-Core"
+# Pin commit: script hanya membangun kode pada commit persis ini,
+# bukan branch bergerak. Perbarui pin ini pada commit terpisah sesudah
+# kode baru ter-push (script yang diunduh dari main menunjuk commit
+# kode terakhir yang sudah terverifikasi).
+PINNED_COMMIT="7409e561f2165ffd74009488ee93ab4cd36e8f81"
 
 if [ -d "$REPO_DIR/.git" ]; then
   echo "Memperbarui kode ChineseTahil..."
-  git -C "$REPO_DIR" pull --ff-only
+  git -C "$REPO_DIR" fetch origin
 else
   echo "Mengunduh kode ChineseTahil..."
   git clone https://github.com/ZQX4U/ChineseTahil-Core.git "$REPO_DIR"
 fi
+# Checkout terpisah (detached) pada commit terpin; perubahan lokal
+# yang belum ter-commit membuat langkah ini gagal dengan aman.
+git -C "$REPO_DIR" checkout --detach "$PINNED_COMMIT"
+HEAD_NOW="$(git -C "$REPO_DIR" rev-parse HEAD)"
+if [ "$HEAD_NOW" != "$PINNED_COMMIT" ]; then
+  echo "Verifikasi commit gagal: HEAD $HEAD_NOW, diharapkan $PINNED_COMMIT"
+  exit 1
+fi
+echo "Kode terverifikasi pada commit $PINNED_COMMIT"
 
 cd "$REPO_DIR/cpp"
 
@@ -97,7 +111,11 @@ for i in $(seq 1 60); do
   fi
   # JSON node menulis "height": 684 (ada spasi sesudah titik dua),
   # jadi pola harus mengizinkan spasi atau hasilnya selalu kosong.
-  H=$(curl -s --max-time 10 http://127.0.0.1:8333/chain | grep -o '"height": *[0-9]*' | head -1 | grep -o '[0-9]*$' || true)
+  # Ringkasan ringan; node lama tanpa /summary jatuh ke /chain.
+  H=$(curl -s --max-time 10 http://127.0.0.1:8333/summary | grep -o '"height": *[0-9]*' | head -1 | grep -o '[0-9]*$' || true)
+  if [ -z "${H:-}" ]; then
+    H=$(curl -s --max-time 10 http://127.0.0.1:8333/chain | grep -o '"height": *[0-9]*' | head -1 | grep -o '[0-9]*$' || true)
+  fi
   echo "Tinggi blok lokal: ${H:-0}"
   if [ "${H:-0}" -gt 0 ] 2>/dev/null; then break; fi
   sleep 5

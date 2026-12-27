@@ -31,6 +31,14 @@ static bool loadWalletFile(Wallet& w, bool create) {
     FileLock lock;
     ifstream in(walletPath());
     if (in) {
+        // Berkas lama yang izinnya longgar diketatkan ke 0600:
+        // isinya kunci privat polos untuk CLI lokal.
+        struct stat st;
+        if (stat(walletPath().c_str(), &st) == 0
+            && (st.st_mode & 0077) != 0) {
+            chmod(walletPath().c_str(), 0600);
+            cerr << "Izin data/wallet.txt diketatkan ke 0600.\n";
+        }
         string hex; in >> hex;
         if (!Wallet::validPrivHex(hex)) {
             cerr << "File wallet data/wallet.txt rusak\n";
@@ -44,6 +52,7 @@ static bool loadWalletFile(Wallet& w, bool create) {
         return false;
     }
     mkdir("data", 0700);
+    chmod("data", 0700);
     w = Wallet::generate();
     int fd = open(walletPath().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0) return loadWalletFile(w, false);  // balapan proses lain: pakai yang ada

@@ -174,12 +174,75 @@ static bool blockFromJson(const Json& j, Block& b){
     for(auto&tj:tx->a){ Tx t; if(!txFromJson(tj,t)) return false; b.txs.push_back(t); }
     return true;
 }
-static Json chainToJson(const vector<Block>& blocks){
-    Json arr; arr.type=Json::ARR; for(auto&b:blocks) arr.a.push_back(blockToJson(b)); return arr;
-}
 static bool chainFromJson(const Json& j, vector<Block>& blocks){
     if(j.type!=Json::ARR || j.a.empty() || j.a.size()>1000000) return false;
     blocks.clear();
     for(auto&bj:j.a){ Block b; if(!blockFromJson(bj,b)) return false; blocks.push_back(b); }
     return true;
+}
+// Array blok JSON terserialisasi, di-cache per tip+ukuran rantai dan
+// dibangun di luar g_mu dari snapshot. Polling GET /chain dan P2P
+// get_chain memakai string yang sama sampai tip berubah.
+struct CachedChainJson {
+    shared_ptr<const string> blocksJson;
+    long long height = -1;
+};
+static CachedChainJson blocksJsonCached() {
+    shared_ptr<const vector<Block>> snap;
+    {
+        lock_guard<mutex> lock(g_mu);
+        reloadLocked();
+        snap = chainSnapLocked();
+        if (g_blocksJsonCache && g_cacheSize == snap->size()
+            && !snap->empty() && g_cacheTip == snap->back().hash)
+            return {g_blocksJsonCache, snap->back().index};
+    }
+    string out = "[";
+    for (size_t i = 0; i < snap->size(); i++) {
+        if (i) out += ",";
+        out += blockToJson((*snap)[i]).dump();
+    }
+    out += "]";
+    auto built = make_shared<const string>(std::move(out));
+    {
+        lock_guard<mutex> lock(g_mu);
+        if (!snap->empty() && g_chain.size() == snap->size()
+            && g_chain.back().hash == snap->back().hash) {
+            g_blocksJsonCache = built;
+            g_cacheTip = snap->back().hash;
+            g_cacheSize = snap->size();
+        }
+    }
+    return {built, snap->empty() ? -1 : snap->back().index};
+}
+// Ringkasan rantai JSON terserialisasi dengan cache yang sama.
+static shared_ptr<const string> summaryJsonCached() {
+    shared_ptr<const vector<Block>> snap;
+    {
+        lock_guard<mutex> lock(g_mu);
+        reloadLocked();
+        snap = chainSnapLocked();
+        if (g_summaryJsonCache && g_cacheSize == snap->size()
+            && !snap->empty() && g_cacheTip == snap->back().hash)
+            return g_summaryJsonCache;
+    }
+    ChainSummary sum = computeChainSummary(*snap);
+    Json r; r.type = Json::OBJ;
+    r.o["circulating_li"] = Json::num(sum.circulatingLi);
+    r.o["difficulty"] = Json::num(sum.difficulty);
+    r.o["height"] = Json::num(sum.height);
+    r.o["tip"] = Json::str(sum.tip);
+    r.o["total_blocks"] = Json::num(sum.totalBlocks);
+    r.o["total_txs"] = Json::num(sum.totalTxs);
+    auto built = make_shared<const string>(r.dump());
+    {
+        lock_guard<mutex> lock(g_mu);
+        if (!snap->empty() && g_chain.size() == snap->size()
+            && g_chain.back().hash == snap->back().hash) {
+            g_summaryJsonCache = built;
+            g_cacheTip = snap->back().hash;
+            g_cacheSize = snap->size();
+        }
+    }
+    return built;
 }

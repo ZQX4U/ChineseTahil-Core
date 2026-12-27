@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <mutex>
+#include <memory>
 #include <set>
 #include <thread>
 #include <atomic>

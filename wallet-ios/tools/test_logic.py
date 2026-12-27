@@ -346,6 +346,15 @@ for needle in ["isLowerHex(pubkey, chars: 66)",
                "isLowerHex(tx.sigR, chars: 64)",
                "isLowerHex(tx.sigS, chars: 64)"]:
     check(needle in chain_rules, f"encoding kanonik {needle}")
+for needle in ["block.timestamp > previous[previous.count / 2]",
+               "maxBlockBytes = 256 * 1024",
+               "canonicalBlockSize(block) <= maxBlockBytes"]:
+    check(needle in chain_rules, f"aturan rantai {needle}")
+keychain = (ROOT / "CTWallet/App/KeychainStore.swift").read_text()
+check("SecItemUpdate" in keychain, "vault Keychain diperbarui atomik")
+save_segment = keychain.split("static func save")[1].split("static func load")[0]
+check("SecItemDelete" not in save_segment,
+      "simpan vault tidak menghapus item lama lebih dulu")
 # Tidak ada saldo/status dummy dan tidak ada mining di wallet.
 all_swift = "\n".join(p.read_text() for p in ROOT.rglob("*.swift"))
 for forbidden in ["32500", "33546", "mineBlock", "startMining",

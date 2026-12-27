@@ -16,7 +16,7 @@ Versi Bahasa Indonesia: [README.md](README.md)
 - Public seed node: `node.zqx4u.biz.id:8334` (peer-to-peer protocol).
 - Block explorer: https://node.zqx4u.biz.id
 - Website: https://zqx4u.biz.id
-- Wallets: CTWallet for Android 2.0.0 (`wallet/`), CTWallet Desktop
+- Wallets: CTWallet for Android 2.0.1 (`wallet/`), CTWallet Desktop
   (`wallet-desktop/`), and CTWallet for iPhone 1.0.0 source
   (`wallet-ios/`, built with Xcode on macOS). The wallets do not mine;
   the miner is a separate program.

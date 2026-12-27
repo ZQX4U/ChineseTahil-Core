@@ -567,17 +567,21 @@ static void broadcastBlock(const Block& b, const string& excludeEndpoint) {
     broadcastMsg(m.dump(), excludeEndpoint);
 }
 static void tryOrphansLocked(const string& excludeEndpoint) {
+    if (g_orphans.empty()) return;
+    set<string> knownHashes;
+    for (auto& x : g_chain) knownHashes.insert(x.hash);
     bool progress = true;
     while (progress) {
         progress = false;
         for (auto it = g_orphans.begin(); it != g_orphans.end();) {
             Block b = it->second;
-            bool known = false;
-            for (auto& x : g_chain) if (x.hash == b.hash) known = true;
-            if (known) { it = g_orphans.erase(it); continue; }
+            if (knownHashes.count(b.hash)) {
+                it = g_orphans.erase(it); continue;
+            }
             if (b.prevHash == g_chain.back().hash) {
                 vector<Block> cand = g_chain; cand.push_back(b);
                 if (replaceChainLocked(cand)) {
+                    knownHashes.insert(b.hash);
                     it = g_orphans.erase(it);
                     broadcastBlock(b, excludeEndpoint);
                     progress = true;
@@ -627,8 +631,9 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
     ack.o["type"] = Json::str("verack"); ack.o["magic"] = Json::str(NETWORK_MAGIC);
     conn.sendMsg(ack.dump());
     while (true) {
-        // deadline absolut 60 dtk per pesan P2P (handshake di atas 10 dtk)
-        MsgStatus ms = conn.readMsg(msg, 60);
+        // Deadline absolut 30 dtk per pesan P2P (handshake 10 dtk):
+        // koneksi sah bersifat singkat, slot tidak lama terikat peer diam.
+        MsgStatus ms = conn.readMsg(msg, 30);
         if (ms == CT_MSG_EOF) break;
         if (ms == CT_MSG_BAD) { strikePeer(peerIp); break; }  // payload rusak = misbehavior
         auto* type = msg.get("type");
@@ -638,7 +643,11 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
         // (chain/mempool besar) membayar lebih dari ping/tx biasa.
         bool rate;
         if (t == "get_blocks") rate = rateOk(peerIp, 600, 1, "p2p-sync");
-        else if (t == "get_chain" || t == "chain")
+        else if (t == "get_chain")
+            // Rantai penuh: maks 3x/menit/IP (wallet sah hanya meminta
+            // saat tip berubah, kira-kira sekali per blok).
+            rate = rateOk(peerIp, 60, 20, "p2p-chain");
+        else if (t == "chain")
             rate = rateOk(peerIp, 60, 10, "p2p");
         else if (t == "get_mempool" || t == "get_peers")
             rate = rateOk(peerIp, 60, 5, "p2p");
@@ -648,10 +657,19 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
                                 ? (int)txs->a.size() / 100 : 10);
             rate = rateOk(peerIp, 60, cost, "p2p");
         } else rate = rateOk(peerIp, 60, 1, "p2p");
+        bool ok = true; string reply;
+        if (!rate && t == "get_chain") {
+            // Batas laju bukan misbehavior (banyak wallet bisa berbagi
+            // satu IP NAT): balas error, jangan strike/ban peer sah.
+            Json r; r.type = Json::OBJ;
+            r.o["error"] = Json::str("rate_limited");
+            r.o["type"] = Json::str("error");
+            conn.sendMsg(r.dump());
+            continue;
+        }
         if (!rate) {
             strikePeer(peerIp); break;
         }
-        bool ok = true; string reply;
         if (t == "ping") {
             Json r; r.type = Json::OBJ; r.o["type"] = Json::str("pong");
             reply = r.dump();
@@ -660,18 +678,32 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
             if (!from || !count || from->type != Json::NUM || count->type != Json::NUM
                 || from->n < 0 || count->n < 1 || count->n > 200) ok = false;
             else {
-                lock_guard<mutex> lock(g_mu); reloadLocked();
+                auto snap = snapshotChain();
                 Json r; r.type = Json::OBJ;
                 r.o["type"] = Json::str("blocks"); r.o["from"] = Json::num(from->n);
                 Json arr; arr.type = Json::ARR;
                 for (long long i = from->n;
-                     i < (long long)g_chain.size() && i < from->n + count->n; i++)
-                    arr.a.push_back(blockToJson(g_chain[(size_t)i]));
+                     i < (long long)snap->size() && i < from->n + count->n; i++)
+                    arr.a.push_back(blockToJson((*snap)[(size_t)i]));
                 r.o["blocks"] = arr;
-                r.o["height"] = Json::num(g_chain.back().index);
+                r.o["height"] = Json::num(snap->back().index);
                 reply = r.dump();
             }
-        } else if (t == "get_chain" || t == "get_mempool" || t == "get_peers") {
+        } else if (t == "get_chain") {
+            // Serialisasi di-cache per tip dan dibangun di luar mutex;
+            // respons dibatasi MAX_MSG, rantai lebih besar wajib
+            // sinkron per batch get_blocks (caps "range").
+            CachedChainJson cached = blocksJsonCached();
+            if (cached.blocksJson->size() + 32 > MAX_MSG) {
+                Json r; r.type = Json::OBJ;
+                r.o["error"] = Json::str("chain_too_large_use_get_blocks");
+                r.o["type"] = Json::str("error");
+                reply = r.dump();
+            } else {
+                reply = "{\"blocks\": " + *cached.blocksJson
+                    + ", \"type\": \"chain\"}";
+            }
+        } else if (t == "get_mempool" || t == "get_peers") {
             Json r; r.type = Json::OBJ;
             if (t == "get_peers") {
                 lock_guard<mutex> lock(g_ban_mu);
@@ -679,15 +711,14 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
                 for (auto& x : g_peers) arr.a.push_back(Json::str(x));
                 r.o["peers"] = arr;
             } else {
-                lock_guard<mutex> lock(g_mu); reloadLocked();
-                if (t == "get_chain") {
-                    r.o["type"] = Json::str("chain");
-                    r.o["blocks"] = chainToJson(g_chain);
-                } else {
-                    r.o["type"] = Json::str("mempool"); Json arr; arr.type = Json::ARR;
-                    for (auto& tx : g_mempool) arr.a.push_back(txToJson(tx));
-                    r.o["txs"] = arr;
+                vector<Tx> mempool;
+                {
+                    lock_guard<mutex> lock(g_mu); reloadLocked();
+                    mempool = g_mempool;
                 }
+                r.o["type"] = Json::str("mempool"); Json arr; arr.type = Json::ARR;
+                for (auto& tx : mempool) arr.a.push_back(txToJson(tx));
+                r.o["txs"] = arr;
             }
             reply = r.dump();
         } else if (t == "chain") {
@@ -695,34 +726,52 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
             if (!bl || bl->type != Json::ARR) ok = false;
             else {
                 vector<Block> cand;
-                lock_guard<mutex> lock(g_mu); reloadLocked();
-                if (chainFromJson(*bl, cand) && replaceChainLocked(cand)) {
-                    cout << "[P2P] Rantai diperbarui ke tinggi "
-                         << g_chain.back().index << "\n" << flush;
-                    broadcastBlock(g_chain.back(), endpoint);
-                    tryOrphansLocked(endpoint);
+                if (chainFromJson(*bl, cand)) {
+                    auto snap = snapshotChain();
+                    if (replaceChainPrepared(cand, snap)) {
+                        Block tip;
+                        {
+                            lock_guard<mutex> lock(g_mu);
+                            tip = g_chain.back();
+                            cout << "[P2P] Rantai diperbarui ke tinggi "
+                                 << tip.index << "\n" << flush;
+                            tryOrphansLocked(endpoint);
+                        }
+                        broadcastBlock(tip, endpoint);
+                    }
                 }
             }
         } else if (t == "mempool") {
             auto* txs = msg.get("txs");
             if (!txs || txs->type != Json::ARR || txs->a.size() > 1000) ok = false;
             else {
-                lock_guard<mutex> lock(g_mu); reloadLocked();
-                int bad = 0;
+                vector<Tx> parsed; int bad = 0;
                 for (auto& tj : txs->a) {
                     Tx tx;
-                    if (!txFromJson(tj, tx)) { if (++bad > 5) { ok = false; break; } continue; }
-                    TxResult r = addTxReasonLocked(tx);
-                    if (r == TX_OK) broadcastTx(tx, endpoint);
-                    else if (r == TX_SIG && ++bad > 5) { ok = false; break; }
+                    if (!txFromJson(tj, tx)) { if (++bad > 5) break; continue; }
+                    parsed.push_back(tx);
                 }
+                vector<Tx> accepted;
+                {
+                    lock_guard<mutex> lock(g_mu); reloadLocked();
+                    for (auto& tx : parsed) {
+                        TxResult r = addTxReasonLocked(tx);
+                        if (r == TX_OK) accepted.push_back(tx);
+                        else if (r == TX_SIG && ++bad > 5) break;
+                    }
+                }
+                if (bad > 5) ok = false;
+                for (auto& tx : accepted) broadcastTx(tx, endpoint);
             }
         } else if (t == "tx") {
             Tx tx; auto* tj = msg.get("tx");
             if (!tj || !txFromJson(*tj, tx)) ok = false;
             else {
-                lock_guard<mutex> lock(g_mu); reloadLocked();
-                TxResult r = addTxReasonLocked(tx);
+                TxResult r;
+                {
+                    lock_guard<mutex> lock(g_mu); reloadLocked();
+                    r = addTxReasonLocked(tx);
+                }
                 if (r == TX_OK) broadcastTx(tx, endpoint);
                 else if (r == TX_SIG) ok = false;  // sig rusak = misbehavior
             }
@@ -730,20 +779,24 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
             Block b; auto* bj = msg.get("block");
             if (!bj || !blockFromJson(*bj, b)) ok = false;
             else {
-                lock_guard<mutex> lock(g_mu); reloadLocked();
+                auto snap = snapshotChain();
                 bool known = false, parentKnown = false;
-                for (auto& x : g_chain) {
+                for (auto& x : *snap) {
                     if (x.hash == b.hash) known = true;
                     if (x.hash == b.prevHash) parentKnown = true;
                 }
                 if (known) { /* sudah punya */ }
-                else if (b.prevHash != g_chain.back().hash) {
+                else if (b.prevHash != snap->back().hash) {
                     if (!blockPowValid(b)) ok = false;
-                    else if (!parentKnown) storeOrphanLocked(b);
+                    else if (!parentKnown) {
+                        lock_guard<mutex> lock(g_mu);
+                        storeOrphanLocked(b);
+                    }
                 } else {
-                    vector<Block> cand = g_chain; cand.push_back(b);
-                    if (replaceChainLocked(cand)) {
+                    vector<Block> cand = *snap; cand.push_back(b);
+                    if (replaceChainPrepared(cand, snap)) {
                         broadcastBlock(b, endpoint);
+                        lock_guard<mutex> lock(g_mu);
                         tryOrphansLocked(endpoint);
                     } else if (!blockPowValid(b)) ok = false;
                 }
@@ -754,4 +807,4 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
     }
     close(fd);
 }
-// CORS terbatas sama api.py: origin resmi + lokal; "null" = wallet desktop file://
+// CORS terbatas: origin resmi + lokal; Origin "null" ditolak.

@@ -437,14 +437,30 @@ async function loadFee(){
  }catch(e){FEE=null}
  renderFee();
 }
+let LAST_TIP=null;
 async function load(){
  loadFee();
  try{
-  const d=await (await fetch('/chain')).json();
-  if(!d||!validChainShape(d.blocks))throw new Error('bentuk rantai tidak valid');
-  BLOCKS=d.blocks;
-  CHAIN_STATE='ok';
+  // Polling ringan lewat /summary: seluruh rantai hanya diunduh
+  // ulang bila tip berubah. Node lama tanpa /summary langsung
+  // memakai /chain seperti sebelumnya.
+  let tip=null;
+  try{
+   const sum=await (await fetch('/summary')).json();
+   if(sum&&typeof sum.tip==='string'&&/^[0-9a-f]{64}$/.test(sum.tip))
+    tip=sum.tip;
+  }catch(e){}
+  if(tip&&tip===LAST_TIP&&BLOCKS.length){
+   CHAIN_STATE='ok';
+  }else{
+   const d=await (await fetch('/chain')).json();
+   if(!d||!validChainShape(d.blocks))throw new Error('bentuk rantai tidak valid');
+   BLOCKS=d.blocks;
+   LAST_TIP=BLOCKS.length?BLOCKS[BLOCKS.length-1].hash:null;
+   CHAIN_STATE='ok';
+  }
  }catch(e){
+  LAST_TIP=null;
   BLOCKS=[];
   CHAIN_STATE='error';
   DETAIL_INDEX=null;DETAIL_HASH=null;

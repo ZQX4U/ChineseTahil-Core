@@ -128,12 +128,32 @@ def raw_req(method, path, headers):
         return r.status, r.headers
 code, hdrs = raw_req("OPTIONS", "/tx", {"Origin": "null",
                      "Access-Control-Request-Method": "POST"})
-assert code == 204 and hdrs.get("Access-Control-Allow-Origin") == "null", (code, hdrs)
+assert code == 204 and hdrs.get("Access-Control-Allow-Origin") is None, (code, hdrs)
 code, hdrs = raw_req("OPTIONS", "/tx", {"Origin": "https://jahat.example",
                      "Access-Control-Request-Method": "POST"})
 assert hdrs.get("Access-Control-Allow-Origin") is None, hdrs
 code, hdrs = raw_req("GET", "/fee", {"Origin": "https://zqx4u.biz.id"})
 assert hdrs.get("Access-Control-Allow-Origin") == "https://zqx4u.biz.id", hdrs
+# ringkasan + pagination + cache: konsisten dengan rantai penuh
+summary = get("/summary")
+assert summary["height"] == chain["height"], summary
+assert summary["total_blocks"] == len(chain["blocks"]), summary
+assert summary["tip"] == chain["blocks"][-1]["hash"], summary
+assert summary["difficulty"] == chain["blocks"][-1]["difficulty"], summary
+assert summary["total_txs"] == sum(len(b["txs"]) for b in chain["blocks"]), summary
+burn = "CTGENESISBURNADDRESS00000000000000"
+circ = sum(t["amount"] if t["sender"] == "COINBASE" and t["recipient"] != burn
+           else -t.get("fee", 0) if t["sender"] != "COINBASE" else 0
+           for b in chain["blocks"] for t in b["txs"])
+assert summary["circulating_li"] == circ, (summary, circ)
+page = get("/chain?offset=0&limit=2")
+assert page["returned"] == 2 and page["next_offset"] == 2, page
+assert page["blocks"] == chain["blocks"][:2], page
+page2 = get("/chain?offset=%d&limit=500" % (len(chain["blocks"]) - 1))
+assert page2["returned"] == 1 and page2["next_offset"] is None, page2
+assert get("/chain") == chain, "cache /chain berubah tanpa blok baru"
+assert get("/summary") == summary, "cache /summary berubah tanpa blok baru"
+print("ringkasan + pagination + cache ok")
 print("API GET /, /chain, /balance, /fee + CORS ok, tinggi", chain["height"])
 # logo explorer: route aset wajib tersaji dari binary C++ (ikon tidak pecah)
 import hashlib as _hl
@@ -296,7 +316,7 @@ cd "$(dirname "$BIN")"
 if python3 tests/parity_tests.py; then ok "paritas Python/C++"; else bad "paritas Python/C++"; fi
 
 echo "== ketahanan: 51%/selfish/fuzz/eclipse/slowloris/relay/crash/stress =="
-if python3 tests/resilience_tests.py; then ok "ketahanan lokal"; else bad "ketahanan lokal"; fi
+if python3 tests/resilience_tests.py; then ok "ketahanan DeepSeek lokal"; else bad "ketahanan DeepSeek lokal"; fi
 
 echo "== enkripsi P2P opsional enc1 + fallback teks biasa =="
 if python3 tests/enc_p2p_tests.py; then ok "enkripsi P2P enc1"; else bad "enkripsi P2P enc1"; fi

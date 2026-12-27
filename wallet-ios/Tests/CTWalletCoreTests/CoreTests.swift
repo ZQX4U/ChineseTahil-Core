@@ -175,6 +175,36 @@ final class CoreTests: XCTestCase {
                             txs: [coinbase])
         XCTAssertTrue(ChainRules.validate(blocks: [genesis],
                                           now: ChainRules.genesisTimestamp))
+        // Ukuran kanonik genesis persis node C++/Python: 496 byte.
+        XCTAssertEqual(ChainRules.canonicalBlockSize(genesis), 496)
+        XCTAssertEqual(ChainRules.maxBlockBytes, 256 * 1024)
+        // Median-time-past ketat: blok 1 bertimestamp sama dengan
+        // genesis (median satu blok sebelumnya) ditolak, sama node.
+        let miner = "CT2Qew9628up4XwNAGWsP66GfaBhicW973g"
+        let cb1 = Tx(sender: "COINBASE", recipient: miner,
+                     amountLi: 50000, feeLi: 0, nonce: 1,
+                     pubkey: "", sigR: "", sigS: "",
+                     txid: Fee.coinbaseTxid(recipient: miner,
+                                            amountLi: 50000, nonce: 1))
+        let root1 = ChainRules.merkleRoot(txs: [cb1])
+        var nonce: Int64 = 0
+        var hash1 = ""
+        while true {
+            hash1 = ChainRules.blockHash(
+                index: 1, prevHash: genesis.hash, nonce: nonce,
+                merkleRoot: root1,
+                timestamp: ChainRules.genesisTimestamp, difficulty: 4)
+            if hash1.hasPrefix("0000") { break }
+            nonce += 1
+        }
+        let equalMtp = Block(index: 1,
+                             timestamp: ChainRules.genesisTimestamp,
+                             prevHash: genesis.hash, hash: hash1,
+                             merkleRoot: root1, nonce: nonce,
+                             difficulty: 4, txs: [cb1])
+        XCTAssertFalse(ChainRules.validate(
+            blocks: [genesis, equalMtp],
+            now: ChainRules.genesisTimestamp + 3600))
     }
     func testStrictJSON() throws {
         let value = try StrictJSON.parse("{\"a\":1,\"b\":[true,null,\"x\"]}")

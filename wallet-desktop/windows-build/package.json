@@ -1,0 +1,140 @@
+{
+  "author": {
+    "name": "The ChineseTahil developers"
+  },
+  "build": {
+    "appId": "id.zqx4u.zqwallet.desktop",
+    "copyright": "Copyright (c) 2026 The ChineseTahil developers",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "app/main.js",
+      "app/preload.js",
+      "app/index.html",
+      "app/app.js",
+      "app/wallet-core.js",
+      "app/ct_sycee.png",
+      "app/LICENSE",
+      "app/logo-bulat.png"
+    ],
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "CTWallet-Desktop-Setup-${version}.exe",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "oneClick": false,
+      "perMachine": false,
+      "shortcutName": "CTWallet Desktop"
+    },
+    "productName": "CTWallet Desktop",
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "nsis"
+        },
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "portable"
+        }
+      ]
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "Finance",
+      "artifactName": "CTWallet-Desktop-${version}-linux-x64.${ext}",
+      "maintainer": "The ChineseTahil developers"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.finance",
+      "identity": null,
+      "artifactName": "CTWallet-Desktop-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false
+        },
+        "NSCameraUsageDescription": "CTWallet Desktop tidak menggunakan kamera.",
+        "NSMicrophoneUsageDescription": "CTWallet Desktop tidak menggunakan mikrofon.",
+        "NSBluetoothAlwaysUsageDescription": "CTWallet Desktop tidak menggunakan Bluetooth.",
+        "NSBluetoothPeripheralUsageDescription": "CTWallet Desktop tidak menggunakan Bluetooth."
+      }
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0"
+      ]
+    },
+    "portable": {
+      "artifactName": "CTWallet-Desktop-${version}-portable.exe"
+    }
+  },
+  "description": "CTWallet Desktop — dompet ChineseTahil untuk komputer (Windows, macOS, Linux)",
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "makensis": "^3.0.6"
+  },
+  "license": "MIT",
+  "main": "app/main.js",
+  "name": "ctwallet-desktop",
+  "scripts": {
+    "dist:win": "electron-builder --win nsis portable",
+    "dist:linux": "electron-builder --linux AppImage deb tar.gz",
+    "dist:mac": "electron-builder --mac zip dmg",
+    "test": "node ../test-core.js && node ../test-ui.js && node ../test-fuzz.js"
+  },
+  "version": "2.0.1",
+  "homepage": "https://node.zqx4u.biz.id"
+}

@@ -20,12 +20,28 @@ enum KeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(query as CFDictionary)
+        // Perbarui di tempat secara atomik: item lama tidak pernah
+        // dihapus sebelum nilai baru berhasil ditulis, jadi kegagalan
+        // simpan tidak menghilangkan vault yang masih berlaku.
+        let update: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String:
+                kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(query as CFDictionary,
+                                   update as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
         var attributes = query
         attributes[kSecValueData as String] = data
         attributes[kSecAttrAccessible as String] =
             kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+        let added = SecItemAdd(attributes as CFDictionary, nil)
+        if added == errSecSuccess { return true }
+        // Balapan dengan penulis lain: item kini ada, perbarui saja.
+        return added == errSecDuplicateItem
+            && SecItemUpdate(query as CFDictionary,
+                             update as CFDictionary) == errSecSuccess
     }
     static func load(account: String) -> String? {
         let query: [String: Any] = [

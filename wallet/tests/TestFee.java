@@ -169,6 +169,21 @@ public class TestFee {
         check(ChainRules.validate(chain(49995, 5, 50005)),
                 "amount+fee persis saldo matang diterima (Maks)");
 
+        // Median-time-past ketat: timestamp sama dengan median 11 blok
+        // sebelumnya ditolak node C++ (wajib > median), wallet sama.
+        List<String[]> mtp = chain(10000, 5, 50005);
+        String[] mtpLast = mtp.get(101);
+        long median = Long.parseLong(mtp.get(95)[5]);
+        mtp.set(101, mine(101, mtp.get(100)[2], mtpLast[4], median));
+        check(!ChainRules.validate(mtp),
+                "timestamp sama dengan median-time-past ditolak");
+        // Ukuran kanonik blok genesis persis node C++/Python: 496 byte,
+        // dan batas blok 256 KB ditegakkan validasi wallet.
+        check(ChainRules.canonicalBlockSize(genesis) == 496,
+                "ukuran kanonik genesis 496 byte");
+        check(ChainRules.MAX_BLOCK_BYTES == 256 * 1024,
+                "batas blok 256 KB");
+
         // Format internal lama tanpa kolom fee tidak sah lagi.
         List<String[]> oldFmt = chain(10000, 5, 50005);
         String[] last = oldFmt.get(101).clone();
