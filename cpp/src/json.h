@@ -188,6 +188,10 @@ struct CachedChainJson {
     long long height = -1;
 };
 static CachedChainJson blocksJsonCached() {
+    // Single-flight: kunci pembangunan dipegang selama cek+build+store,
+    // tetapi g_mu hanya dipegang singkat untuk snapshot/store, jadi
+    // validasi blok dan mempool tidak ikut terblokir serialisasi.
+    lock_guard<mutex> buildLock(g_cacheBuildMu);
     shared_ptr<const vector<Block>> snap;
     {
         lock_guard<mutex> lock(g_mu);
@@ -197,7 +201,9 @@ static CachedChainJson blocksJsonCached() {
             && !snap->empty() && g_cacheTip == snap->back().hash)
             return {g_blocksJsonCache, snap->back().index};
     }
-    string out = "[";
+    string out;
+    out.reserve(snap->size() * 512 + 2);
+    out = "[";
     for (size_t i = 0; i < snap->size(); i++) {
         if (i) out += ",";
         out += blockToJson((*snap)[i]).dump();
@@ -217,6 +223,7 @@ static CachedChainJson blocksJsonCached() {
 }
 // Ringkasan rantai JSON terserialisasi dengan cache yang sama.
 static shared_ptr<const string> summaryJsonCached() {
+    lock_guard<mutex> buildLock(g_cacheBuildMu);
     shared_ptr<const vector<Block>> snap;
     {
         lock_guard<mutex> lock(g_mu);
@@ -240,6 +247,48 @@ static shared_ptr<const string> summaryJsonCached() {
         if (!snap->empty() && g_chain.size() == snap->size()
             && g_chain.back().hash == snap->back().hash) {
             g_summaryJsonCache = built;
+            g_cacheTip = snap->back().hash;
+            g_cacheSize = snap->size();
+        }
+    }
+    return built;
+}
+// Peta saldo seluruh alamat untuk tip saat ini, dibangun sekali per
+// tip (single-flight yang sama) di luar g_mu. Nilai spendableChain
+// memakai spendableAt = tinggi tip + 1, persis jalur GET /balance
+// sebelumnya; efek mempool tetap dihitung pemanggil per permintaan.
+static shared_ptr<const map<string, AddrBalance>> balanceCacheCached(
+        long long& heightOut) {
+    lock_guard<mutex> buildLock(g_cacheBuildMu);
+    shared_ptr<const vector<Block>> snap;
+    {
+        lock_guard<mutex> lock(g_mu);
+        reloadLocked();
+        snap = chainSnapLocked();
+        heightOut = snap->empty() ? -1 : snap->back().index;
+        if (g_balanceCache && g_cacheSize == snap->size()
+            && !snap->empty() && g_cacheTip == snap->back().hash)
+            return g_balanceCache;
+    }
+    auto built = make_shared<map<string, AddrBalance>>();
+    long long spendableAt = heightOut + 1;
+    for (auto& b : *snap) for (auto& t : b.txs) {
+        if (t.sender != "COINBASE") {
+            auto& s = (*built)[t.sender];
+            s.total -= t.amount + t.fee;
+            s.spendableChain -= t.amount + t.fee;
+        }
+        auto& r = (*built)[t.recipient];
+        r.total += t.amount;
+        if (t.sender != "COINBASE"
+            || b.index + COINBASE_MATURITY <= spendableAt)
+            r.spendableChain += t.amount;
+    }
+    {
+        lock_guard<mutex> lock(g_mu);
+        if (!snap->empty() && g_chain.size() == snap->size()
+            && g_chain.back().hash == snap->back().hash) {
+            g_balanceCache = built;
             g_cacheTip = snap->back().hash;
             g_cacheSize = snap->size();
         }

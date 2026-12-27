@@ -79,6 +79,11 @@ int main() {
     check("sha256 kosong",
           hexOf(sha256(string(""))) ==
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    check("sha256 abc + sha256d kosong vektor standar",
+          hexOf(sha256(string("abc"))) ==
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+          && hexOf(sha256d(string(""))) ==
+          "5df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c9456");
     Wallet w1 = Wallet::fromHex(
         "0000000000000000000000000000000000000000000000000000000000000001");
     check("wallet privkey 1 alamat golden",
@@ -263,8 +268,11 @@ int main() {
         check("reorg rollback saldo penerima",
               balances(g_chain)[recv.address] == 0
               && balances(g_chain)[miner.address] == 50000);
-        check("reorg rollback nonce: tx lama bisa masuk mempool lagi",
-              addTxReasonLocked(spend, false) == TX_OK);
+        // tx yatim reorg kembali sendiri ke mempool (nonce rollback);
+        // menambahkannya lagi adalah duplikat
+        check("reorg rollback nonce: tx yatim kembali ke mempool sendiri",
+              g_mempool.size() == 1 && g_mempool[0].txid() == spend.txid()
+              && addTxReasonLocked(spend, false) != TX_OK);
         g_mempool.clear(); g_mempoolSeen.clear();
         check("reorg work sama/lebih kecil ditolak",
               !replaceChainLocked(chainA) && !replaceChainLocked(chainB));
@@ -391,6 +399,13 @@ int main() {
         big.merkle = merkleRoot(big.txs); big.hash = big.computeHash();
         check("blok >256KB ditolak", big.canonicalSize() > MAX_BLOCK_BYTES
               && !validateChain({genesis(), big}));
+        // Byte kanonik persis json.dumps Python (differential_fuzz.py):
+        // escape pendek dan DEL bentuk unicode-escape, bukan
+        // bentuk panjang untuk karakter kontrol yang punya escape pendek.
+        check("esc kanonik persis Python",
+              Tx::esc("a\nb\tc\rd\be\ff") == "a\\nb\\tc\\rd\\be\\ff"
+              && Tx::esc(string(1, '\x7f')) == "\\u007f"
+              && Tx::esc(string(1, '\x01')) == "\\u0001");
         auto many = buildChain(miner.address, sink.address, 101);
         many[101].txs.insert(many[101].txs.end(), 100, spend);
         check("blok >100 tx ditolak", !validateChain(many));
@@ -842,6 +857,250 @@ int main() {
               && encVer.get("epk")->s == mine.pubHex()
               && peerOffersEnc(encVer, epkOut));
     }
+
+    // ---- gateway mining non-kustodian (pool): share + verifikasi klien ----
+    {
+        Wallet miner = Wallet::fromHex(
+            "0000000000000000000000000000000000000000000000000000000000000001");
+        Wallet sink = Wallet::fromHex(
+            "0000000000000000000000000000000000000000000000000000000000000002");
+        // rantai cepat: kesulitan naik ke 5 di blok 11, template blok 12
+        // kesulitan 5 dengan share kesulitan 3 (share != blok)
+        g_chain = buildChain(miner.address, sink.address, 11, 1);
+        g_mempool.clear();
+        g_chainStamp = stampOf(chainPath());
+        g_mempoolStamp = stampOf(mempoolPath());
+        refreshChainSnapLocked();
+        Json tmpl = poolMakeTemplate(miner.address, "unit");
+        check("pool template kesulitan 5 share 3 coinbase ke penambang",
+              tmpl.get("ok") && tmpl.get("ok")->b
+              && tmpl.get("difficulty")->n == 5
+              && tmpl.get("share_difficulty")->n == 3
+              && tmpl.get("coinbase_recipient")->s == miner.address
+              && tmpl.get("coinbase_amount")->n == blockReward(12));
+        Block parsed; string jobId, why; int shareDiff = 0;
+        check("pool klien memverifikasi template sah",
+              poolVerifyTemplate(tmpl, miner.address, parsed, jobId,
+                                 shareDiff, why) && shareDiff == 3);
+        Json tampered = tmpl;
+        tampered.o["txs"].a[0].o["recipient"] = Json::str(sink.address);
+        // txid coinbase ikut berubah; perbarui supaya hanya penerima
+        // yang salah, bukan format transaksinya
+        Tx cb;
+        txFromJson(tmpl.o["txs"].a[0], cb);
+        cb.recipient = sink.address;
+        tampered.o["txs"].a[0] = txToJson(cb);
+        check("pool klien menolak coinbase bukan ke alamatnya",
+              !poolVerifyTemplate(tampered, miner.address, parsed, jobId,
+                                  shareDiff, why));
+        // cari nonce share (3-4 nol) dan nonce lemah (<3 nol)
+        long long shareNonce = -1, weakNonce = -1;
+        string shareHash, weakHash;
+        for (long long n = 0; shareNonce < 0 || weakNonce < 0; n++) {
+            Block b = parsed; b.nonce = n; b.hash = b.computeHash();
+            int z = poolLeadingZeros(b.hash);
+            if (z >= 3 && z < 5 && shareNonce < 0) {
+                shareNonce = n; shareHash = b.hash;
+            }
+            if (z < 3 && weakNonce < 0) { weakNonce = n; weakHash = b.hash; }
+        }
+        Json share = poolSubmit(jobId, shareNonce, shareHash);
+        check("pool share sah diterima bukan blok",
+              share.get("accepted") && share.get("accepted")->b
+              && share.get("block") && !share.get("block")->b);
+        Json replay = poolSubmit(jobId, shareNonce, shareHash);
+        check("pool replay share ditolak",
+              replay.get("error") && replay.get("error")->s == "replay");
+        Json weak = poolSubmit(jobId, weakNonce, weakHash);
+        check("pool share lemah ditolak",
+              weak.get("error") && weak.get("error")->s == "pow_invalid");
+        Json fake = poolSubmit(jobId, weakNonce, string(64, '0'));
+        check("pool hash palsu ditolak",
+              fake.get("error") && fake.get("error")->s == "hash_mismatch");
+        // Coinbase/Merkle template identik byte-per-byte dengan blok
+        // yang divalidasi penuh. (parsed tertimpa uji tampered di atas,
+        // verifikasi ulang template asli.)
+        poolVerifyTemplate(tmpl, miner.address, parsed, jobId, shareDiff, why);
+        check("pool coinbase+merkle template identik blok penuh",
+              txToJson(parsed.txs[0]).dump() == tmpl.o["txs"].a[0].dump()
+              && merkleRoot(parsed.txs) == tmpl.get("merkle_root")->s
+              && parsed.merkle == tmpl.get("merkle_root")->s);
+        // Ambang persis: 2 nol ditolak, 3 dan 4 nol share, >=5 blok.
+        long long n2 = -1, n3 = -1, n4 = -1, n5 = -1;
+        string h2, h3, h4, h5;
+        for (long long n = 0; n2 < 0 || n3 < 0 || n4 < 0 || n5 < 0; n++) {
+            Block bb = parsed; bb.nonce = n; bb.hash = bb.computeHash();
+            int z = poolLeadingZeros(bb.hash);
+            if (z == 2 && n2 < 0) { n2 = n; h2 = bb.hash; }
+            if (z == 3 && n3 < 0) { n3 = n; h3 = bb.hash; }
+            if (z == 4 && n4 < 0) { n4 = n; h4 = bb.hash; }
+            if (z >= 5 && n5 < 0) { n5 = n; h5 = bb.hash; }
+        }
+        Json r2 = poolSubmit(jobId, n2, h2);
+        check("pool share tepat 2 nol (ambang-1) ditolak",
+              r2.get("error") && r2.get("error")->s == "pow_invalid");
+        if (n3 != shareNonce) {
+            Json r3 = poolSubmit(jobId, n3, h3);
+            check("pool share tepat 3 nol (ambang) diterima bukan blok",
+                  r3.get("accepted") && r3.get("accepted")->b
+                  && r3.get("block") && !r3.get("block")->b);
+        }
+        Json r4 = poolSubmit(jobId, n4, h4);
+        check("pool share 4 nol (di atas ambang, di bawah jaringan) share",
+              r4.get("accepted") && r4.get("accepted")->b
+              && r4.get("block") && !r4.get("block")->b);
+        // Job kedua sebelum blok diterima, untuk uji share basi.
+        Json tmpl2 = poolMakeTemplate(miner.address, "unit2");
+        Block parsed2; string jobId2, why2; int sd2 = 0;
+        poolVerifyTemplate(tmpl2, miner.address, parsed2, jobId2, sd2, why2);
+        Json r5 = poolSubmit(jobId, n5, h5);
+        check("pool share tembus target jaringan jadi blok diterima",
+              r5.get("accepted") && r5.get("accepted")->b
+              && r5.get("block") && r5.get("block")->b
+              && g_chain.back().index == 12);
+        // Share job lama sesudah tip berubah: stale, bukan diterima.
+        long long staleNonce = -1; string staleHash;
+        for (long long n = 0; staleNonce < 0; n++) {
+            Block bb = parsed2; bb.nonce = n; bb.hash = bb.computeHash();
+            int z = poolLeadingZeros(bb.hash);
+            if (z >= 3 && z < 5) { staleNonce = n; staleHash = bb.hash; }
+        }
+        Json stale = poolSubmit(jobId2, staleNonce, staleHash);
+        check("pool share job lama sesudah tip baru stale",
+              stale.get("error")
+              && stale.get("error")->s == "stale_template");
+        // Cache duplicate terbatas: isi sampai cap, share baru ditolak
+        // rate_limited (bukan OOM/eviction diam-diam).
+        Json tmpl3 = poolMakeTemplate(miner.address, "unit3");
+        Block parsed3; string jobId3, why3; int sd3 = 0;
+        poolVerifyTemplate(tmpl3, miner.address, parsed3, jobId3, sd3, why3);
+        {
+            lock_guard<mutex> lock(g_pool_mu);
+            for (long long i = 0; i < (long long)POOL_MAX_SEEN_NONCES; i++)
+                g_poolJobs[jobId3].seenNonces.insert(1000000 + i);
+        }
+        long long capNonce = -1; string capHash;
+        for (long long n = 0; capNonce < 0; n++) {
+            Block bb = parsed3; bb.nonce = n; bb.hash = bb.computeHash();
+            if (poolLeadingZeros(bb.hash) >= 3) {
+                capNonce = n; capHash = bb.hash;
+            }
+        }
+        Json capped = poolSubmit(jobId3, capNonce, capHash);
+        check("pool cache duplicate penuh 8192 menolak rate_limited",
+              capped.get("error")
+              && capped.get("error")->s == "rate_limited");
+        // TTL job batas persis: expires==now masih sah, now-1 kedaluwarsa.
+        {
+            lock_guard<mutex> lock(g_pool_mu);
+            g_poolJobs[jobId3].seenNonces.clear();
+            g_poolJobs[jobId3].expires = time(nullptr);
+        }
+        Json ttlOk = poolSubmit(jobId3, capNonce, capHash);
+        check("pool job tepat di expires diterima",
+              ttlOk.get("accepted") && ttlOk.get("accepted")->b);
+        Json tmpl4 = poolMakeTemplate(miner.address, "unit4");
+        Block parsed4; string jobId4, why4; int sd4 = 0;
+        poolVerifyTemplate(tmpl4, miner.address, parsed4, jobId4, sd4, why4);
+        long long expNonce = -1; string expHash;
+        for (long long n = 0; expNonce < 0; n++) {
+            Block bb = parsed4; bb.nonce = n; bb.hash = bb.computeHash();
+            if (poolLeadingZeros(bb.hash) >= 3) {
+                expNonce = n; expHash = bb.hash;
+            }
+        }
+        {
+            lock_guard<mutex> lock(g_pool_mu);
+            g_poolJobs[jobId4].expires = time(nullptr) - 1;
+        }
+        Json ttlBad = poolSubmit(jobId4, expNonce, expHash);
+        check("pool job sesudah expires ditolak expired_job",
+              ttlBad.get("error")
+              && ttlBad.get("error")->s == "expired_job");
+        g_poolJobs.clear();
+        g_chain = {genesis()};
+        refreshChainSnapLocked();
+    }
+
+
+    // ---- audit ulang: overflow, Host, rate prune, cache saldo ----
+    {
+        Json ver; ver.type = Json::OBJ;
+        ver.o["type"] = Json::str("version");
+        ver.o["magic"] = Json::str("CTAHIL");
+        ver.o["version"] = Json::num(1);
+        ver.o["tip"] = Json::str(string(64, '0'));
+        ver.o["height"] = Json::num(9223372036854775807LL);
+        check("handshake height LLONG_MAX ditolak (tanpa overflow +1)",
+              !validVersion(ver));
+        ver.o["height"] = Json::num(999999);
+        check("handshake height batas rantai diterima", validVersion(ver));
+        ver.o["height"] = Json::num(1000000);
+        check("handshake height di atas batas rantai ditolak",
+              !validVersion(ver));
+        check("Host dikenal diterima, asing/kosong ditolak",
+              hostAllowed("node.zqx4u.biz.id")
+              && hostAllowed("localhost:8333")
+              && hostAllowed("127.0.0.1:8333")
+              && hostAllowed("[::1]:8333")
+              && !hostAllowed("evil.example")
+              && !hostAllowed("")
+              && !hostAllowed("localhost:abc")
+              && !hostAllowed("local_host"));
+        // Rate prune tidak mereset jatah pengguna lain.
+        check("rate bucket awal penuh",
+              rateOk("9.9.9.9", 1, 1, "unit-prune")
+              && !rateOk("9.9.9.9", 1, 1, "unit-prune"));
+        for (int i = 0; i < 10005; i++)
+            rateOk("10.0." + to_string(i / 250) + "."
+                       + to_string(i % 250),
+                   1000000, 1, "unit-fill");
+        check("rate prune >10000 tidak mereset bucket lama",
+              !rateOk("9.9.9.9", 1, 1, "unit-prune"));
+        // Cache saldo per tip sama persis balanceOf satu alamat.
+        Wallet miner = Wallet::fromHex(
+            "0000000000000000000000000000000000000000000000000000000000000001");
+        Wallet sink = Wallet::fromHex(
+            "0000000000000000000000000000000000000000000000000000000000000002");
+        g_chain = buildChain(miner.address, sink.address, 101);
+        g_mempool.clear();
+        g_chainStamp = stampOf(chainPath());
+        g_mempoolStamp = stampOf(mempoolPath());
+        refreshChainSnapLocked();
+        long long height = -1;
+        auto cached = balanceCacheCached(height);
+        AddrBalance direct = balanceOf(g_chain, miner.address, height + 1);
+        auto it = cached->find(miner.address);
+        check("cache saldo per tip sama balanceOf",
+              height == 101 && it != cached->end()
+              && it->second.total == direct.total
+              && it->second.spendableChain == direct.spendableChain);
+        auto cached2 = balanceCacheCached(height);
+        check("cache saldo dipakai ulang untuk tip sama",
+              cached2 == cached);
+        g_chain = {genesis()};
+        refreshChainSnapLocked();
+    }
+
+
+        // Mempool penuh: penolakan, bukan eviction diam-diam.
+        {
+            g_chain = buildChain(miner.address, sink.address, 101);
+            g_mempool.clear(); g_mempoolSeen.clear();
+            Tx filler; filler.sender = miner.address;
+            filler.recipient = sink.address; filler.amount = 1;
+            filler.fee = 1; filler.nonce = 0;
+            g_mempool.assign(1000, filler);
+            check("mempool global penuh 1000 menolak tx baru",
+                  addTxReasonLocked(filler, false) == TX_REJECT
+                  && g_mempool.size() == 1000);
+            g_mempool.assign(25, filler);
+            check("mempool per-pengirim penuh 25 menolak tx baru",
+                  addTxReasonLocked(filler, false) == TX_REJECT
+                  && g_mempool.size() == 25);
+            g_mempool.clear(); g_mempoolSeen.clear();
+            g_chain = {genesis()}; refreshChainSnapLocked();
+        }
 
     cout << "== unit: " << PASS << " lolos, " << FAIL << " gagal ==\n";
     return FAIL == 0 ? 0 : 1;

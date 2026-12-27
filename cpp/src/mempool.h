@@ -14,12 +14,21 @@ static shared_ptr<const vector<Block>> g_chainSnap;
 // polling penjelajah/situs tidak lagi membangun JSON seluruh rantai
 // di bawah mutex pada setiap permintaan.
 static shared_ptr<const string> g_blocksJsonCache, g_summaryJsonCache;
+// Peta saldo per alamat untuk tip yang sama (spendableAt = tinggi+1):
+// GET /balance tidak lagi memindai seluruh rantai pada tiap permintaan.
+static shared_ptr<const map<string, AddrBalance>> g_balanceCache;
 static string g_cacheTip;
 static size_t g_cacheSize = 0;
+// Single-flight pembangunan cache: sesudah tip berubah, hanya satu
+// thread yang menserialisasi rantai / membangun peta saldo; thread
+// lain menunggu lalu memakai hasil cache yang sama (bukan membangun
+// salinan O(rantai) masing-masing secara bersamaan).
+static mutex g_cacheBuildMu;
 static void refreshChainSnapLocked() {
     g_chainSnap = make_shared<const vector<Block>>(g_chain);
     g_blocksJsonCache.reset();
     g_summaryJsonCache.reset();
+    g_balanceCache.reset();
     g_cacheTip.clear();
     g_cacheSize = 0;
 }
@@ -39,6 +48,8 @@ static void broadcastBlock(const Block& b, const string& excludeEndpoint);
 static bool replaceChainLocked(const vector<Block>& cand);
 static void reloadLocked();
 static void tryOrphansLocked(const string& excludeEndpoint);
+static TxResult addTxReasonLocked(const Tx& tx, bool persist,
+                                  bool applyFeePolicy);
 
 // State pending: saldo matang di blok berikutnya + efek mempool berurutan
 static void pendingState(map<string,long long>& bal, map<string,long long>& nonces) {
@@ -106,14 +117,35 @@ static void pruneMempoolLocked() {
     writeMempoolFile(g_mempool);
     g_mempoolStamp = stampOf(mempoolPath());
 }
+// Tx dari blok yatim reorg yang tidak masuk rantai baru dan masih sah
+// terhadap state baru dikembalikan ke mempool (seperti Bitcoin), urutan
+// blok/tx asal dipertahankan supaya rantai nonce tetap berurutan. Tx
+// yang konflik (nonce sama dengan fork pemenang, saldo kurang) ditolak
+// checkTxState di dalam addTxReasonLocked. Kebijakan fee keramaian
+// dilewati: tx ini sebelumnya sudah terkonfirmasi.
+static void requeueOrphanTxsLocked(const vector<Block>& oldChain,
+                                   const vector<Block>& cand) {
+    size_t common = 0;
+    while (common < oldChain.size() && common < cand.size()
+           && oldChain[common] == cand[common]) common++;
+    if (common == oldChain.size()) return;
+    set<string> included;
+    for (auto& b : cand) for (auto& t : b.txs) included.insert(t.txid());
+    for (size_t i = common; i < oldChain.size(); i++)
+        for (auto& t : oldChain[i].txs)
+            if (t.sender != "COINBASE" && !included.count(t.txid()))
+                addTxReasonLocked(t, true, false);
+}
 // Komit rantai yang sudah tervalidasi; pemanggil memegang g_mu.
 static bool commitChainLocked(const vector<Block>& cand) {
     FileLock lock;
+    vector<Block> oldChain = g_chain;
     g_chain = cand;
     refreshChainSnapLocked();
     saveChain(g_chain);
     g_chainStamp = stampOf(chainPath());
     pruneMempoolLocked();  // rollback nonce/saldo/maturity: tx basi dibuang
+    requeueOrphanTxsLocked(oldChain, cand);
     return true;
 }
 static bool replaceChainLocked(const vector<Block>& cand) {
@@ -191,6 +223,7 @@ static void reloadLocked() {
         && stampOf(mempoolPath()) == g_mempoolStamp) return;
     FileLock lock;
     bool adopted = false;
+    vector<Block> oldChain;
     if (stampOf(chainPath()) != g_chainStamp) {
         vector<Block> disk;
         LoadStatus st = loadChainFile(disk);
@@ -202,11 +235,15 @@ static void reloadLocked() {
             if (g_chain.size() - common <= 100
                 && chainWork(disk) > chainWork(g_chain)
                 && validateChain(disk, common)) {
+                oldChain = g_chain;
                 g_chain = disk; refreshChainSnapLocked(); adopted = true;
             }
         }
     }
-    if (adopted) pruneMempoolLocked();
+    if (adopted) {
+        pruneMempoolLocked();
+        requeueOrphanTxsLocked(oldChain, g_chain);
+    }
     if (stampOf(mempoolPath()) != g_mempoolStamp) {
         for (auto& t : readMempoolFile()) addTxReasonLocked(t, false, false);
         pruneMempoolLocked();

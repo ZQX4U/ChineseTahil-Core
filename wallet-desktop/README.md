@@ -1,6 +1,6 @@
 # CTWallet untuk Komputer
 
-Versi 2.0.1.
+Versi 1.0.0.
 
 CTWallet adalah dompet resmi jaringan ChineseTahil (CT), dikembangkan oleh
 ZQ sebagai bagian dari project ChineseTahil Core. ChineseTahil dibuat pada
@@ -64,6 +64,16 @@ utama Electron.
   belum matang, tombol untuk menyembunyikan saldo dan riwayat, pengiriman,
   penerimaan, kontak alamat, alamat pantauan, riwayat transaksi, berita
   kripto, serta antarmuka dalam Bahasa Indonesia, Inggris, dan Mandarin.
+- Multi-akun setara Android: hingga 20 akun diturunkan dari frasa
+  pemulihan yang sama melalui jalur BIP32 `m/44'/8333'/akun'/0/0`, setiap
+  akun beralamat berbeda dan memakai kata sandi dompet yang sama. Menu
+  Ganti Akun menampilkan saldo dapat digunakan setiap akun.
+- Saldo disinkronkan otomatis setiap 15 detik tanpa membuka ulang dompet;
+  ringkasan node dicek terlebih dahulu dan rantai penuh hanya dimuat serta
+  diverifikasi ulang apabila tip berubah. Pengiriman meminta verifikasi
+  kata sandi dompet sesudah konfirmasi, dan dompet terkunci otomatis
+  setelah 2 menit tidak digunakan. Halaman Terima menampilkan kode QR
+  penuh permintaan pembayaran pada panel putih, dibuat secara lokal.
 - Frasa pemulihan harus dicadangkan secara aman. Kehilangan kata sandi dan
   frasa pemulihan berarti kehilangan akses dompet secara permanen.
 - Paket pemasangan Windows belum ditandatangani sertifikat penandatanganan
@@ -81,19 +91,19 @@ pada bagian awal berkas tersebut.
 
 ## Paket pemasangan
 
-- Windows: `CTWallet-Desktop-Setup-2.0.1.exe` (installer NSIS per-pengguna,
+- Windows: `CTWallet-Desktop-Setup-1.0.0.exe` (installer NSIS per-pengguna,
   tanpa hak administrator; bahasa installer Indonesia, Inggris, dan Mandarin
-  sederhana) atau `CTWallet-Desktop-2.0.1-portable.exe` (portabel, tanpa
+  sederhana) atau `CTWallet-Desktop-1.0.0-portable.exe` (portabel, tanpa
   pemasangan). Belum ditandatangani sertifikat code-signing, jadi SmartScreen
   dapat menampilkan peringatan "Windows protected your PC" — pilih
   "More info" lalu "Run anyway" hanya bila berkas berasal dari sumber resmi.
-- macOS: `CTWallet-Desktop-2.0.1-mac-x64.zip` (Intel) dan
-  `CTWallet-Desktop-2.0.1-mac-arm64.zip` (Apple Silicon); belum dinotarisasi
+- macOS: `CTWallet-Desktop-1.0.0-mac-x64.zip` (Intel) dan
+  `CTWallet-Desktop-1.0.0-mac-arm64.zip` (Apple Silicon); belum dinotarisasi
   Apple, jadi Gatekeeper dapat menolak
   pembukaan pertama — buka lewat klik kanan aplikasi lalu "Open").
-- Linux: `CTWallet-Desktop-2.0.1-linux-x64.AppImage` (beri izin eksekusi
-  `chmod +x` lalu jalankan), `CTWallet-Desktop-2.0.1-linux-x64.deb` untuk
-  Debian/Ubuntu, atau arsip `CTWallet-Desktop-2.0.1-linux-x64.tar.gz`.
+- Linux: `CTWallet-Desktop-1.0.0-linux-x64.AppImage` (beri izin eksekusi
+  `chmod +x` lalu jalankan), `CTWallet-Desktop-1.0.0-linux-x64.deb` untuk
+  Debian/Ubuntu, atau arsip `CTWallet-Desktop-1.0.0-linux-x64.tar.gz`.
 
 Semua paket berisi aplikasi yang sama persis (antarmuka tiga bahasa, tombol
 mata saldo, tulisan tegak, kunci privat terenkripsi di perangkat). Data
@@ -103,10 +113,10 @@ terenkripsi, bukan menyalin folder aplikasi.
 
 ## Sisa risiko yang diketahui
 
-- Paket 2.0.1 dibangun dengan Electron 45.8.2 (didukung hingga 27 April
+- Paket 1.0.0 dibangun dengan Electron 45.8.2 (didukung hingga 27 April
   2027) dan electron-builder 26.18.0. Paket Windows belum ditandatangani
   sertifikat code-signing dan paket macOS belum dinotarisasi Apple;
-  penandatanganan kode ditunda. Paket 2.0.1 belum diuji pada Windows dan
+  penandatanganan kode ditunda. Paket 1.0.0 belum diuji pada Windows dan
   macOS asli. Electron hanya mendukung tiga versi mayor terbaru, jadi
   naikkan versi secara berkala.
 - Isi rantai dari node HTTPS diverifikasi penuh secara mandiri sebelum

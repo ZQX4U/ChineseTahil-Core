@@ -17,6 +17,19 @@ BIN = os.path.join(CPP_DIR, "chinesetahild")
 PY_DIR = os.path.join(os.path.dirname(CPP_DIR), "chinesetahil")
 sys.path.insert(0, PY_DIR)
 sys.path.insert(0, os.path.join(PY_DIR, "tests"))
+# Modul Python referensi TIDAK disertakan di repo publik (keputusan
+# pemilik: node utama C++ murni; berkas Python lama tidak dikembalikan).
+# Di clone publik suite ini dilewati dengan pesan jelas, bukan gagal
+# palsu; tetapkan CT_REQUIRE_PARITY=1 untuk mewajibkannya (CI internal
+# yang menyediakan direktori ../chinesetahil).
+if not os.path.isfile(os.path.join(PY_DIR, "chinesetahil.py")):
+    msg = ("LEWAT: modul Python referensi ../chinesetahil tidak ada di "
+           "clone ini; tes paritas Python/C++ tidak dijalankan. "
+           "Sediakan direktori chinesetahil di samping cpp untuk "
+           "menjalankannya.")
+    if os.environ.get("CT_REQUIRE_PARITY") == "1":
+        print("GAGAL:", msg); sys.exit(1)
+    print(msg); sys.exit(0)
 from chinesetahil import Chain, Node, Wallet, make_tx, genesis, NETWORK_MAGIC  # noqa: E402
 from chain_helper import build_blocks  # noqa: E402
 
@@ -206,9 +219,11 @@ def main():
             wait_height(api_port, 103)
             check("reorg: saldo penerima rollback ke 0",
                   get_json(api_port, f"/balance/{recv.address}")["balance"] == 0)
-            check("reorg: nonce rollback, tx lama diterima lagi",
-                  post_json(api_port, "/tx", spend)["ok"] is True)
-            check("reorg: replay sesudah diterima lagi ditolak",
+            # tx yatim reorg kembali sendiri ke mempool (nonce rollback):
+            # kirim ulang tx yang sama adalah duplikat, bukan diterima lagi
+            check("reorg: tx yatim kembali ke mempool sendiri",
+                  get_json(api_port, "/fee")["mempool"] == 1)
+            check("reorg: kirim ulang tx yatim ditolak duplikat",
                   post_json(api_port, "/tx", spend)["ok"] is False)
             # orphan: blok 105 datang sebelum 104, lalu 104 memasang keduanya
             chain_c = build_blocks(miner.address, sink.address, 105)

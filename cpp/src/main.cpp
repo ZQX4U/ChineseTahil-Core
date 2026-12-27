@@ -20,6 +20,7 @@
 //   http.h              API HTTP/explorer 8333
 //   server.h            sinkronisasi peer + listener + node
 //   miner.h             helper CLI lokal + menambang satu blok
+//   pool.h              gateway mining non-kustodian + klien miner pool
 // Urutan include di bawah sama dengan urutan kode semula di main.cpp;
 // isi tiap modul dipindahkan apa adanya (refactor struktur saja,
 // tanpa perubahan konsensus/perilaku).
@@ -34,25 +35,53 @@
 #include "http.h"
 #include "server.h"
 #include "miner.h"
+#include "pool.h"
 
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);  // send ke soket tertutup = error, bukan mati
     string cmd = argc > 1 ? argv[1] : "help";
+    if (regtestMode())
+        cerr << "REGTEST LOKAL TERISOLASI (CT_REGTEST=1): genesis, magic "
+                "P2P, chain ID CT-REGTEST-1, dan kesulitan berbeda dari "
+                "mainnet; koin regtest "
+                "tidak bernilai dan tidak dapat masuk jaringan utama.\n";
     if (cmd == "genesis") {
         Block g = genesis();
         cout << "Genesis #" << g.index << " hash " << g.hash << " nonce " << g.nonce << "\n";
         return 0;
     }
     if (cmd == "wallet") {
+        if (argc > 2 && string(argv[2]) == "encrypt") {
+            if (argc != 3) {
+                cerr << "Pakai: wallet encrypt\n";
+                return 1;
+            }
+            return encryptWalletFile() ? 0 : 1;
+        }
+        if (argc > 2) {
+            cerr << "Pakai: wallet [encrypt]\n";
+            return 1;
+        }
         Wallet w;
-        if (!loadWalletFile(w, true)) return 1;
+        // Alamat saja: wallet terenkripsi tidak meminta kata sandi
+        // hanya untuk menampilkan alamat.
+        if (!loadWalletFile(w, true, false)) return 1;
         cout << "Alamat : " << w.address << "\n";
-        cout << "Pubkey : " << hexOf(w.pub) << "\n";
-        cout << "PERINGATAN: kunci privat CLI tersimpan polos di "
-                "data/wallet.txt (izin 0600). Siapa pun yang membaca "
-                "berkas itu menguasai koinnya. Cadangkan secara aman, "
-                "jangan dibagikan, dan jangan simpan saldo besar di "
-                "wallet CLI; gunakan CTWallet berkatasandi.\n";
+        if (!w.pub.empty()) cout << "Pubkey : " << hexOf(w.pub) << "\n";
+        if (walletFileIsEncrypted()) {
+            cout << "Kunci privat CLI terenkripsi kata sandi di "
+                    "data/wallet.txt (izin 0600). Kata sandi hanya "
+                    "diminta saat send wallet.\n";
+        } else {
+            cout << "PERINGATAN: kunci privat CLI tersimpan polos di "
+                    "data/wallet.txt (izin 0600). Siapa pun yang membaca "
+                    "berkas itu menguasai koinnya. Jalankan "
+                    "'./chinesetahild wallet encrypt' untuk "
+                    "mengenkripsinya dengan kata sandi, cadangkan "
+                    "secara aman, jangan dibagikan, dan jangan simpan "
+                    "saldo besar di wallet CLI; gunakan CTWallet "
+                    "berkatasandi.\n";
+        }
         return 0;
     }
     if (cmd == "mine" || cmd == "miner") {
@@ -60,7 +89,7 @@ int main(int argc, char** argv) {
         if (argc > 2) addr = argv[2];
         else {
             Wallet w;
-            if (!loadWalletFile(w, true)) return 1;
+            if (!loadWalletFile(w, true, false)) return 1;
             addr = w.address;
         }
         if (!validAddress(addr)) { cerr << "Alamat miner tidak valid\n"; return 1; }
@@ -95,8 +124,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "send") {
-        // send wallet <tujuan> <CT>  (disarankan: private key tidak tampil)
-        // send <privhex> <tujuan> <CT> (privhex terlihat di riwayat shell/ps)
+        // Hanya send wallet <tujuan> <CT>: bentuk send <privhex> ...
+        // dihapus karena kunci privat tampil di riwayat shell dan
+        // daftar proses. Kunci luar harus lebih dulu disimpan sebagai
+        // wallet CLI (data/wallet.txt 0600, dianjurkan terenkripsi).
         if (argc < 5) { cerr << "Pakai: send wallet <tujuan> <CT> [--fee <CT>]\n"; return 1; }
         string feeArg;
         if (argc == 7 && string(argv[5]) == "--fee") feeArg = argv[6];
@@ -104,14 +135,12 @@ int main(int argc, char** argv) {
             cerr << "Pakai: send wallet <tujuan> <CT> [--fee <CT>]\n"; return 1;
         }
         Wallet w;
-        if (string(argv[2]) == "wallet") {
-            if (!loadWalletFile(w, false)) return 1;
-        } else {
-            if (!Wallet::validPrivHex(argv[2])) {
-                cerr << "Private key tidak valid\n"; return 1;
-            }
-            w = Wallet::fromHex(argv[2]);
+        if (string(argv[2]) != "wallet") {
+            cerr << "Bentuk send <kunci-privat> tidak lagi diterima. "
+                    "Gunakan: send wallet <tujuan> <CT> [--fee <CT>]\n";
+            return 1;
         }
+        if (!loadWalletFile(w, false, true)) return 1;
         Tx t; t.sender = w.address; t.recipient = argv[3];
         if (!validAddress(t.recipient)) { cerr << "Alamat tujuan tidak valid\n"; return 1; }
         auto parseCT = [](const string& v, long long& out) {
@@ -169,7 +198,7 @@ int main(int argc, char** argv) {
         string addr = argc > 2 ? argv[2] : "";
         if (addr.empty()) {
             Wallet w;
-            if (!loadWalletFile(w, false)) return 1;
+            if (!loadWalletFile(w, false, false)) return 1;
             addr = w.address;
         }
         if (!validAddress(addr)) { cerr << "Alamat tidak valid\n"; return 1; }
@@ -229,9 +258,80 @@ int main(int argc, char** argv) {
         }
         return runNode(port, apiPort, peer);
     }
+    if (cmd == "pool") {
+        // Gateway mining non-kustodian: node tersinkron + listener pool.
+        // Jalankan di direktori data sendiri, sinkron dari seed lewat
+        // --peer. Coinbase template langsung ke alamat penambang.
+        int poolPort = 8335, p2pPort = 8334, apiPort = 8333;
+        string peer;
+        for (int i = 2; i < argc; i++) {
+            string a = argv[i];
+            if ((a == "--port" || a == "--p2p-port" || a == "--api-port")
+                && i + 1 < argc) {
+                long long pv;
+                if (!parseLL(argv[++i], pv) || pv < 0 || pv > 65535
+                    || (a == "--port" && pv < 1)) {
+                    cerr << "Port tidak valid\n"; return 1;
+                }
+                if (a == "--port") poolPort = (int)pv;
+                else if (a == "--p2p-port") p2pPort = (int)pv;
+                else apiPort = (int)pv;
+            }
+            else if (a == "--peer" && i + 1 < argc) peer = argv[++i];
+            else { cerr << "Argumen tidak dikenal: " << a << "\n"; return 1; }
+        }
+        if ((p2pPort && p2pPort == poolPort)
+            || (apiPort && apiPort == poolPort)
+            || (p2pPort && apiPort && p2pPort == apiPort)) {
+            cerr << "Port pool, P2P, dan API tidak boleh sama\n"; return 1;
+        }
+        return runNode(p2pPort, apiPort, peer, poolPort);
+    }
+    if (cmd == "pool-miner") {
+        // Satu perintah untuk penambang: alamat publik saja, tanpa
+        // frasa/kunci privat, tanpa menjalankan node sendiri.
+        if (argc < 4) {
+            cerr << "Pakai: pool-miner <host:port> <alamatCT> "
+                 << "[--threads N] [--worker nama]\n";
+            return 1;
+        }
+        string endpoint = argv[2], addr = argv[3], worker;
+        size_t colon = endpoint.rfind(':');
+        long long pv;
+        if (colon == string::npos || colon == 0
+            || !parseLL(endpoint.substr(colon + 1), pv)
+            || pv < 1 || pv > 65535) {
+            cerr << "Alamat pool tidak valid, contoh: pool.example:8335\n";
+            return 1;
+        }
+        if (!validAddress(addr)) {
+            cerr << "Alamat miner tidak valid\n"; return 1;
+        }
+        unsigned hw = thread::hardware_concurrency();
+        int threads = hw ? (int)min(hw, 64u) : 1;
+        for (int i = 4; i < argc; i++) {
+            string a = argv[i];
+            if (a == "--threads" && i + 1 < argc) {
+                long long tv;
+                if (!parseLL(argv[++i], tv) || tv < 1 || tv > 256) {
+                    cerr << "Jumlah thread tidak valid\n"; return 1;
+                }
+                threads = (int)tv;
+            } else if (a == "--worker" && i + 1 < argc) {
+                worker = argv[++i];
+                if (worker.size() > 64) {
+                    cerr << "Nama worker terlalu panjang\n"; return 1;
+                }
+            } else { cerr << "Argumen tidak dikenal: " << a << "\n"; return 1; }
+        }
+        return runPoolMiner(endpoint.substr(0, colon), (int)pv, addr,
+                            threads, worker);
+    }
     (cmd == "help" ? cout : cerr) << "ChineseTahil Core (C++)\n"
          << "Perintah: genesis | wallet | mine [alamat] [jumlah] | miner [alamat] | "
-         << "send wallet <tujuan> <CT> [--fee <CT>] | balance [alamat] | explorer | "
-         << "node --port 8334 [--api-port 8333] [--peer host:8334] | api --port 8333\n";
+         << "wallet [encrypt] | send wallet <tujuan> <CT> [--fee <CT>] | balance [alamat] | explorer | "
+         << "node --port 8334 [--api-port 8333] [--peer host:8334] | api --port 8333 | "
+         << "pool [--port 8335] [--peer host:8334] | "
+         << "pool-miner <host:port> <alamatCT> [--threads N]\n";
     return cmd == "help" ? 0 : 1;
 }

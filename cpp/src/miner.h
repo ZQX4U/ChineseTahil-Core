@@ -25,21 +25,189 @@ static bool loadLocalChain(vector<Block>& chain,
     return true;
 }
 static string walletPath() { return "data/wallet.txt"; }
+// ---- Wallet CLI terenkripsi kata sandi (opsional, dianjurkan) ----
+// Format berkas terenkripsi (izin tetap 0600):
+//   CTWALLET1
+//   address=<alamat CT publik>
+//   kdf=pbkdf2-hmac-sha256 iter=200000 salt=<hex 16 byte>
+//   cipher=aes-256-gcm nonce=<hex 12 byte> ct=<hex priv32||tag16>
+// Alamat publik disimpan polos agar mine/balance tanpa kata sandi
+// tetap berjalan; kunci privat hanya dibuka untuk send wallet.
+// Berkas polos lama (satu baris hex) tetap dibaca demi kompatibilitas
+// miner yang sudah berjalan, dengan peringatan dan perintah
+// `wallet encrypt` untuk memindahkannya. Kata sandi diambil dari
+// prompt terminal (echo mati) atau CT_WALLET_PASSWORD dari
+// lingkungan lokal pemilik; jangan tulis kata sandi di script/repo.
+static bool walletPassword(string& out, bool confirm) {
+    const char* env = getenv("CT_WALLET_PASSWORD");
+    if (env && *env) { out = env; return true; }
+    if (!isatty(STDIN_FILENO)) {
+        cerr << "Kata sandi wallet diperlukan: jalankan di terminal "
+                "atau tetapkan CT_WALLET_PASSWORD di lingkungan lokal.\n";
+        return false;
+    }
+    auto prompt = [](const char* label, string& value) {
+        cerr << label << flush;
+        termios oldt{};
+        bool echoOff = tcgetattr(STDIN_FILENO, &oldt) == 0;
+        if (echoOff) {
+            termios t = oldt; t.c_lflag &= ~(tcflag_t)ECHO;
+            tcsetattr(STDIN_FILENO, TCSANOW, &t);
+        }
+        bool ok = (bool)std::getline(cin, value);
+        if (echoOff) tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+        cerr << "\n";
+        return ok;
+    };
+    if (!prompt("Kata sandi wallet CLI: ", out) || out.empty()) {
+        cerr << "Kata sandi kosong ditolak.\n";
+        return false;
+    }
+    if (confirm) {
+        string again;
+        if (!prompt("Ulangi kata sandi wallet CLI: ", again)
+            || again != out) {
+            cerr << "Kata sandi tidak sama; wallet tidak diubah.\n";
+            OPENSSL_cleanse(out.data(), out.size());
+            return false;
+        }
+        OPENSSL_cleanse(again.data(), again.size());
+    }
+    return true;
+}
+static bool walletKeyFromPassword(const string& password,
+                                  const vector<uint8_t>& salt,
+                                  array<uint8_t, 32>& key) {
+    return PKCS5_PBKDF2_HMAC(password.data(), (int)password.size(),
+                             salt.data(), (int)salt.size(), 200000,
+                             EVP_sha256(), (int)key.size(),
+                             key.data()) == 1;
+}
+static bool encryptWalletContent(const Wallet& w, const string& password,
+                                 string& content) {
+    vector<uint8_t> salt(16), nonceBytes(12);
+    if (RAND_bytes(salt.data(), (int)salt.size()) != 1
+        || RAND_bytes(nonceBytes.data(), (int)nonceBytes.size()) != 1)
+        return false;
+    array<uint8_t, 32> key{};
+    array<uint8_t, 12> nonce{};
+    copy(nonceBytes.begin(), nonceBytes.end(), nonce.begin());
+    string privHex = w.privHex();
+    vector<uint8_t> priv = unhex(privHex);
+    vector<uint8_t> aad(w.address.begin(), w.address.end());
+    vector<uint8_t> ctTag;
+    bool ok = priv.size() == 32
+        && walletKeyFromPassword(password, salt, key)
+        && aesGcmEncrypt(key, nonce, aad,
+                         string((const char*)priv.data(), priv.size()),
+                         ctTag);
+    OPENSSL_cleanse(key.data(), key.size());
+    OPENSSL_cleanse(priv.data(), priv.size());
+    OPENSSL_cleanse(privHex.data(), privHex.size());
+    if (!ok) return false;
+    content = "CTWALLET1\naddress=" + w.address
+        + "\nkdf=pbkdf2-hmac-sha256 iter=200000 salt=" + hexOf(salt)
+        + "\ncipher=aes-256-gcm nonce=" + hexOf(nonceBytes)
+        + " ct=" + hexOf(ctTag) + "\n";
+    return true;
+}
+static bool parseEncryptedWallet(const string& content, string& address,
+                                 vector<uint8_t>& salt,
+                                 array<uint8_t, 12>& nonce,
+                                 vector<uint8_t>& ctTag) {
+    istringstream in(content);
+    string line, kdfLine, cipherLine;
+    if (!getline(in, line) || line != "CTWALLET1") return false;
+    if (!getline(in, line) || line.rfind("address=", 0) != 0) return false;
+    address = line.substr(8);
+    if (!validAddress(address)) return false;
+    if (!getline(in, kdfLine) || !getline(in, cipherLine)) return false;
+    auto field = [](const string& text, const string& name) {
+        size_t pos = text.find(name + "=");
+        if (pos == string::npos) return string();
+        size_t begin = pos + name.size() + 1;
+        size_t end = text.find(' ', begin);
+        return text.substr(begin, end == string::npos
+                                      ? string::npos : end - begin);
+    };
+    if (kdfLine.rfind("kdf=pbkdf2-hmac-sha256 iter=200000 ", 0) != 0)
+        return false;
+    string saltHex = field(kdfLine, "salt");
+    string nonceHex = field(cipherLine, "nonce");
+    string ctHex = field(cipherLine, "ct");
+    if (cipherLine.rfind("cipher=aes-256-gcm ", 0) != 0
+        || !isLowerHex(saltHex, 32) || !isLowerHex(nonceHex, 24)
+        || !isLowerHex(ctHex, 96))
+        return false;
+    salt = unhex(saltHex);
+    vector<uint8_t> nonceBytes = unhex(nonceHex);
+    copy(nonceBytes.begin(), nonceBytes.end(), nonce.begin());
+    ctTag = unhex(ctHex);
+    return salt.size() == 16 && ctTag.size() == 48;
+}
+static bool walletFileIsEncrypted() {
+    ifstream in(walletPath());
+    string first;
+    return in && getline(in, first) && first == "CTWALLET1";
+}
 // Wallet persisten 0600, tidak pernah ditimpa diam-diam (reward ke alamat
-// yang private key-nya hilang = koin hilang selamanya)
-static bool loadWalletFile(Wallet& w, bool create) {
+// yang private key-nya hilang = koin hilang selamanya).
+// needPriv=false hanya membaca alamat publik (mine/balance), jadi
+// wallet terenkripsi tidak meminta kata sandi untuk alur miner.
+static bool loadWalletFile(Wallet& w, bool create, bool needPriv = true) {
     FileLock lock;
     ifstream in(walletPath());
     if (in) {
-        // Berkas lama yang izinnya longgar diketatkan ke 0600:
-        // isinya kunci privat polos untuk CLI lokal.
         struct stat st;
         if (stat(walletPath().c_str(), &st) == 0
             && (st.st_mode & 0077) != 0) {
             chmod(walletPath().c_str(), 0600);
             cerr << "Izin data/wallet.txt diketatkan ke 0600.\n";
         }
-        string hex; in >> hex;
+        string content((istreambuf_iterator<char>(in)),
+                       istreambuf_iterator<char>());
+        if (content.rfind("CTWALLET1\n", 0) == 0) {
+            string address;
+            vector<uint8_t> salt, ctTag;
+            array<uint8_t, 12> nonce{};
+            if (!parseEncryptedWallet(content, address, salt, nonce, ctTag)) {
+                cerr << "File wallet terenkripsi data/wallet.txt rusak\n";
+                return false;
+            }
+            if (!needPriv) {
+                w = Wallet();
+                w.address = address;
+                return true;
+            }
+            string password;
+            if (!walletPassword(password, false)) return false;
+            array<uint8_t, 32> key{};
+            string priv;
+            vector<uint8_t> aad(address.begin(), address.end());
+            bool ok = walletKeyFromPassword(password, salt, key)
+                && aesGcmDecrypt(key, nonce, aad, ctTag, priv);
+            OPENSSL_cleanse(key.data(), key.size());
+            OPENSSL_cleanse(password.data(), password.size());
+            if (!ok || priv.size() != 32) {
+                cerr << "Kata sandi wallet salah atau berkas rusak.\n";
+                return false;
+            }
+            string privHex = hexOf(vector<uint8_t>(priv.begin(), priv.end()));
+            OPENSSL_cleanse(priv.data(), priv.size());
+            if (!Wallet::validPrivHex(privHex)) {
+                cerr << "Isi wallet terenkripsi tidak valid.\n";
+                return false;
+            }
+            w = Wallet::fromHex(privHex);
+            OPENSSL_cleanse(privHex.data(), privHex.size());
+            if (w.address != address) {
+                cerr << "Alamat wallet terenkripsi tidak cocok.\n";
+                return false;
+            }
+            return true;
+        }
+        istringstream first(content);
+        string hex; first >> hex;
         if (!Wallet::validPrivHex(hex)) {
             cerr << "File wallet data/wallet.txt rusak\n";
             return false;
@@ -54,13 +222,50 @@ static bool loadWalletFile(Wallet& w, bool create) {
     mkdir("data", 0700);
     chmod("data", 0700);
     w = Wallet::generate();
+    string content;
+    const char* env = getenv("CT_WALLET_PASSWORD");
+    if (env && *env) {
+        if (!encryptWalletContent(w, env, content)) {
+            cerr << "Gagal mengenkripsi wallet baru\n";
+            return false;
+        }
+    } else {
+        // Tanpa kata sandi eksplisit, perilaku lama dipertahankan
+        // agar miner/script tidak macet; perintah wallet memberi
+        // peringatan dan jalan enkripsi. Jangan simpan saldo besar.
+        content = w.privHex() + "\n";
+    }
     int fd = open(walletPath().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) return loadWalletFile(w, false);  // balapan proses lain: pakai yang ada
-    string content = w.privHex() + "\n";
+    if (fd < 0) return loadWalletFile(w, false, needPriv);
     bool ok = write(fd, content.data(), content.size()) == (ssize_t)content.size()
         && fsync(fd) == 0;
     close(fd);
+    OPENSSL_cleanse(content.data(), content.size());
     if (!ok) { cerr << "Gagal menyimpan wallet\n"; return false; }
+    return true;
+}
+// Pindahkan wallet polos lama ke format terenkripsi kata sandi.
+// Alamat tidak berubah; berkas diganti atomik dengan izin 0600.
+static bool encryptWalletFile() {
+    if (walletFileIsEncrypted()) {
+        cout << "Wallet CLI sudah terenkripsi kata sandi.\n";
+        return true;
+    }
+    Wallet w;
+    if (!loadWalletFile(w, false, true)) return false;
+    string password, content;
+    if (!walletPassword(password, true)) return false;
+    bool ok = encryptWalletContent(w, password, content);
+    OPENSSL_cleanse(password.data(), password.size());
+    if (!ok || !writeAtomic(walletPath(), content)) {
+        cerr << "Gagal mengenkripsi data/wallet.txt; berkas lama dipertahankan.\n";
+        return false;
+    }
+    chmod(walletPath().c_str(), 0600);
+    cout << "Wallet CLI terenkripsi kata sandi. Alamat tetap "
+         << w.address << "\n";
+    cout << "Kata sandi yang hilang berarti kunci tidak dapat dibuka; "
+            "cadangkan kata sandi secara luring.\n";
     return true;
 }
 // Saring mempool file jadi daftar pending yang sah berurutan terhadap rantai

@@ -73,15 +73,17 @@ PYEOF
 }
 # batas persis: tip 99 -> tx masuk blok 100, coinbase blok 1 belum matang
 mkdir -p "$WORK/immature" && gen_chain 99 "$WORK/immature" && cd "$WORK/immature"
-check "send coinbase belum matang ditolak (blok 100)" '! "$BIN" send "$PRIV" "$RECV" 5 >/dev/null 2>&1'
+printf '%s\n' "$PRIV" > data/wallet.txt && chmod 600 data/wallet.txt
+check "send coinbase belum matang ditolak (blok 100)" '! "$BIN" send wallet "$RECV" 5 >/dev/null 2>&1'
 BAL=$("$BIN" balance "$ADDR")
 check "saldo tampil matang 0 belum matang 50 ($BAL)" 'echo "$BAL" | grep -q "matang 0 CT, belum matang 50 CT"'
 # tip 100 -> tx masuk blok 101, coinbase blok 1 matang
 mkdir -p "$WORK/a" && gen_chain 100 "$WORK/a" && cd "$WORK/a"
+printf '%s\n' "$PRIV" > data/wallet.txt && chmod 600 data/wallet.txt
 BAL=$("$BIN" balance "$ADDR")
 check "saldo miner 50 CT matang ($BAL)" 'echo "$BAL" | grep -q "= 50 CT (matang 50 CT"'
-"$BIN" send "$PRIV" "$RECV" 5 >/dev/null && ok "send coinbase matang masuk mempool (blok 101)" || bad "send coinbase matang masuk mempool (blok 101)"
-"$BIN" send "$PRIV" "$RECV" 1 >/dev/null && ok "send kedua nonce sesudah pending" || bad "send kedua nonce sesudah pending"
+"$BIN" send wallet "$RECV" 5 >/dev/null && ok "send coinbase matang masuk mempool (blok 101)" || bad "send coinbase matang masuk mempool (blok 101)"
+"$BIN" send wallet "$RECV" 1 >/dev/null && ok "send kedua nonce sesudah pending" || bad "send kedua nonce sesudah pending"
 BAL=$("$BIN" balance "$ADDR")
 check "saldo matang dikurangi pending+fee 43.998 ($BAL)" 'echo "$BAL" | grep -q "matang 43.998 CT"'
 "$BIN" miner "$ADDR" >/dev/null 2>&1 & MINERPID=$!
@@ -233,7 +235,7 @@ def raw(req):
         except Exception: pass
         return data
 def post(body):
-    return raw(b"POST /tx HTTP/1.1\r\nHost: x\r\nContent-Length: "+str(len(body)).encode()+b"\r\n\r\n"+body)
+    return raw(b"POST /tx HTTP/1.1\r\nHost: localhost\r\nContent-Length: "+str(len(body)).encode()+b"\r\n\r\n"+body)
 for name,body in [
     ("float", b'{"sender":"x","recipient":"y","amount":1.5,"nonce":0,"pubkey":"","sig":[],"txid":"'+b"0"*64+b'"}'),
     ("dupkey", b'{"sender":"x","sender":"y","recipient":"y","amount":1,"nonce":0,"pubkey":"","sig":[],"txid":"'+b"0"*64+b'"}'),
@@ -244,9 +246,9 @@ for name,body in [
     r=post(body)
     assert b'"ok": false' in r or b"400" in r or r==b"", (name,r[:120])
     print(name,"ditolak")
-raw(b"POST /tx HTTP/1.1\r\nHost: x\r\nContent-Length: -99999999999999999999\r\n\r\n{}")
-raw(b"POST /tx HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n{}")
-r=raw(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+raw(b"POST /tx HTTP/1.1\r\nHost: localhost\r\nContent-Length: -99999999999999999999\r\n\r\n{}")
+raw(b"POST /tx HTTP/1.1\r\nHost: localhost\r\nContent-Length: abc\r\n\r\n{}")
+r=raw(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
 assert b"ChineseTahil" in r, r[:200]
 print("node tetap hidup sesudah Content-Length jahat")
 PY
@@ -263,12 +265,14 @@ with socket.create_connection(("127.0.0.1",18343),timeout=5) as sk:
 print("peer magic salah ditolak")
 PY2
 [ $? -eq 0 ] && ok "P2P handshake magic" || bad "P2P handshake magic"
-check "send alamat invalid ditolak" '! "$BIN" send "$PRIV" "bukanalamat" 1 >/dev/null 2>&1'
-check "send jumlah desimal berlebih ditolak" '! "$BIN" send "$PRIV" "$RECV" 1.0001 >/dev/null 2>&1'
+printf '%s\n' "$PRIV" > data/wallet.txt && chmod 600 data/wallet.txt
+check "send <privhex> ditolak" '! "$BIN" send "$PRIV" "$RECV" 1 >/dev/null 2>&1'
+check "send alamat invalid ditolak" '! "$BIN" send wallet "bukanalamat" 1 >/dev/null 2>&1'
+check "send jumlah desimal berlebih ditolak" '! "$BIN" send wallet "$RECV" 1.0001 >/dev/null 2>&1'
 check "mine alamat invalid ditolak" '! "$BIN" mine "bukanalamat" 1 >/dev/null 2>&1'
 # putaran 2: alamat non-kanonik (leading 1 berlebih) harus ditolak seperti Python/wallet
 check "mine alamat non-kanonik ditolak" '! "$BIN" mine "CT1${ADDR#CT}" 1 >/dev/null 2>&1'
-check "send alamat non-kanonik ditolak" '! "$BIN" send "$PRIV" "CT1${RECV#CT}" 1 >/dev/null 2>&1'
+check "send alamat non-kanonik ditolak" '! "$BIN" send wallet "CT1${RECV#CT}" 1 >/dev/null 2>&1'
 
 echo "== wallet persisten + mine persisten + file korup =="
 mkdir -p "$WORK/w" && cd "$WORK/w"
@@ -292,24 +296,103 @@ check "node argumen asing ditolak" '! "$BIN" node --admin >/dev/null 2>&1'
 check "node port P2P=API ditolak" '! "$BIN" node --port 19001 --api-port 19001 >/dev/null 2>&1'
 check "balance alamat invalid ditolak" '! "$BIN" balance bukanalamat >/dev/null 2>&1'
 mkdir -p "$WORK/cli" && gen_chain 100 "$WORK/cli" && cd "$WORK/cli"
-check "send jumlah 0 ditolak" '! "$BIN" send "$PRIV" "$RECV" 0 >/dev/null 2>&1'
-check "send jumlah negatif ditolak" '! "$BIN" send "$PRIV" "$RECV" -1 >/dev/null 2>&1'
-check "send jumlah 4 desimal ditolak" '! "$BIN" send "$PRIV" "$RECV" 1.0001 >/dev/null 2>&1'
-check "send jumlah eksponen ditolak" '! "$BIN" send "$PRIV" "$RECV" 1e3 >/dev/null 2>&1'
-check "send jumlah di atas suplai ditolak" '! "$BIN" send "$PRIV" "$RECV" 1000000.001 >/dev/null 2>&1'
-check "send wallet belum ada ditolak" '! "$BIN" send wallet "$RECV" 1 >/dev/null 2>&1'
-"$BIN" send "$PRIV" "$RECV" .5 >/dev/null 2>&1 && ok "send .5 CT sah" || bad "send .5 CT sah"
-"$BIN" send "$PRIV" "$RECV" 5. >/dev/null 2>&1 && ok "send 5. CT sah" || bad "send 5. CT sah"
+printf '%s\n' "$PRIV" > data/wallet.txt && chmod 600 data/wallet.txt
+check "send jumlah 0 ditolak" '! "$BIN" send wallet "$RECV" 0 >/dev/null 2>&1'
+check "send jumlah negatif ditolak" '! "$BIN" send wallet "$RECV" -1 >/dev/null 2>&1'
+check "send jumlah 4 desimal ditolak" '! "$BIN" send wallet "$RECV" 1.0001 >/dev/null 2>&1'
+check "send jumlah eksponen ditolak" '! "$BIN" send wallet "$RECV" 1e3 >/dev/null 2>&1'
+check "send jumlah di atas suplai ditolak" '! "$BIN" send wallet "$RECV" 1000000.001 >/dev/null 2>&1'
+mkdir -p "$WORK/nowallet" && (cd "$WORK/nowallet" && ! "$BIN" send wallet "$RECV" 1 >/dev/null 2>&1) && ok "send wallet belum ada ditolak" || bad "send wallet belum ada ditolak"
+"$BIN" send wallet "$RECV" .5 >/dev/null 2>&1 && ok "send .5 CT sah" || bad "send .5 CT sah"
+"$BIN" send wallet "$RECV" 5. >/dev/null 2>&1 && ok "send 5. CT sah" || bad "send 5. CT sah"
 BAL=$("$BIN" balance "$ADDR")
 check "saldo pending pecahan+fee persis 44.498 ($BAL)" 'echo "$BAL" | grep -q "matang 44.498 CT"'
-check "send --fee 0 ditolak" '! "$BIN" send "$PRIV" "$RECV" 1 --fee 0 >/dev/null 2>&1'
-check "send --fee 0.0001 ditolak" '! "$BIN" send "$PRIV" "$RECV" 1 --fee 0.0001 >/dev/null 2>&1'
-OUT=$("$BIN" send "$PRIV" "$RECV" 1 --fee 0.005 2>&1)
+check "send --fee 0 ditolak" '! "$BIN" send wallet "$RECV" 1 --fee 0 >/dev/null 2>&1'
+check "send --fee 0.0001 ditolak" '! "$BIN" send wallet "$RECV" 1 --fee 0.0001 >/dev/null 2>&1'
+OUT=$("$BIN" send wallet "$RECV" 1 --fee 0.005 2>&1)
 check "send --fee 0.005 tampil fee ($OUT)" 'echo "$OUT" | grep -q "Fee transaksi: 0.005 CT"'
 mkdir -p "$WORK/badwallet/data" && cd "$WORK/badwallet"
 echo rusak > data/wallet.txt
 check "wallet file rusak ditolak" '! "$BIN" wallet >/dev/null 2>&1'
 check "send wallet rusak ditolak" '! "$BIN" send wallet "$RECV" 1 >/dev/null 2>&1'
+
+echo "== Host/XFF, wallet terenkripsi, regtest terisolasi =="
+mkdir -p "$WORK/hosttest" && cp -r "$WORK/chain-a" "$WORK/hosttest/data" && cd "$WORK/hosttest"
+"$BIN" node --port 18347 --api-port 18348 >node.log 2>&1 & HOSTPID=$!; PIDS="$PIDS $HOSTPID"
+sleep 1
+python3 - <<'PYEOF'
+import socket
+def raw(req):
+    with socket.create_connection(("127.0.0.1",18348),timeout=5) as s:
+        s.sendall(req); s.shutdown(socket.SHUT_WR)
+        data=b""
+        while True:
+            chunk=s.recv(4096)
+            if not chunk: break
+            data+=chunk
+        return data
+assert b" 400 " in raw(b"GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n"), "Host asing"
+assert b" 400 " in raw(b"GET / HTTP/1.1\r\n\r\n"), "Host kosong 1.1"
+assert b" 400 " in raw(b"GET / HTTP/1.1\r\nHost: \r\n\r\n"), "Host kosong nilai"
+assert b"ChineseTahil" in raw(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+assert b"ChineseTahil" in raw(b"GET / HTTP/1.0\r\n\r\n"), "HTTP/1.0 tanpa Host"
+codes=[]
+for i in range(65):
+    r=raw(b"POST /tx HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+          b"X-Forwarded-For: 10.0.0."+str(i).encode()+b"\r\nContent-Length: 2\r\n\r\n{}")
+    codes.append(r.split(b" ",2)[1])
+assert b"429" in codes, codes
+print("Host asing/kosong ditolak; XFF tanpa konfigurasi proxy tidak dipercaya")
+PYEOF
+[ $? -eq 0 ] && ok "Host validasi + XFF tidak dipercaya tanpa CT_TRUST_XFF" || bad "Host validasi + XFF tidak dipercaya tanpa CT_TRUST_XFF"
+kill $HOSTPID 2>/dev/null; wait $HOSTPID 2>/dev/null
+CT_TRUST_XFF=1 "$BIN" node --port 18349 --api-port 18350 >node2.log 2>&1 & HOSTPID=$!; PIDS="$PIDS $HOSTPID"
+sleep 1
+python3 - <<'PYEOF'
+import socket
+def raw(req):
+    with socket.create_connection(("127.0.0.1",18350),timeout=5) as s:
+        s.sendall(req); s.shutdown(socket.SHUT_WR)
+        data=b""
+        while True:
+            chunk=s.recv(4096)
+            if not chunk: break
+            data+=chunk
+        return data
+codes=[]
+for i in range(65):
+    r=raw(b"POST /tx HTTP/1.1\r\nHost: node.zqx4u.biz.id\r\nContent-Type: application/json\r\n"
+          b"X-Forwarded-For: 10.0.1."+str(i).encode()+b"\r\nContent-Length: 2\r\n\r\n{}")
+    codes.append(r.split(b" ",2)[1])
+assert b"429" not in codes, codes
+print("CT_TRUST_XFF=1: IP klien berbeda dari proxy loopback dapat jatah sendiri")
+PYEOF
+[ $? -eq 0 ] && ok "XFF dipercaya hanya dengan CT_TRUST_XFF=1" || bad "XFF dipercaya hanya dengan CT_TRUST_XFF=1"
+kill $HOSTPID 2>/dev/null; wait $HOSTPID 2>/dev/null
+
+mkdir -p "$WORK/encwallet" && gen_chain 100 "$WORK/encwallet" && cd "$WORK/encwallet"
+printf '%s\n' "$PRIV" > data/wallet.txt && chmod 600 data/wallet.txt
+CT_WALLET_PASSWORD='kata-sandi-tes-123' "$BIN" wallet encrypt >/dev/null 2>&1 \
+  && ok "wallet encrypt polos ke terenkripsi" || bad "wallet encrypt polos ke terenkripsi"
+check "berkas terenkripsi tanpa kunci polos" 'head -1 data/wallet.txt | grep -q CTWALLET1 && ! grep -q "$PRIV" data/wallet.txt'
+check "wallet terenkripsi izin 0600" '[ "$(stat -c %a data/wallet.txt)" = "600" ]'
+WADDR=$("$BIN" wallet 2>/dev/null | head -1)
+check "alamat wallet terenkripsi tanpa kata sandi ($WADDR)" 'echo "$WADDR" | grep -q "$ADDR"'
+check "balance wallet terenkripsi tanpa kata sandi" '"$BIN" balance >/dev/null 2>&1'
+check "send kata sandi salah ditolak" '! CT_WALLET_PASSWORD=salah "$BIN" send wallet "$RECV" 1 >/dev/null 2>&1'
+CT_WALLET_PASSWORD='kata-sandi-tes-123' "$BIN" send wallet "$RECV" 1 >/dev/null 2>&1 \
+  && ok "send wallet terenkripsi kata sandi benar" || bad "send wallet terenkripsi kata sandi benar"
+
+mkdir -p "$WORK/regtest" && cd "$WORK/regtest"
+check "genesis regtest berbeda mainnet" '[ "$(CT_REGTEST=1 "$BIN" genesis 2>/dev/null)" != "$("$BIN" genesis)" ]'
+CT_REGTEST=1 timeout 60 "$BIN" mine >/dev/null 2>&1 \
+  && CT_REGTEST=1 timeout 60 "$BIN" mine >/dev/null 2>&1 \
+  && ok "regtest mine cepat kesulitan 3" || bad "regtest mine cepat kesulitan 3"
+EXP=$(CT_REGTEST=1 "$BIN" explorer 2>/dev/null | tail -1)
+check "rantai regtest valid di regtest ($EXP)" 'echo "$EXP" | grep -q "Valid: ya"'
+check "rantai regtest ditolak mainnet" '! "$BIN" explorer >/dev/null 2>&1'
+cd "$WORK/a"
+check "rantai mainnet ditolak regtest" '! CT_REGTEST=1 "$BIN" explorer >/dev/null 2>&1'
 
 echo "== paritas Python/C++ 520 blok + reorg + payload rusak =="
 cd "$(dirname "$BIN")"
@@ -320,6 +403,16 @@ if python3 tests/resilience_tests.py; then ok "ketahanan DeepSeek lokal"; else b
 
 echo "== enkripsi P2P opsional enc1 + fallback teks biasa =="
 if python3 tests/enc_p2p_tests.py; then ok "enkripsi P2P enc1"; else bad "enkripsi P2P enc1"; fi
+
+echo "== gateway mining non-kustodian (pool) =="
+if python3 tests/pool_tests.py; then ok "pool mining non-kustodian"; else bad "pool mining non-kustodian"; fi
+
+echo "== state akun deterministik + paritas vektor =="
+if python3 tests/account_state_tests.py; then ok "state akun + reorg hashrate"; else bad "state akun + reorg hashrate"; fi
+if python3 tests/vector_parity_tests.py; then ok "paritas vektor Python/JS/Java"; else bad "paritas vektor Python/JS/Java"; fi
+
+echo "== simulasi jaringan adversarial lokal: time-warp/IBD/selfish/eclipse/latensi =="
+if python3 tests/adversarial_sim.py; then ok "simulasi adversarial lokal"; else bad "simulasi adversarial lokal"; fi
 
 echo "== hasil: $PASS lolos, $FAIL gagal =="
 [ "$FAIL" -eq 0 ]

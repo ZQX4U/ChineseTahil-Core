@@ -103,4 +103,26 @@ assert.strictEqual(read("windows-build/app/app.js"),app,"app.js windows basi");
 assert.strictEqual(read("windows-build/app/wallet-core.js"),core,"wallet-core windows basi");
 assert.ok(pkg.build.files.includes("app/app.js"));
 
+// fitur setara Android: Ganti Akun, sinkron 15 detik, verifikasi kata
+// sandi kirim, auto-lock 2 menit, QR terima panel putih
+for(const id of["accountBtn","accountModal","accountList","accountCancel",
+ "passwordModal","sendPassword","passwordYes","passwordCancel","recvQr"])
+ assert.ok(html.includes(`id="${id}"`),id);
+assert.ok(html.includes(".qrpanel{background:#fff"),"panel QR putih pekat");
+for(const k of["switchAccount","accountN","chooseAccountMsg","newAccount",
+ "loadingAccounts","multiAccountNoSeed","accountActive","verifyPasswordTitle",
+ "verifyPasswordNote","verifyAndSend","autoLockRule","qrAlt"])
+ for(const lang of["id","en","zh"])assert.ok(keys[lang].has(k),lang+"."+k);
+assert.ok(app.includes("derivePrivFromMnemonic(sessionSeed,index)"),"turunan akun dari frasa sesi");
+assert.ok(app.includes("accountCount<20"),"maks 20 akun");
+assert.ok(app.includes("setInterval(syncChain,15000)"),"sinkron otomatis 15 detik");
+assert.ok(app.includes('NODE+"/summary"'),"cek ringkasan sebelum muat rantai penuh");
+assert.ok(app.includes("AUTO_LOCK_MS=120000"),"auto-lock 2 menit");
+assert.ok(app.includes("sessionSeed=null"),"sesi dibersihkan saat kunci");
+assert.ok(app.includes("await verifySendPassword()"),"verifikasi kata sandi sebelum kirim");
+assert.ok(app.indexOf("await verifySendPassword()")<app.indexOf("makeTx(wallet,to,amount,state.nonce,fee)"),
+ "verifikasi mendahului tanda tangan");
+assert.ok(app.includes("qrMatrix(uri)"),"QR digambar dari matriks lokal");
+assert.ok(core.includes("function qrMatrix"),"encoder QR lokal di inti");
+
 console.log("DESKTOP WALLET UI OK ("+keys.id.size+" kunci i18n x3 bahasa)");

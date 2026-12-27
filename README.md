@@ -17,7 +17,7 @@ English version: [README.en.md](README.en.md)
 - Seed node publik: `node.zqx4u.biz.id:8334` (protokol antar-node).
 - Penjelajah blok: https://node.zqx4u.biz.id
 - Situs web: https://zqx4u.biz.id
-- Dompet: CTWallet untuk Android 2.0.1 (`wallet/`), CTWallet Desktop
+- Dompet: CTWallet untuk Android 1.0.0 (`wallet/`), CTWallet Desktop 1.0.0
   (`wallet-desktop/`), dan sumber CTWallet untuk iPhone 1.0.0
   (`wallet-ios/`, dibangun dengan Xcode di macOS). Dompet tidak
   menambang; penambang adalah program terpisah.
@@ -90,6 +90,16 @@ atau seed node publik). Imbalan blok dan fee transaksi dibayarkan ke
 alamat penambang dan baru dapat digunakan sesudah 100 blok. Penambangan
 hanya boleh dilakukan pada perangkat atau server milik Anda sendiri, atau
 dengan izin tertulis pemilik layanan yang digunakan.
+
+Alternatif tanpa menjalankan node sendiri adalah gateway mining
+non-kustodian: server pool memberi template blok dan coinbase dibayar
+langsung ke alamat penambang yang menemukan blok, tanpa server
+memegang kunci atau koin penambang. Ini setara solo mining yang
+di-hosting; share tidak dibayar dan tidak ada pembagian hasil.
+
+    ./chinesetahild pool-miner <host-pool>:8335 <alamat-CT-Anda>
+
+Dokumentasi lengkap ada di [docs/pool-mining.md](docs/pool-mining.md).
 
 ## Dompet
 

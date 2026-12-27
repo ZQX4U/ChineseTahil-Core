@@ -67,7 +67,15 @@ struct Tx {
         for (size_t i = 0; i < v.size();) {
             unsigned char c = v[i];
             if (c == '"' || c == '\\') { out += '\\'; out += (char)c; i++; }
-            else if (c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; i++; }
+            // Escape pendek + DEL persis json.dumps Python: byte kanonik
+            // (digest/ukuran blok) wajib identik antar-implementasi untuk
+            // string apa pun, bukan hanya alamat/hex ASCII yang sah.
+            else if (c == '\b') { out += "\\b"; i++; }
+            else if (c == '\f') { out += "\\f"; i++; }
+            else if (c == '\n') { out += "\\n"; i++; }
+            else if (c == '\r') { out += "\\r"; i++; }
+            else if (c == '\t') { out += "\\t"; i++; }
+            else if (c < 0x20 || c == 0x7f) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; i++; }
             else if (c < 0x80) { out += (char)c; i++; }
             else {
                 int need = (c >= 0xF0) ? 3 : (c >= 0xE0) ? 2 : (c >= 0xC0) ? 1 : -1;
@@ -98,6 +106,11 @@ struct Tx {
     string canonical(bool withSig) const {
         ostringstream o;
         o << "{\"amount\":" << amount;
+        // Chain ID hanya pada regtest: digest/txid transaksi regtest
+        // berbeda dari mainnet, jadi transaksi regtest ditolak node
+        // mainnet (txid/tanda tangan tidak cocok) dan sebaliknya.
+        // Kanonik mainnet tidak berubah sama sekali.
+        if (regtestMode()) o << ",\"chain_id\":\"CT-REGTEST-1\"";
         if (sender != "COINBASE") o << ",\"fee\":" << fee;
         o << ",\"nonce\":" << nonce << ",\"pubkey\":\"" << esc(pubkey)
           << "\",\"recipient\":\"" << esc(recipient) << "\",\"sender\":\"" << esc(sender) << "\"";
@@ -115,6 +128,7 @@ struct Tx {
     string canonicalFull() const {
         ostringstream o;
         o << "{\"amount\":" << amount;
+        if (regtestMode()) o << ",\"chain_id\":\"CT-REGTEST-1\"";
         if (sender != "COINBASE") o << ",\"fee\":" << fee;
         o << ",\"nonce\":" << nonce << ",\"pubkey\":\"" << esc(pubkey)
           << "\",\"recipient\":\"" << esc(recipient) << "\",\"sender\":\"" << esc(sender) << "\",\"sig\":[";

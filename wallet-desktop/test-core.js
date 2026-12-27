@@ -108,7 +108,11 @@ const txid=n=>n.toString(16).padStart(64,"0");
  assert.strictEqual(derived.address,"CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94");
  const acct1=await c.walletFromPriv(await c.derivePrivFromMnemonic(m,1));
  assert.notStrictEqual(acct1.address,derived.address);
+ const acct19=await c.walletFromPriv(await c.derivePrivFromMnemonic(m,19));
+ assert.notStrictEqual(acct19.address,derived.address);
+ assert.notStrictEqual(acct19.address,acct1.address);
  await assert.rejects(()=>c.derivePrivFromMnemonic(m,20));
+ await assert.rejects(()=>c.derivePrivFromMnemonic(m,-1));
  await assert.rejects(()=>c.derivePrivFromMnemonic(m.replace("about","zoo")));
  const generated=await c.generateMnemonic();
  assert.strictEqual(await c.validMnemonic(generated),true);
@@ -405,6 +409,23 @@ const txid=n=>n.toString(16).padStart(64,"0");
  for(const bad of[null,42,"bukan json","{}",'{"blocks":{}}','{"blocks":null}'])
   assert.strictEqual(c.parseChainJson(bad),null,
    "parseChainJson rusak "+JSON.stringify(bad));
+
+ // --- QR terima lokal: matriks versi 8-M 49x49, pola penemu/waktu utuh,
+ // URI berjumlah maksimum muat, teks kepanjangan ditolak. Matriks yang sama
+ // diverifikasi dapat dipindai balik ZXing di luar suite ini.
+ const qrUri=c.paymentUri(derived.address,1500);
+ const qr=c.qrMatrix(qrUri);
+ assert.strictEqual(qr.length,49);
+ assert.ok(qr.every(row=>row.length===49));
+ assert.ok(qr[0].slice(0,7).every(Boolean),"pola penemu atas");
+ assert.ok(qr[3].slice(0,7).every((v,i)=>v===(i!==1&&i!==5)),"pola penemu tengah");
+ assert.strictEqual(qr[6][8],true,"pola waktu baris");
+ assert.strictEqual(qr[8][6],true,"pola waktu kolom");
+ assert.strictEqual(qr[41][8],true,"modul gelap");
+ assert.ok(c.qrMatrix(c.paymentUri(derived.address,999999999)));
+ assert.strictEqual(c.qrMatrix("x".repeat(153)),null);
+ assert.strictEqual(c.qrMatrix(""),null);
+ assert.notDeepStrictEqual(c.qrMatrix(qrUri),c.qrMatrix(c.paymentUri(acct1.address,1500)));
 
  console.log("DESKTOP WALLET CORE OK");
 })().catch(e=>{console.error(e);process.exit(1);});

@@ -31,7 +31,21 @@ static bool rateOk(const string& ip, int limit, int cost = 1,
     // ber-batch tidak boleh kena batas pesan P2P umum.
     lock_guard<mutex> lock(g_rate_mu);
     long long now = time(nullptr);
-    if (g_rate.size() > 10000) g_rate.clear();
+    // Jangan reset global: penyerang yang memutar IP/XFF sampai peta
+    // penuh tidak boleh menghapus jatah semua pengguna lain. Buang
+    // hanya entri kedaluwarsa; bila masih penuh, buang yang tertua.
+    if (g_rate.size() > 10000) {
+        for (auto it = g_rate.begin(); it != g_rate.end();) {
+            if (now - it->second.first >= 60) it = g_rate.erase(it);
+            else ++it;
+        }
+        while (g_rate.size() > 10000) {
+            auto oldest = g_rate.begin();
+            for (auto it = g_rate.begin(); it != g_rate.end(); ++it)
+                if (it->second.first < oldest->second.first) oldest = it;
+            g_rate.erase(oldest);
+        }
+    }
     auto& e = g_rate[ip + "|" + bucket];
     if (now - e.first >= 60) e = {now, 0};
     e.second += cost;
@@ -39,6 +53,11 @@ static bool rateOk(const string& ip, int limit, int cost = 1,
 }
 // P2P 8334 terpisah dari API HTTP 8333 (localhost belakang Caddy), gaya Bitcoin
 static const char* NETWORK_MAGIC = "CTAHIL";
+// Magic regtest berbeda: peer regtest dan mainnet saling menolak
+// handshake, jadi rantai uji tidak dapat bocor lewat P2P.
+static const char* networkMagic() {
+    return regtestMode() ? "CTREGTEST" : NETWORK_MAGIC;
+}
 static const long long PROTOCOL_VERSION = 1;
 static mutex g_ban_mu;
 static map<string, pair<int,long long>> g_bans;  // ip -> (strikes, ban_until)
@@ -53,7 +72,16 @@ static bool isBanned(const string& ip) {
 }
 static void strikePeer(const string& ip) {
     lock_guard<mutex> lock(g_ban_mu);
-    if (g_bans.size() > 10000) g_bans.clear();
+    // Sama seperti rate limit: jangan hapus semua ban sekaligus.
+    if (g_bans.size() > 10000) {
+        long long now = time(nullptr);
+        for (auto it = g_bans.begin(); it != g_bans.end();) {
+            if (it->second.second <= now && it->second.first == 0)
+                it = g_bans.erase(it);
+            else ++it;
+        }
+        while (g_bans.size() > 10000) g_bans.erase(g_bans.begin());
+    }
     auto& e = g_bans[ip];
     if (++e.first >= 3) { e.second = time(nullptr) + 600; e.first = 0; }
 }
@@ -89,7 +117,7 @@ static Json versionMsg(int myPort, const string& epkHex = "") {
     Json m; m.type = Json::OBJ;
     lock_guard<mutex> lock(g_mu);
     reloadLocked();
-    m.o["type"] = Json::str("version"); m.o["magic"] = Json::str(NETWORK_MAGIC);
+    m.o["type"] = Json::str("version"); m.o["magic"] = Json::str(networkMagic());
     m.o["version"] = Json::num(PROTOCOL_VERSION);
     m.o["height"] = Json::num(g_chain.back().index);
     m.o["tip"] = Json::str(g_chain.back().hash);
@@ -107,9 +135,11 @@ static bool validVersion(const Json& m) {
     auto *t = m.get("type"), *mg = m.get("magic"), *v = m.get("version"),
          *h = m.get("height"), *tip = m.get("tip");
     return t && t->type == Json::STR && t->s == "version"
-        && mg && mg->type == Json::STR && mg->s == NETWORK_MAGIC
+        && mg && mg->type == Json::STR && mg->s == networkMagic()
         && v && v->type == Json::NUM && v->n >= 1
-        && h && h->type == Json::NUM && h->n >= 0
+        // Batas tinggi sama batas panjang rantai: klaim LLONG_MAX
+        // ditolak di handshake, bukan overflow pada claimedHeight+1.
+        && h && h->type == Json::NUM && h->n >= 0 && h->n < 1000000
         && tip && tip->type == Json::STR && isHex(tip->s, 64);
 }
 enum MsgStatus { CT_MSG_OK, CT_MSG_EOF, CT_MSG_BAD };
@@ -299,13 +329,13 @@ static bool deriveEncSession(const EphemeralKey& mine,
     }
     const vector<uint8_t>& initEpk = initiator ? mine.pub : peerEpk;
     const vector<uint8_t>& respEpk = initiator ? peerEpk : mine.pub;
-    vector<uint8_t> saltIn(NETWORK_MAGIC, NETWORK_MAGIC + strlen(NETWORK_MAGIC));
+    vector<uint8_t> saltIn(networkMagic(), networkMagic() + strlen(networkMagic()));
     saltIn.push_back(0);
     saltIn.insert(saltIn.end(), initEpk.begin(), initEpk.end());
     saltIn.insert(saltIn.end(), respEpk.begin(), respEpk.end());
     vector<uint8_t> salt = sha256(saltIn);
     auto infoFor = [&](const char* dir) {
-        string prefix = string(NETWORK_MAGIC) + " enc1 " + dir;
+        string prefix = string(networkMagic()) + " enc1 " + dir;
         vector<uint8_t> info(prefix.begin(), prefix.end());
         info.push_back(0);
         info.insert(info.end(), initEpk.begin(), initEpk.end());
@@ -335,7 +365,7 @@ static array<uint8_t, 12> encNonce(uint64_t ctr) {
     return nonce;
 }
 static vector<uint8_t> encAad(bool initiatorToResponder, uint64_t ctr) {
-    string prefix = string(NETWORK_MAGIC)
+    string prefix = string(networkMagic())
                   + (initiatorToResponder ? "|i2r|" : "|r2i|");
     vector<uint8_t> aad(prefix.begin(), prefix.end());
     for (int i = 0; i < 8; i++) aad.push_back((uint8_t)(ctr >> (56 - 8 * i)));
@@ -470,6 +500,23 @@ struct PeerConn {
         if (!encEncryptFrame(enc, line, frame)) return false;
         return sendRawLine(frame);
     }
+    // Kirim pesan dari beberapa potongan tanpa menyalin gabungannya:
+    // respons get_chain memakai string cache bersama apa adanya.
+    // Jalur terenkripsi tetap menggabungkan (plaintext wajib utuh
+    // untuk AES-GCM) dan tetap dibatasi MAX_MSG oleh sendMsg.
+    bool sendMsgParts(const vector<const string*>& parts) {
+        if (enc.active) {
+            string joined;
+            size_t total = 0;
+            for (auto* part : parts) total += part->size();
+            joined.reserve(total);
+            for (auto* part : parts) joined += *part;
+            return sendMsg(joined);
+        }
+        for (auto* part : parts)
+            if (!sendAll(fd, *part)) return false;
+        return sendAll(fd, "\n");
+    }
     MsgStatus readRaw(Json& out, int deadlineSec = 10) {
         return readLineMsgStatus(fd, buf, out, deadlineSec);
     }
@@ -509,7 +556,7 @@ static bool initiatorHandshake(PeerConn& conn, int myPort,
     auto* at = ack.get("type");
     auto* am = ack.get("magic");
     return at && at->type == Json::STR && at->s == "verack"
-        && am && am->type == Json::STR && am->s == NETWORK_MAGIC;
+        && am && am->type == Json::STR && am->s == networkMagic();
 }
 static bool seenRelay(const string& key) {
     lock_guard<mutex> lock(g_ban_mu);
@@ -628,7 +675,7 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
     }
     conn.sendRawLine(versionMsg(myPort, myEpkHex).dump());
     Json ack; ack.type = Json::OBJ;
-    ack.o["type"] = Json::str("verack"); ack.o["magic"] = Json::str(NETWORK_MAGIC);
+    ack.o["type"] = Json::str("verack"); ack.o["magic"] = Json::str(networkMagic());
     conn.sendMsg(ack.dump());
     while (true) {
         // Deadline absolut 30 dtk per pesan P2P (handshake 10 dtk):
@@ -658,6 +705,15 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
             rate = rateOk(peerIp, 60, cost, "p2p");
         } else rate = rateOk(peerIp, 60, 1, "p2p");
         bool ok = true; string reply;
+        // Respons rantai penuh yang sedang dikirim (potongan cache,
+        // tanpa salinan) dan penjaga konkurensinya.
+        CachedChainJson chainReply;
+        bool haveChainReply = false;
+        static atomic<int> chainRepliesInFlight{0};
+        struct ChainReplyGuard {
+            atomic<int>& counter; bool held = false;
+            ~ChainReplyGuard() { if (held) counter--; }
+        } chainGuard{chainRepliesInFlight};
         if (!rate && t == "get_chain") {
             // Batas laju bukan misbehavior (banyak wallet bisa berbagi
             // satu IP NAT): balas error, jangan strike/ban peer sah.
@@ -682,26 +738,39 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
                 Json r; r.type = Json::OBJ;
                 r.o["type"] = Json::str("blocks"); r.o["from"] = Json::num(from->n);
                 Json arr; arr.type = Json::ARR;
-                for (long long i = from->n;
-                     i < (long long)snap->size() && i < from->n + count->n; i++)
-                    arr.a.push_back(blockToJson((*snap)[(size_t)i]));
+                // from boleh LLONG_MAX: jangan hitung from+count
+                // (overflow). Potong ke ukuran rantai lebih dulu.
+                size_t start = from->n >= (long long)snap->size()
+                    ? snap->size() : (size_t)from->n;
+                size_t end = min(snap->size(), start + (size_t)count->n);
+                for (size_t i = start; i < end; i++)
+                    arr.a.push_back(blockToJson((*snap)[i]));
                 r.o["blocks"] = arr;
                 r.o["height"] = Json::num(snap->back().index);
                 reply = r.dump();
             }
         } else if (t == "get_chain") {
-            // Serialisasi di-cache per tip dan dibangun di luar mutex;
-            // respons dibatasi MAX_MSG, rantai lebih besar wajib
-            // sinkron per batch get_blocks (caps "range").
-            CachedChainJson cached = blocksJsonCached();
-            if (cached.blocksJson->size() + 32 > MAX_MSG) {
+            // Serialisasi di-cache per tip, single-flight, dibangun di
+            // luar mutex; respons dibatasi MAX_MSG, rantai lebih besar
+            // wajib sinkron per batch get_blocks (caps "range").
+            // Konkurensi dibatasi global: pembaca lambat tidak dapat
+            // menghabiskan seluruh slot koneksi P2P dengan respons
+            // besar; kelebihan permintaan dibalas rate_limited.
+            if (chainRepliesInFlight.fetch_add(1) >= 4) {
+                chainRepliesInFlight--;
                 Json r; r.type = Json::OBJ;
-                r.o["error"] = Json::str("chain_too_large_use_get_blocks");
+                r.o["error"] = Json::str("rate_limited");
                 r.o["type"] = Json::str("error");
                 reply = r.dump();
             } else {
-                reply = "{\"blocks\": " + *cached.blocksJson
-                    + ", \"type\": \"chain\"}";
+                chainGuard.held = true;
+                chainReply = blocksJsonCached();
+                if (chainReply.blocksJson->size() + 32 > MAX_MSG) {
+                    Json r; r.type = Json::OBJ;
+                    r.o["error"] = Json::str("chain_too_large_use_get_blocks");
+                    r.o["type"] = Json::str("error");
+                    reply = r.dump();
+                } else haveChainReply = true;
             }
         } else if (t == "get_mempool" || t == "get_peers") {
             Json r; r.type = Json::OBJ;
@@ -784,6 +853,7 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
                 for (auto& x : *snap) {
                     if (x.hash == b.hash) known = true;
                     if (x.hash == b.prevHash) parentKnown = true;
+                    if (known && parentKnown) break;
                 }
                 if (known) { /* sudah punya */ }
                 else if (b.prevHash != snap->back().hash) {
@@ -802,7 +872,12 @@ static void handleP2P(int fd, const string& peerIp, int myPort) {
                 }
             }
         } else ok = false;  // tipe pesan asing
-        if (!reply.empty()) conn.sendMsg(reply);
+        if (haveChainReply) {
+            static const string chainPrefix = "{\"blocks\": ";
+            static const string chainSuffix = ", \"type\": \"chain\"}";
+            conn.sendMsgParts({&chainPrefix, chainReply.blocksJson.get(),
+                               &chainSuffix});
+        } else if (!reply.empty()) conn.sendMsg(reply);
         if (!ok) { strikePeer(peerIp); break; }
     }
     close(fd);

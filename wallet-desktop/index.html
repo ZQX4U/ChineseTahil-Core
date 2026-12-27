@@ -192,6 +192,17 @@ button.ghost{background:linear-gradient(150deg,rgba(255,255,255,.13),rgba(255,25
 border:1px solid rgba(255,255,255,.26);backdrop-filter:blur(14px) saturate(150%);
 box-shadow:inset 0 1px 0 rgba(255,255,255,.32)}
 button.act{box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 12px 28px rgba(217,159,43,.30)}
+.qrpanel{background:#fff;border-radius:20px;padding:18px;width:min(320px,100%);margin:18px auto 4px;
+box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 16px 36px rgba(0,0,0,.35)}
+.qrpanel canvas{display:block;width:100%;height:auto;image-rendering:pixelated}
+.acctlist{display:flex;flex-direction:column;gap:9px;margin-top:16px}
+.acctlist button{display:flex;justify-content:space-between;align-items:center;gap:14px;width:100%;
+text-align:left;padding:14px 16px;border-radius:16px;border:1px solid rgba(255,255,255,.22);
+background:linear-gradient(150deg,rgba(255,255,255,.12),rgba(255,255,255,.04));color:var(--ink);
+font:inherit;font-weight:650;cursor:pointer}
+.acctlist button:hover{background:rgba(255,255,255,.13)}
+.acctlist button.on{border-color:rgba(243,205,114,.6);color:var(--gold2)}
+.acctlist .addr{font-weight:500}
 </style></head><body>
 <div class="app">
 <aside>
@@ -240,6 +251,7 @@ button.act{box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 12px 28px rgba(217,1
     <div class="addrbox"><div class="muted small" data-i18n="walletAddress">Alamat dompet ini</div>
      <div class="addr" id="addr">Dompet belum dibuka.</div></div>
     <div class="row" style="margin-top:16px">
+     <button class="ghost" id="accountBtn" type="button">Ganti Akun · Akun 1 ›</button>
      <button class="ghost" id="copyAddr" data-i18n="copyAddress">Salin alamat</button>
      <button class="ghost" id="refresh" data-i18n="reloadChain">Muat ulang rantai</button>
      <button class="ghost" id="gotoAuth">Buka dompet</button></div>
@@ -307,6 +319,7 @@ button.act{box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 12px 28px rgba(217,1
   <div class="card span7">
    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 5 5 19"/><path d="M15 19H5V9"/></svg><span data-i18n="receiveTitle">Terima CT</span></h3>
    <div class="muted" data-i18n="receiveNote">Bagikan alamat berikut untuk menerima CT. Periksa kembali alamat sebelum membagikannya.</div>
+   <div class="qrpanel"><canvas id="recvQr" width="570" height="570" role="img" aria-label="Kode QR alamat dompet untuk menerima CT"></canvas></div>
    <div class="addrbox"><div class="addr" id="recvAddr">Dompet belum dibuka.</div></div>
    <label style="display:block;margin-top:16px"><span data-i18n="receiveAmount">Jumlah yang diminta (CT, boleh kosong)</span><input id="recvAmount" inputmode="decimal" placeholder="0"></label>
    <div class="muted small" style="margin:-6px 0 14px" data-i18n="receiveFeeNote">Jumlah yang diminta adalah jumlah yang Anda terima; pengirim membayar fee transaksi di atas jumlah tersebut.</div>
@@ -387,6 +400,7 @@ button.act{box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 12px 28px rgba(217,1
     <li data-i18n="rule4">Imbalan blok dapat digunakan setelah matang 100 blok.</li>
     <li data-i18n="rule5">Cadangkan frasa pemulihan atau berkas dompet terenkripsi; tanpa itu dompet yang hilang tidak dapat dipulihkan.</li>
     <li data-i18n="rule6">Setiap transaksi membayar fee minimal 0,001 CT (1 li) kepada penambang; total yang dibayar pengirim adalah jumlah + fee.</li>
+    <li data-i18n="autoLockRule">Dompet terkunci otomatis setelah 2 menit tidak digunakan, dan saldo disinkronkan otomatis setiap 15 detik.</li>
    </ul>
   </div>
  </div></section>
@@ -398,6 +412,28 @@ button.act{box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 12px 28px rgba(217,1
    <div class="row" style="margin-top:20px;justify-content:flex-end">
     <button class="ghost" id="confirmCancel" data-i18n="cancel">Batal</button>
     <button class="act" id="confirmYes" data-i18n="yesSend">Ya, kirim</button>
+   </div>
+  </div>
+ </div>
+ <div id="accountModal" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.62);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;z-index:50">
+  <div class="card" style="max-width:560px;width:100%;max-height:86vh;overflow-y:auto">
+   <h3 data-i18n="switchAccount">Ganti Akun</h3>
+   <div class="muted small" style="line-height:1.6" data-i18n="chooseAccountMsg">Semua akun berasal dari frasa pemulihan yang sama dan memakai kata sandi dompet yang sama. Saldo yang ditampilkan adalah saldo dapat digunakan setiap akun.</div>
+   <div class="acctlist" id="accountList"></div>
+   <div class="row" style="margin-top:18px;justify-content:flex-end">
+    <button class="ghost" id="accountCancel" data-i18n="cancel">Batal</button>
+   </div>
+  </div>
+ </div>
+ <div id="passwordModal" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.62);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;z-index:51">
+  <div class="card" style="max-width:480px;width:100%">
+   <h3 data-i18n="verifyPasswordTitle">Verifikasi kata sandi</h3>
+   <div class="muted small" style="line-height:1.6;margin-bottom:14px" data-i18n="verifyPasswordNote">Masukkan kata sandi dompet untuk menandatangani dan mengirim transaksi ini. Batal tidak mengirim apa pun.</div>
+   <label><span data-i18n="password">Kata sandi</span><input type="password" id="sendPassword" autocomplete="current-password" placeholder="••••••••"></label>
+   <div class="msg" id="passwordMsg"></div>
+   <div class="row" style="margin-top:8px;justify-content:flex-end">
+    <button class="ghost" id="passwordCancel" data-i18n="cancel">Batal</button>
+    <button class="act" id="passwordYes" data-i18n="verifyAndSend">Verifikasi dan kirim</button>
    </div>
   </div>
  </div>

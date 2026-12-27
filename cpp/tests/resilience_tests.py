@@ -14,6 +14,19 @@ BIN = os.path.join(CPP_DIR, "chinesetahild")
 PY_DIR = os.path.join(os.path.dirname(CPP_DIR), "chinesetahil")
 sys.path.insert(0, PY_DIR)
 sys.path.insert(0, os.path.join(PY_DIR, "tests"))
+# Modul Python referensi TIDAK disertakan di repo publik (keputusan
+# pemilik: node utama C++ murni; berkas Python lama tidak dikembalikan).
+# Di clone publik suite ini dilewati dengan pesan jelas, bukan gagal
+# palsu; tetapkan CT_REQUIRE_PARITY=1 untuk mewajibkannya (CI internal
+# yang menyediakan direktori ../chinesetahil).
+if not os.path.isfile(os.path.join(PY_DIR, "chinesetahil.py")):
+    msg = ("LEWAT: modul Python referensi ../chinesetahil tidak ada di "
+           "clone ini; tes paritas Python/C++ tidak dijalankan. "
+           "Sediakan direktori chinesetahil di samping cpp untuk "
+           "menjalankannya.")
+    if os.environ.get("CT_REQUIRE_PARITY") == "1":
+        print("GAGAL:", msg); sys.exit(1)
+    print(msg); sys.exit(0)
 from chinesetahil import Chain, Wallet, make_tx, genesis, NETWORK_MAGIC  # noqa: E402
 from chain_helper import build_blocks  # noqa: E402
 
@@ -202,41 +215,41 @@ def main():
             check("API query string diabaikan",
                   get_json(api_a, "/chain?x=1")["height"] == 101)
             check("API path asing 404",
-                  b"404" in raw_http(api_a, b"GET /admin HTTP/1.1\r\nHost: x\r\n\r\n"))
+                  b"404" in raw_http(api_a, b"GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n"))
             check("API PUT 405",
-                  b"405" in raw_http(api_a, b"PUT /tx HTTP/1.1\r\nHost: x\r\n"
+                  b"405" in raw_http(api_a, b"PUT /tx HTTP/1.1\r\nHost: localhost\r\n"
                                             b"Content-Length: 2\r\n\r\n{}"))
             check("API chunked ditolak 400",
-                  b" 400 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
+                  b" 400 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: localhost\r\n"
                                   b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"))
             check("API Content-Length ganda ditolak 400",
-                  b" 400 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
+                  b" 400 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: localhost\r\n"
                                   b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}"))
             # paritas OWASP: header cacat 400, >32KB 431, CT wajib 415,
             # method asing 405 JSON + Allow tanpa pantulan
             for nama, req in [
-                    ("obs-fold", b"GET / HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n"),
-                    ("tanpa colon", b"GET / HTTP/1.1\r\nHost: x\r\nBad\r\n\r\n"),
+                    ("obs-fold", b"GET / HTTP/1.1\r\nHost: localhost\r\n folded\r\n\r\n"),
+                    ("tanpa colon", b"GET / HTTP/1.1\r\nHost: localhost\r\nBad\r\n\r\n"),
                     ("Host ganda", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"),
-                    ("NUL", b"GET / HTTP/1.1\r\nHost: x\r\nX-A: a\x00b\r\n\r\n")]:
+                    ("NUL", b"GET / HTTP/1.1\r\nHost: localhost\r\nX-A: a\x00b\r\n\r\n")]:
                 check(f"API header cacat {nama} 400",
                       b" 400 " in raw_http(api_a, req))
             check("API header >32KB 431",
-                  b" 431 " in raw_http(api_a, b"GET / HTTP/1.1\r\nHost: x\r\nX: "
+                  b" 431 " in raw_http(api_a, b"GET / HTTP/1.1\r\nHost: localhost\r\nX: "
                                        + b"A" * 40000 + b"\r\n\r\n"))
             check("API POST /tx tanpa Content-Type 415",
-                  b" 415 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
+                  b" 415 " in raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: localhost\r\n"
                                        b"Content-Length: 2\r\n\r\n{}"))
             check("API POST /block Content-Type salah 415",
-                  b" 415 " in raw_http(api_a, b"POST /block HTTP/1.1\r\nHost: x\r\n"
+                  b" 415 " in raw_http(api_a, b"POST /block HTTP/1.1\r\nHost: localhost\r\n"
                                        b"Content-Type: text/plain\r\n"
                                        b"Content-Length: 2\r\n\r\n{}"))
-            r405 = raw_http(api_a, b"FOOBAR /tx HTTP/1.1\r\nHost: x\r\n\r\n")
+            r405 = raw_http(api_a, b"FOOBAR /tx HTTP/1.1\r\nHost: localhost\r\n\r\n")
             check("API method asing 405 JSON + Allow tanpa pantulan",
                   b" 405 " in r405 and b"Allow: GET, POST, OPTIONS, HEAD" in r405
                   and b'"ok": false' in r405 and b"FOOBAR" not in r405)
             mixed = json.dumps({"type": "x"}).encode()
-            resp = raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\n"
+            resp = raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: localhost\r\n"
                                    b"CoNtEnT-LeNgTh: " + str(len(mixed)).encode()
                                    + b"\r\n\r\n" + mixed)
             check("API Content-Length mixed-case dibaca", b'"ok": false' in resp)
@@ -244,7 +257,7 @@ def main():
                   b" 400 " in raw_http(api_a, b'{"type":"get_chain"}\r\n\r\n'))
             check("API balance alamat invalid 400",
                   b"400" in raw_http(api_a, b"GET /balance/bukanalamat HTTP/1.1\r\n"
-                                            b"Host: x\r\n\r\n"))
+                                            b"Host: localhost\r\n\r\n"))
 
             # ---- fuzz API/P2P deterministik ----
             rng = random.Random(1234)
@@ -253,7 +266,7 @@ def main():
                 payload = bytearray(base_tx)
                 for _ in range(rng.randint(1, 8)):
                     payload[rng.randrange(len(payload))] = rng.randrange(256)
-                raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: x\r\nContent-Length: "
+                raw_http(api_a, b"POST /tx HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
                          + str(len(payload)).encode() + b"\r\n\r\n" + bytes(payload))
             check("fuzz API 120 mutasi tx: node hidup tinggi tetap",
                   get_json(api_a, "/")["height"] == 101)
@@ -270,7 +283,7 @@ def main():
 
             # ---- slowloris: koneksi lambat tidak memblokir yang lain ----
             slow = socket.create_connection(("127.0.0.1", api_a), timeout=5)
-            slow.sendall(b"GET / HTTP/1.1\r\nHost: x")  # header tidak selesai
+            slow.sendall(b"GET / HTTP/1.1\r\nHost: localhost")  # header tidak selesai
             try:
                 check("slowloris HTTP: permintaan lain tetap dilayani",
                       get_json(api_a, "/")["height"] == 101)
@@ -333,6 +346,15 @@ def main():
                   wait_height(api_a2, 103))
             check("51% spend terkonfirmasi terbalik saldo penerima 0",
                   get_json(api_a2, f"/balance/{recv.address}")["balance"] == 0)
+            # tx yatim yang konflik nonce dengan fork pemenang tidak
+            # boleh kembali ke mempool (yang tidak konflik wajib kembali:
+            # dibuktikan tests/adversarial_sim.py skenario 3). Mempool
+            # berisi tepat 1 tx: pending nonce1 dari relay sebelum crash,
+            # spendable miner = 50000-5001(competing)-1001(pending)
+            check("51% tx yatim konflik nonce tidak kembali ke mempool",
+                  get_json(api_a2, "/fee")["mempool"] == 1
+                  and get_json(api_a2, f"/balance/{miner.address}")["spendable"]
+                  == 43998)
 
         # ---- node + send CLI + miner CLI bersamaan di rantai tes ----
         with tempfile.TemporaryDirectory() as tmp:
@@ -340,8 +362,16 @@ def main():
             write_chain_file(tmp, blocks100)
             proc, p2p, api = start_node(tmp); procs.append(proc)
             assert wait_height(api, 100)
-            priv = format(1, "064x")
-            r = subprocess.run([BIN, "send", priv, recv.address, "5"],
+            # Kunci tes 1 disimpan sebagai wallet CLI; bentuk
+            # send <privhex> sudah dihapus dan wajib ditolak.
+            with open(os.path.join(tmp, "data", "wallet.txt"), "w") as f:
+                f.write(format(1, "064x") + "\n")
+            os.chmod(os.path.join(tmp, "data", "wallet.txt"), 0o600)
+            r_bad = subprocess.run(
+                [BIN, "send", format(1, "064x"), recv.address, "5"],
+                cwd=tmp, capture_output=True, text=True, timeout=30)
+            check("send <privhex> ditolak", r_bad.returncode != 0)
+            r = subprocess.run([BIN, "send", "wallet", recv.address, "5"],
                                cwd=tmp, capture_output=True, text=True, timeout=30)
             check("send CLI saat node jalan", r.returncode == 0)
             check("node melihat mempool dari send CLI (reload)",

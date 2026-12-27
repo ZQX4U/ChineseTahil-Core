@@ -555,6 +555,128 @@ function paymentUri(address,amountLi){
  return"chinesetahil:"+address+"?amount="+Math.floor(amountLi/1000)+"."
   +String(amountLi%1000).padStart(3,"0");}
 const groupedAddress=a=>typeof a==="string"?a.replace(/(.{4})/g,"$1 ").trim():"";
+// --- Kode QR terima, dibuat lokal tanpa pustaka luar. Versi tetap 8,
+// tingkat koreksi kesalahan M, mode byte: kapasitas 152 byte, cukup untuk
+// URI permintaan pembayaran CT terpanjang. Matriks dikembalikan tanpa
+// zona tenang; pemanggil wajib menggambar zona tenang putih di sekelilingnya.
+const QR_SIZE=49,QR_DATA_CODEWORDS=154,QR_EC_PER_BLOCK=22;
+const QR_BLOCK_SIZES=[38,38,39,39];
+const GF_EXP=new Uint8Array(512),GF_LOG=new Uint8Array(256);
+{let x=1;for(let i=0;i<255;i++){GF_EXP[i]=x;GF_LOG[x]=i;
+  x<<=1;if(x&0x100)x^=0x11d;}
+ for(let i=255;i<512;i++)GF_EXP[i]=GF_EXP[i-255];}
+const gfMul=(a,b)=>a&&b?GF_EXP[GF_LOG[a]+GF_LOG[b]]:0;
+function qrErrorCorrection(data){
+ // Polinomial generator Reed-Solomon derajat QR_EC_PER_BLOCK.
+ let gen=[1];
+ for(let i=0;i<QR_EC_PER_BLOCK;i++){
+  const next=new Array(gen.length+1).fill(0);
+  for(let j=0;j<gen.length;j++){
+   next[j]^=gfMul(gen[j],GF_EXP[i]);
+   next[j+1]^=gen[j];}
+  gen=next;}
+ const rem=new Array(QR_EC_PER_BLOCK).fill(0);
+ for(const byte of data){
+  const factor=byte^rem.shift();rem.push(0);
+  for(let i=0;i<QR_EC_PER_BLOCK;i++)
+   rem[i]^=gfMul(gen[QR_EC_PER_BLOCK-1-i],factor);}
+ return rem;}
+function qrDataCodewords(bytes){
+ const bits=[];
+ const push=(value,length)=>{
+  for(let i=length-1;i>=0;i--)bits.push((value>>>i)&1);};
+ push(0b0100,4);push(bytes.length,8);
+ for(const byte of bytes)push(byte,8);
+ const capacity=QR_DATA_CODEWORDS*8;
+ push(0,Math.min(4,capacity-bits.length));
+ while(bits.length%8)bits.push(0);
+ const out=[];
+ for(let i=0;i<bits.length;i+=8){
+  let byte=0;for(let j=0;j<8;j++)byte=(byte<<1)|bits[i+j];out.push(byte);}
+ for(let pad=0;out.length<QR_DATA_CODEWORDS;pad++)
+  out.push(pad%2?0x11:0xec);
+ return out;}
+function qrMatrix(text){
+ if(typeof text!=="string"||!text)return null;
+ const bytes=enc.encode(text);
+ if(bytes.length>152)return null;
+ const data=qrDataCodewords(bytes);
+ const blocks=[];let offset=0;
+ for(const size of QR_BLOCK_SIZES){
+  const block=data.slice(offset,offset+size);offset+=size;
+  blocks.push({data:block,ec:qrErrorCorrection(block)});}
+ const codewords=[];
+ for(let i=0;i<39;i++)for(const block of blocks)
+  if(i<block.data.length)codewords.push(block.data[i]);
+ for(let i=0;i<QR_EC_PER_BLOCK;i++)for(const block of blocks)
+  codewords.push(block.ec[i]);
+ const modules=Array.from({length:QR_SIZE},()=>new Array(QR_SIZE).fill(false));
+ const isFunction=Array.from({length:QR_SIZE},()=>new Array(QR_SIZE).fill(false));
+ const set=(x,y,value)=>{
+  if(x>=0&&x<QR_SIZE&&y>=0&&y<QR_SIZE){
+   modules[y][x]=!!value;isFunction[y][x]=true;}};
+ // Pola waktu digambar lebih dulu, lalu ditimpa pola penemu/penyelarasan
+ // di tempat keduanya bersinggungan.
+ for(let i=0;i<QR_SIZE;i++){set(6,i,i%2===0);set(i,6,i%2===0);}
+ // Pola penemu beserta pemisah di tiga sudut.
+ for(const[cx,cy]of[[3,3],[QR_SIZE-4,3],[3,QR_SIZE-4]])
+  for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){
+   const dist=Math.max(Math.abs(dx),Math.abs(dy));
+   set(cx+dx,cy+dy,dist!==2&&dist!==4);}
+ // Pola penyelarasan versi 8: pusat 6, 24, 42.
+ for(const cy of[6,24,42])for(const cx of[6,24,42]){
+  if((cx===6&&cy===6)||(cx===6&&cy===42)||(cx===42&&cy===6))continue;
+  for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)
+   set(cx+dx,cy+dy,Math.max(Math.abs(dx),Math.abs(dy))!==1);}
+ // Cadangkan area informasi format persis posisinya, tanpa menimpa
+ // modul pola waktu di (8,6) dan (6,8).
+ for(let i=0;i<=5;i++)set(8,i,false);
+ set(8,7,false);set(8,8,false);set(7,8,false);
+ for(let i=9;i<15;i++)set(14-i,8,false);
+ for(let i=0;i<8;i++)set(QR_SIZE-1-i,8,false);
+ for(let i=8;i<15;i++)set(8,QR_SIZE-15+i,false);
+ for(let i=0;i<6;i++)for(let j=0;j<3;j++){
+  set(QR_SIZE-11+j,i,false);set(i,QR_SIZE-11+j,false);}
+ // Tempatkan bit data zigzag dari kanan bawah, lewati kolom waktu 6.
+ let bitIndex=0;
+ const totalBits=codewords.length*8;
+ for(let right=QR_SIZE-1;right>=1;right-=2){
+  if(right===6)right=5;
+  for(let vertical=0;vertical<QR_SIZE;vertical++){
+   for(let j=0;j<2;j++){
+    const x=right-j;
+    const upward=((right+1)&2)===0;
+    const y=upward?QR_SIZE-1-vertical:vertical;
+    if(!isFunction[y][x]){
+     let bit=false;
+     if(bitIndex<totalBits)
+      bit=((codewords[bitIndex>>>3]>>>(7-(bitIndex&7)))&1)===1;
+     bitIndex++;
+     // Masker 0: balik modul data bila (baris + kolom) genap.
+     if((x+y)%2===0)bit=!bit;
+     modules[y][x]=bit;}}}}
+ // Informasi format: tingkat M (00) + masker 0, BCH, masker format tetap.
+ let formatData=0,formatRem=formatData;
+ for(let i=0;i<10;i++)
+  formatRem=(formatRem<<1)^(((formatRem>>>9)&1)*0x537);
+ const formatBits=((formatData<<10)|formatRem)^0x5412;
+ const formatBit=i=>((formatBits>>>i)&1)===1;
+ for(let i=0;i<=5;i++)set(8,i,formatBit(i));
+ set(8,7,formatBit(6));set(8,8,formatBit(7));set(7,8,formatBit(8));
+ for(let i=9;i<15;i++)set(14-i,8,formatBit(i));
+ for(let i=0;i<8;i++)set(QR_SIZE-1-i,8,formatBit(i));
+ for(let i=8;i<15;i++)set(8,QR_SIZE-15+i,formatBit(i));
+ set(8,QR_SIZE-8,true); // modul gelap selalu
+ // Informasi versi 8, BCH 18 bit.
+ let versionRem=8;
+ for(let i=0;i<12;i++)
+  versionRem=(versionRem<<1)^(((versionRem>>>11)&1)*0x1f25);
+ const versionBits=(8<<12)|versionRem;
+ for(let i=0;i<18;i++){
+  const bit=((versionBits>>>i)&1)===1;
+  set(QR_SIZE-11+(i%3),Math.floor(i/3),bit);
+  set(Math.floor(i/3),QR_SIZE-11+(i%3),bit);}
+ return modules;}
 function looksSimilar(a,b){
  if(typeof a!=="string"||typeof b!=="string"||a===b)return false;
  if(a.length<12||b.length<12)return false;
@@ -566,5 +688,5 @@ async function clipboardHijacked(pastedAddress,clipboardNow){
 if(typeof module!=="undefined")module.exports={walletFromPriv,makeTx,validAddress,
  encryptPriv,decryptPriv,parseVaultBlob,balancesFromChain,newPriv,parseAmountLi,
  isSafeHttpsUrl,validateChain,validateChainFull,parseChainJson,validTxEncoding,mnemonicFromEntropy,generateMnemonic,validMnemonic,
- seedFromMnemonic,derivePrivFromMnemonic,parsePaymentRequest,paymentUri,groupedAddress,looksSimilar,clipboardHijacked,MAX_SUPPLY_LI,VAULT_ITERATIONS,MIN_FEE_LI,FEE_TIERS,
+ seedFromMnemonic,derivePrivFromMnemonic,parsePaymentRequest,paymentUri,groupedAddress,qrMatrix,looksSimilar,clipboardHijacked,MAX_SUPPLY_LI,VAULT_ITERATIONS,MIN_FEE_LI,FEE_TIERS,
  recommendedFeeForMempool,parseFeeQuote,validFee,maxSendableLi,canonicalTx};

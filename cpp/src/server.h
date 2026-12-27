@@ -4,10 +4,14 @@
 // tanpa perubahan konsensus/perilaku).
 #include "p2p.h"
 #include "http.h"
+static void servePoolListener(int port);  // didefinisikan di pool.h
 static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
     // catat peer SEBELUM menyambung: sinkron berkala harus bisa mencoba
     // lagi peer --peer yang sedang mati saat node start
     addPeer(host, port);
+    // peer yang sedang kena ban misbehavior tidak disinkroni ulang tiap
+    // siklus berkala (ban 600 dtk, sama jalur inbound)
+    if (isBanned(host)) return false;
     addrinfo hints{}, *res = nullptr; hints.ai_socktype = SOCK_STREAM;
     hints.ai_family = AF_INET;  // P2P IPv4; IPv6 bikin connect HP menggantung
     if (getaddrinfo(host.c_str(), to_string(port).c_str(), &hints, &res) != 0) {
@@ -49,6 +53,12 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
     long long claimedHeight = msg.get("height")->n;
     string claimedTip = msg.get("tip")->s;
     vector<Block> cand; bool haveChain = false;
+    // misbehavior jalur sinkron (klaim raksasa, batch menyimpang, tip
+    // tidak cocok, rantai lebih berat tapi invalid) kena strike/ban
+    // sama seperti payload rusak inbound; rantai sah yang lebih ringan
+    // atau reorg terlalu dalam BUKAN misbehavior (peer jujur bisa saja
+    // tertinggal/fork sah), putus di tengah juga bukan.
+    bool misbehavior = false;
     bool sameTip = false;
     {
         lock_guard<mutex> lock(g_mu); reloadLocked();
@@ -66,7 +76,10 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
         // tip yang diklaim (peer terputus di tengah tidak mengadopsi
         // potongan fork; siklus berkala berikutnya mencoba lagi).
         long long start = 0;
-        bool bad = claimedHeight + 1 > 1000000;
+        // claimedHeight sudah dibatasi validVersion (< 1000000);
+        // cek tanpa +1 agar tetap aman bila batas itu berubah.
+        bool bad = claimedHeight < 0 || claimedHeight >= 1000000;
+        if (bad) misbehavior = true;
         while (!bad) {
             Json req; req.type = Json::OBJ;
             req.o["type"] = Json::str("get_blocks");
@@ -77,14 +90,15 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
             if (!rt || rt->s != "blocks" || !bl || bl->type != Json::ARR
                 || bl->a.size() > 200 || !rf || rf->type != Json::NUM
                 || rf->n != start
-                || (long long)(cand.size() + bl->a.size()) > claimedHeight + 1)
-                break;
+                || (long long)(cand.size() + bl->a.size()) > claimedHeight + 1) {
+                misbehavior = true; break;
+            }
             vector<Block> batch;
             for (auto& bj : bl->a) {
                 Block b;
                 if (!blockFromJson(bj, b)
                     || b.index != start + (long long)batch.size()) {
-                    bad = true; break;
+                    bad = true; misbehavior = true; break;
                 }
                 batch.push_back(b);
             }
@@ -95,11 +109,17 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
         }
         haveChain = !bad && (long long)cand.size() == claimedHeight + 1
             && !cand.empty() && cand.back().hash == claimedTip;
+        // unduhan lengkap sesuai klaim tinggi tapi tip berbeda dari
+        // handshake = peer berbohong; unduhan tidak lengkap (putus di
+        // tengah) tidak dihukum
+        if (!haveChain && !bad && (long long)cand.size() == claimedHeight + 1)
+            misbehavior = true;
     } else {
         conn.sendMsg("{\"type\": \"get_chain\"}");
         if (conn.readMsg(msg, 60) == CT_MSG_OK) {
             auto* bl = msg.get("blocks");
             if (bl) haveChain = chainFromJson(*bl, cand);
+            if (bl && !haveChain) misbehavior = true;
         }
     }
     bool changed = false;
@@ -109,7 +129,25 @@ static bool syncFromPeer(const string& host, int port, int myPort = 8334) {
         if (changed) {
             lock_guard<mutex> lock(g_mu);
             tryOrphansLocked(host + ":" + to_string(port));
+        } else {
+            // tolak karena lebih ringan/reorg dalam bukan misbehavior;
+            // hanya rantai yang lebih berat, kedalaman wajar, tapi
+            // invalid yang kena strike (cek ulang terhadap snapshot
+            // terbaru supaya balapan rantai lokal tidak menghukum peer)
+            auto now = snapshotChain();
+            size_t common = 0;
+            while (common < now->size() && common < cand.size()
+                   && (*now)[common] == cand[common]) common++;
+            if (now->size() - common <= 100
+                && chainWork(cand) > chainWork(*now)
+                && !validateChain(cand, common))
+                misbehavior = true;
         }
+    }
+    if (misbehavior) {
+        strikePeer(host);
+        close(fd);
+        return false;
     }
     conn.sendMsg("{\"type\": \"get_mempool\"}");
     if (conn.readMsg(msg, 60) == CT_MSG_OK) {
@@ -177,7 +215,8 @@ static void serveListener(int port, bool p2p) {
         }).detach();
     }
 }
-static int runNode(int p2pPort, int apiPort, const string& peer) {
+static int runNode(int p2pPort, int apiPort, const string& peer,
+                   int poolPort = 0) {
     {
         lock_guard<mutex> lock(g_mu);
         FileLock flock;
@@ -236,6 +275,7 @@ static int runNode(int p2pPort, int apiPort, const string& peer) {
         }
     }).detach();
     if (apiPort > 0) thread([apiPort] { serveListener(apiPort, false); }).detach();
+    if (poolPort > 0) thread([poolPort] { servePoolListener(poolPort); }).detach();
     if (p2pPort > 0) serveListener(p2pPort, true);
     else { while (true) this_thread::sleep_for(chrono::seconds(3600)); }
     return 0;

@@ -49,6 +49,7 @@
 #include <cstdio>
 #include <csignal>
 #include <random>
+#include <termios.h>
 using namespace std;
 // Termux/Bionic dan sebagian libc lain tidak selalu mendefinisikan
 // MSG_NOSIGNAL; tanpa itu send() ke soket tertutup memicu SIGPIPE yang
@@ -57,6 +58,18 @@ using namespace std;
 #define MSG_NOSIGNAL 0
 #endif
 
+// Mode regtest lokal terisolasi: HANYA aktif bila CT_REGTEST=1
+// eksplisit di lingkungan proses. Genesis, magic P2P, dan kesulitan
+// regtest berbeda dari mainnet, sehingga rantai regtest ditolak
+// node mainnet dan sebaliknya (fail-closed). Jangan pernah
+// menetapkan CT_REGTEST pada node/miner jaringan utama.
+static bool regtestMode() {
+    static const bool enabled = [] {
+        const char* v = getenv("CT_REGTEST");
+        return v && string(v) == "1";
+    }();
+    return enabled;
+}
 static const long long UNIT = 1000, REWARD = 50 * UNIT, HALVING = 10000;
 static const long long MAX_SUPPLY = 1000000LL * UNIT;
 static const long long COINBASE_MATURITY = 100;  // reward blok N baru bisa dibelanjakan di blok N+100 (seperti Bitcoin)

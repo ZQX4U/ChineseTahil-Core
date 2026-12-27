@@ -33,12 +33,25 @@ struct Block {
 static Block genesis() {
     // cache: PoW genesis tidak dihitung ulang tiap validateChain (anti DoS CPU)
     static const Block cached = [] {
-        Block b; b.timestamp = 1735689600; b.prevHash = string(64, '0');
-        b.txs = {coinbase("CTGENESISBURNADDRESS00000000000000", 0)};
+        Block b;
+        if (regtestMode()) {
+            // Genesis regtest BERBEDA dari mainnet (cap waktu, alamat
+            // bakar berlabel, kesulitan tetap 3): hash-nya berbeda,
+            // jadi validateChain mainnet menolak rantai regtest dan
+            // validateChain regtest menolak rantai mainnet.
+            b.timestamp = 1735689601;
+            b.difficulty = 3;
+            b.prevHash = string(64, '0');
+            b.txs = {coinbase("CTREGTESTBURNADDRESS0000000000000", 0)};
+        } else {
+            b.timestamp = 1735689600; b.prevHash = string(64, '0');
+            b.txs = {coinbase("CTGENESISBURNADDRESS00000000000000", 0)};
+        }
         b.merkle = merkleRoot(b.txs);
+        string target(b.difficulty, '0');
         while (true) {
             b.hash = b.computeHash();
-            if (b.hash.rfind("0000", 0) == 0) break;
+            if (b.hash.rfind(target, 0) == 0) break;
             b.nonce++;
         }
         return b;
@@ -46,6 +59,9 @@ static Block genesis() {
     return cached;
 }
 static int nextDifficulty(const vector<Block>& blocks, size_t count = SIZE_MAX) {
+    // Regtest: kesulitan tetap terendah yang sah (3) agar blok cepat
+    // ditambang lokal; aturan mainnet di bawah tidak berubah.
+    if (regtestMode()) return 3;
     int n = (int)min(count, blocks.size());
     if (n == 0) return 4;
     if (n < 11 || n % 10 != 1) return blocks[n-1].difficulty;

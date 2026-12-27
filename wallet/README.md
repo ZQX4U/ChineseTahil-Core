@@ -1,6 +1,6 @@
 # CTWallet untuk Android
 
-Versi 2.0.1.
+Versi 1.0.0.
 
 CTWallet adalah dompet resmi jaringan ChineseTahil (CT) untuk Android,
 dikembangkan oleh ZQ sebagai bagian dari project ChineseTahil Core.

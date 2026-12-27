@@ -122,9 +122,9 @@
   },
   "description": "CTWallet Desktop — dompet ChineseTahil untuk komputer (Windows, macOS, Linux)",
   "devDependencies": {
-    "electron": "^45.8.2",
-    "electron-builder": "^26.18.0",
-    "makensis": "^3.0.6"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "makensis": "3.0.6"
   },
   "license": "MIT",
   "main": "app/main.js",
@@ -135,6 +135,6 @@
     "dist:mac": "electron-builder --mac zip dmg",
     "test": "node ../test-core.js && node ../test-ui.js && node ../test-fuzz.js"
   },
-  "version": "2.0.1",
+  "version": "1.0.0",
   "homepage": "https://node.zqx4u.biz.id"
 }

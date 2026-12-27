@@ -68,7 +68,7 @@ unlockFirst:"Buka dompet terlebih dahulu.",
 invalidRecipient:"Alamat penerima tidak valid.",invalidAmount:"Jumlah tidak valid.",
 insufficient:"Saldo dapat digunakan tidak mencukupi untuk jumlah + fee.",
 confirmSend:"Kirim {amount} ({li} li) ke\n{to}?",nodeRejected:"Node menolak transaksi.",
-paste:"Tempel",scanQr:"Scan QR",pickContact:"Pilih dari kontak",cancel:"Batal",yesSend:"Ya, kirim",confirmSendTitle:"Konfirmasi kirim",receiveAmount:"Jumlah yang diminta (CT, boleh kosong)",paymentRequest:"Permintaan pembayaran (untuk QR/tempel pengirim)",copyRequest:"Salin permintaan pembayaran",addrOk:"Alamat sah · checksum cocok",addrBad:"Alamat belum sah · periksa setiap karakter",addrInvalidPaste:"Isi papan klip bukan alamat CT atau permintaan pembayaran yang sah, jadi tidak dimasukkan.",clipboardEmpty:"Papan klip kosong atau tidak dapat dibaca. Salin alamat lengkap dari sumber aslinya.",clipboardChanged:"Papan klip berubah: alamat sekarang berbeda dari yang Anda tempel tadi. Pengiriman dibatalkan. Salin ulang dari sumber aslinya lalu tempel lagi.",sourcePaste:"Sumber: papan klip. Bandingkan alamat lengkap ini dengan sumber aslinya.",sourceScan:"Sumber: scan QR. Periksa alamat dan jumlahnya.",sourceContact:"Sumber: kontak {name}.",similarWarn:"PERINGATAN: alamat ini mirip dengan {known} di kontak/riwayat (awal dan akhir sama) tetapi bukan alamat yang sama. Ini pola penipuan address poisoning.",selfSend:"Alamat tujuan adalah alamat dompet Anda sendiri.",scanUnsupported:"Scan QR kamera tidak tersedia di peramban ini. Tempel alamat atau pilih kontak.",scanFailed:"Kamera tidak dapat dibuka. Tempel alamat atau pilih kontak.",confirmFull:"Penerima menerima: {amount} ({li} li)\nBiaya transaksi (fee): {fee} ({feeLi} li)\nTotal dibayar: {total} ({totalLi} li)\n\nKe alamat lengkap:\n{to}\n\n{note}\n\nPeriksa setiap kelompok karakternya. Transaksi blockchain tidak dapat dibatalkan.",requestCopied:"Permintaan pembayaran tersalin.",feeLabel:"Biaya transaksi (fee)",feeMinChip:"fee minimum",maxBtn:"Maks",recipientReceives:"Penerima menerima",totalPaid:"Total dibayar",feeLoading:"Memuat fee rekomendasi dari node…",feeRecommended:"Fee rekomendasi saat ini {fee} ({li} li), menurut isi mempool node.",feeFallback:"Fee rekomendasi tidak dapat dimuat dari node; fee minimum konsensus {fee} ({li} li) digunakan. Apabila mempool sedang ramai, node dapat menolak transaksi ini.",feeNote:"Pengirim membayar jumlah + fee, penerima menerima jumlah penuh. Fee masuk ke penambang bersama imbalan blok. Fee minimum konsensus 0,001 CT (1 li) dan naik bertingkat saat mempool ramai.",receiveFeeNote:"Jumlah yang diminta adalah jumlah yang Anda terima; pengirim membayar fee transaksi di atas jumlah tersebut.",rule6:"Setiap transaksi membayar fee minimal 0,001 CT (1 li) kepada penambang; total yang dibayar pengirim adalah jumlah + fee.",historyFee:"Fee {fee} ({li} li)",txAccepted:"Transaksi diterima node dan masuk mempool. ID transaksi: {txid}"},
+paste:"Tempel",scanQr:"Scan QR",pickContact:"Pilih dari kontak",cancel:"Batal",yesSend:"Ya, kirim",confirmSendTitle:"Konfirmasi kirim",receiveAmount:"Jumlah yang diminta (CT, boleh kosong)",paymentRequest:"Permintaan pembayaran (untuk QR/tempel pengirim)",copyRequest:"Salin permintaan pembayaran",addrOk:"Alamat sah · checksum cocok",addrBad:"Alamat belum sah · periksa setiap karakter",addrInvalidPaste:"Isi papan klip bukan alamat CT atau permintaan pembayaran yang sah, jadi tidak dimasukkan.",clipboardEmpty:"Papan klip kosong atau tidak dapat dibaca. Salin alamat lengkap dari sumber aslinya.",clipboardChanged:"Papan klip berubah: alamat sekarang berbeda dari yang Anda tempel tadi. Pengiriman dibatalkan. Salin ulang dari sumber aslinya lalu tempel lagi.",sourcePaste:"Sumber: papan klip. Bandingkan alamat lengkap ini dengan sumber aslinya.",sourceScan:"Sumber: scan QR. Periksa alamat dan jumlahnya.",sourceContact:"Sumber: kontak {name}.",similarWarn:"PERINGATAN: alamat ini mirip dengan {known} di kontak/riwayat (awal dan akhir sama) tetapi bukan alamat yang sama. Ini pola penipuan address poisoning.",selfSend:"Alamat tujuan adalah alamat dompet Anda sendiri.",scanUnsupported:"Scan QR kamera tidak tersedia di peramban ini. Tempel alamat atau pilih kontak.",scanFailed:"Kamera tidak dapat dibuka. Tempel alamat atau pilih kontak.",confirmFull:"Penerima menerima: {amount} ({li} li)\nBiaya transaksi (fee): {fee} ({feeLi} li)\nTotal dibayar: {total} ({totalLi} li)\n\nKe alamat lengkap:\n{to}\n\n{note}\n\nPeriksa setiap kelompok karakternya. Transaksi blockchain tidak dapat dibatalkan.",requestCopied:"Permintaan pembayaran tersalin.",feeLabel:"Biaya transaksi (fee)",feeMinChip:"fee minimum",maxBtn:"Maks",recipientReceives:"Penerima menerima",totalPaid:"Total dibayar",feeLoading:"Memuat fee rekomendasi dari node…",feeRecommended:"Fee rekomendasi saat ini {fee} ({li} li), menurut isi mempool node.",feeFallback:"Fee rekomendasi tidak dapat dimuat dari node; fee minimum konsensus {fee} ({li} li) digunakan. Apabila mempool sedang ramai, node dapat menolak transaksi ini.",feeNote:"Pengirim membayar jumlah + fee, penerima menerima jumlah penuh. Fee masuk ke penambang bersama imbalan blok. Fee minimum konsensus 0,001 CT (1 li) dan naik bertingkat saat mempool ramai.",receiveFeeNote:"Jumlah yang diminta adalah jumlah yang Anda terima; pengirim membayar fee transaksi di atas jumlah tersebut.",rule6:"Setiap transaksi membayar fee minimal 0,001 CT (1 li) kepada penambang; total yang dibayar pengirim adalah jumlah + fee.",historyFee:"Fee {fee} ({li} li)",txAccepted:"Transaksi diterima node dan masuk mempool. ID transaksi: {txid}",switchAccount:"Ganti Akun",accountN:"Akun {n}",chooseAccountMsg:"Semua akun berasal dari frasa pemulihan yang sama dan memakai kata sandi dompet yang sama. Saldo yang ditampilkan adalah saldo dapat digunakan setiap akun.",newAccount:"+ Akun baru",loadingAccounts:"Memuat daftar akun…",multiAccountNoSeed:"Multi-akun berasal dari satu frasa pemulihan yang sama. Dompet ini dibuat dari kunci privat, jadi buat atau pulihkan dompet dari frasa pemulihan terlebih dahulu.",accountActive:"Akun {n} telah aktif.",verifyPasswordTitle:"Verifikasi kata sandi",verifyPasswordNote:"Masukkan kata sandi dompet untuk menandatangani dan mengirim transaksi ini. Batal tidak mengirim apa pun.",verifyAndSend:"Verifikasi dan kirim",autoLockRule:"Dompet terkunci otomatis setelah 2 menit tidak digunakan, dan saldo disinkronkan otomatis setiap 15 detik.",qrAlt:"Kode QR alamat dompet untuk menerima CT"},
 en:{docTitle:"CTWallet Desktop — ChineseTahil",brandSub:"The ChineseTahil wallet for desktop computers",
 syceeAlt:"ChineseTahil silver sycee",language:"Language",langAria:"Language selection",
 navHome:"Home",navSend:"Send",navReceive:"Receive",navContacts:"Address contacts",
@@ -131,7 +131,7 @@ unlockFirst:"Unlock the wallet first.",
 invalidRecipient:"The recipient address is invalid.",invalidAmount:"The amount is invalid.",
 insufficient:"Insufficient available balance for the amount + fee.",
 confirmSend:"Send {amount} ({li} li) to\n{to}?",nodeRejected:"The node rejected the transaction.",
-paste:"Paste",scanQr:"Scan QR",pickContact:"Choose from contacts",cancel:"Cancel",yesSend:"Yes, send",confirmSendTitle:"Confirm send",receiveAmount:"Requested amount (CT, optional)",paymentRequest:"Payment request (for the sender to scan/paste)",copyRequest:"Copy payment request",addrOk:"Valid address · checksum matches",addrBad:"Address not valid yet · check every character",addrInvalidPaste:"The clipboard does not contain a valid CT address or payment request, so nothing was entered.",clipboardEmpty:"The clipboard is empty or could not be read. Copy the full address from its original source.",clipboardChanged:"Clipboard changed: the address now differs from the one you pasted earlier. Sending has been cancelled. Copy it again from the original source and paste again.",sourcePaste:"Source: clipboard. Compare this full address with the original source.",sourceScan:"Source: QR scan. Check the address and amount.",sourceContact:"Source: contact {name}.",similarWarn:"WARNING: this address looks like {known} in your contacts/history (same beginning and end) but is not the same address. This is the address-poisoning scam pattern.",selfSend:"The destination is your own wallet address.",scanUnsupported:"Camera QR scanning is not available in this browser. Paste the address or choose a contact.",scanFailed:"The camera could not be opened. Paste the address or choose a contact.",confirmFull:"Recipient receives: {amount} ({li} li)\nTransaction fee: {fee} ({feeLi} li)\nTotal to pay: {total} ({totalLi} li)\n\nTo the full address:\n{to}\n\n{note}\n\nCheck every character group. Blockchain transactions cannot be reversed.",requestCopied:"Payment request copied.",feeLabel:"Transaction fee",feeMinChip:"minimum fee",maxBtn:"Max",recipientReceives:"Recipient receives",totalPaid:"Total to pay",feeLoading:"Loading the recommended fee from the node…",feeRecommended:"Current recommended fee {fee} ({li} li), based on the node's mempool.",feeFallback:"The recommended fee could not be loaded from the node; the consensus minimum fee of {fee} ({li} li) will be used. If the mempool is busy, the node may reject this transaction.",feeNote:"The sender pays the amount + fee, and the recipient receives the full amount. The fee goes to the miner together with the block reward. The consensus minimum fee is 0.001 CT (1 li) and rises in tiers when the mempool is busy.",receiveFeeNote:"The requested amount is the amount you receive; the sender pays the transaction fee on top of it.",rule6:"Every transaction pays a fee of at least 0.001 CT (1 li) to the miner; the sender's total is the amount + fee.",historyFee:"Fee {fee} ({li} li)",txAccepted:"The transaction was accepted by the node and entered the mempool. Transaction ID: {txid}"},
+paste:"Paste",scanQr:"Scan QR",pickContact:"Choose from contacts",cancel:"Cancel",yesSend:"Yes, send",confirmSendTitle:"Confirm send",receiveAmount:"Requested amount (CT, optional)",paymentRequest:"Payment request (for the sender to scan/paste)",copyRequest:"Copy payment request",addrOk:"Valid address · checksum matches",addrBad:"Address not valid yet · check every character",addrInvalidPaste:"The clipboard does not contain a valid CT address or payment request, so nothing was entered.",clipboardEmpty:"The clipboard is empty or could not be read. Copy the full address from its original source.",clipboardChanged:"Clipboard changed: the address now differs from the one you pasted earlier. Sending has been cancelled. Copy it again from the original source and paste again.",sourcePaste:"Source: clipboard. Compare this full address with the original source.",sourceScan:"Source: QR scan. Check the address and amount.",sourceContact:"Source: contact {name}.",similarWarn:"WARNING: this address looks like {known} in your contacts/history (same beginning and end) but is not the same address. This is the address-poisoning scam pattern.",selfSend:"The destination is your own wallet address.",scanUnsupported:"Camera QR scanning is not available in this browser. Paste the address or choose a contact.",scanFailed:"The camera could not be opened. Paste the address or choose a contact.",confirmFull:"Recipient receives: {amount} ({li} li)\nTransaction fee: {fee} ({feeLi} li)\nTotal to pay: {total} ({totalLi} li)\n\nTo the full address:\n{to}\n\n{note}\n\nCheck every character group. Blockchain transactions cannot be reversed.",requestCopied:"Payment request copied.",feeLabel:"Transaction fee",feeMinChip:"minimum fee",maxBtn:"Max",recipientReceives:"Recipient receives",totalPaid:"Total to pay",feeLoading:"Loading the recommended fee from the node…",feeRecommended:"Current recommended fee {fee} ({li} li), based on the node's mempool.",feeFallback:"The recommended fee could not be loaded from the node; the consensus minimum fee of {fee} ({li} li) will be used. If the mempool is busy, the node may reject this transaction.",feeNote:"The sender pays the amount + fee, and the recipient receives the full amount. The fee goes to the miner together with the block reward. The consensus minimum fee is 0.001 CT (1 li) and rises in tiers when the mempool is busy.",receiveFeeNote:"The requested amount is the amount you receive; the sender pays the transaction fee on top of it.",rule6:"Every transaction pays a fee of at least 0.001 CT (1 li) to the miner; the sender's total is the amount + fee.",historyFee:"Fee {fee} ({li} li)",txAccepted:"The transaction was accepted by the node and entered the mempool. Transaction ID: {txid}",switchAccount:"Switch Account",accountN:"Account {n}",chooseAccountMsg:"All accounts come from the same recovery phrase and use the same wallet password. The balances shown are each account's available balance.",newAccount:"+ New account",loadingAccounts:"Loading your accounts…",multiAccountNoSeed:"Multiple accounts come from the same recovery phrase. This wallet was created from a private key, so create or restore a wallet from a recovery phrase first.",accountActive:"Account {n} is now active.",verifyPasswordTitle:"Verify password",verifyPasswordNote:"Enter your wallet password to sign and send this transaction. Cancel sends nothing.",verifyAndSend:"Verify and send",autoLockRule:"The wallet locks automatically after 2 minutes of inactivity, and the balance syncs automatically every 15 seconds.",qrAlt:"QR code of the wallet address for receiving CT"},
 zh:{docTitle:"CTWallet 桌面版 — ChineseTahil",brandSub:"ChineseTahil 桌面钱包",
 syceeAlt:"ChineseTahil 银锭",language:"语言",langAria:"语言选择",
 navHome:"首页",navSend:"发送",navReceive:"接收",navContacts:"地址联系人",
@@ -194,13 +194,18 @@ unlockFirst:"请先解锁钱包。",
 invalidRecipient:"收款地址无效。",invalidAmount:"金额无效。",
 insufficient:"可用余额不足以支付金额 + 手续费。",
 confirmSend:"确定向\n{to}\n发送 {amount}（{li} li）吗？",nodeRejected:"节点拒绝了该交易。",
-paste:"粘贴",scanQr:"扫码",pickContact:"从联系人中选择",cancel:"取消",yesSend:"是，发送",confirmSendTitle:"确认发送",receiveAmount:"请求金额（CT，可选）",paymentRequest:"付款请求（供发送方扫码/粘贴）",copyRequest:"复制付款请求",addrOk:"地址有效 · 校验和匹配",addrBad:"地址尚无效 · 请逐字核对",addrInvalidPaste:"剪贴板中不是有效的 CT 地址或付款请求，因此未填入任何内容。",clipboardEmpty:"剪贴板为空或无法读取。请从原始来源复制完整地址。",clipboardChanged:"剪贴板已改变：现在的地址与您刚才粘贴的不同。发送已取消。请从原始来源重新复制并再次粘贴。",sourcePaste:"来源：剪贴板。请将此完整地址与原始来源核对。",sourceScan:"来源：扫码。请核对地址和金额。",sourceContact:"来源：联系人 {name}。",similarWarn:"警告：此地址与您联系人/记录中的 {known} 相似（开头和结尾相同），但并非同一地址。这是地址投毒诈骗的典型手法。",selfSend:"目标地址是您自己的钱包地址。",scanUnsupported:"此浏览器不支持相机扫码。请粘贴地址或选择联系人。",scanFailed:"无法打开相机。请粘贴地址或选择联系人。",confirmFull:"收款人收到：{amount}（{li} li）\n交易手续费：{fee}（{feeLi} li）\n支付总额：{total}（{totalLi} li）\n\n发送到完整地址：\n{to}\n\n{note}\n\n请核对每一组字符。区块链交易无法撤销。",requestCopied:"付款请求已复制。",feeLabel:"交易手续费",feeMinChip:"最低手续费",maxBtn:"最大",recipientReceives:"收款人收到",totalPaid:"支付总额",feeLoading:"正在从节点加载推荐手续费…",feeRecommended:"当前推荐手续费为 {fee}（{li} li），根据节点内存池情况确定。",feeFallback:"无法从节点加载推荐手续费；将使用共识最低手续费 {fee}（{li} li）。若内存池繁忙，节点可能会拒绝此交易。",feeNote:"发送方支付金额 + 手续费，收款人收到全额。手续费随区块奖励一同归矿工所有。共识最低手续费为 0.001 CT（1 li），内存池繁忙时按档位上调。",receiveFeeNote:"请求金额即您收到的金额；发送方在此金额之外另付交易手续费。",rule6:"每笔交易至少向矿工支付 0.001 CT（1 li）手续费；发送方支付总额为金额 + 手续费。",historyFee:"手续费 {fee}（{li} li）",txAccepted:"交易已被节点接受并进入内存池。交易 ID：{txid}"}};
+paste:"粘贴",scanQr:"扫码",pickContact:"从联系人中选择",cancel:"取消",yesSend:"是，发送",confirmSendTitle:"确认发送",receiveAmount:"请求金额（CT，可选）",paymentRequest:"付款请求（供发送方扫码/粘贴）",copyRequest:"复制付款请求",addrOk:"地址有效 · 校验和匹配",addrBad:"地址尚无效 · 请逐字核对",addrInvalidPaste:"剪贴板中不是有效的 CT 地址或付款请求，因此未填入任何内容。",clipboardEmpty:"剪贴板为空或无法读取。请从原始来源复制完整地址。",clipboardChanged:"剪贴板已改变：现在的地址与您刚才粘贴的不同。发送已取消。请从原始来源重新复制并再次粘贴。",sourcePaste:"来源：剪贴板。请将此完整地址与原始来源核对。",sourceScan:"来源：扫码。请核对地址和金额。",sourceContact:"来源：联系人 {name}。",similarWarn:"警告：此地址与您联系人/记录中的 {known} 相似（开头和结尾相同），但并非同一地址。这是地址投毒诈骗的典型手法。",selfSend:"目标地址是您自己的钱包地址。",scanUnsupported:"此浏览器不支持相机扫码。请粘贴地址或选择联系人。",scanFailed:"无法打开相机。请粘贴地址或选择联系人。",confirmFull:"收款人收到：{amount}（{li} li）\n交易手续费：{fee}（{feeLi} li）\n支付总额：{total}（{totalLi} li）\n\n发送到完整地址：\n{to}\n\n{note}\n\n请核对每一组字符。区块链交易无法撤销。",requestCopied:"付款请求已复制。",feeLabel:"交易手续费",feeMinChip:"最低手续费",maxBtn:"最大",recipientReceives:"收款人收到",totalPaid:"支付总额",feeLoading:"正在从节点加载推荐手续费…",feeRecommended:"当前推荐手续费为 {fee}（{li} li），根据节点内存池情况确定。",feeFallback:"无法从节点加载推荐手续费；将使用共识最低手续费 {fee}（{li} li）。若内存池繁忙，节点可能会拒绝此交易。",feeNote:"发送方支付金额 + 手续费，收款人收到全额。手续费随区块奖励一同归矿工所有。共识最低手续费为 0.001 CT（1 li），内存池繁忙时按档位上调。",receiveFeeNote:"请求金额即您收到的金额；发送方在此金额之外另付交易手续费。",rule6:"每笔交易至少向矿工支付 0.001 CT（1 li）手续费；发送方支付总额为金额 + 手续费。",historyFee:"手续费 {fee}（{li} li）",txAccepted:"交易已被节点接受并进入内存池。交易 ID：{txid}",switchAccount:"切换账户",accountN:"账户 {n}",chooseAccountMsg:"所有账户都来自同一恢复短语，并使用同一钱包密码。显示的余额为每个账户的可用余额。",newAccount:"+ 新账户",loadingAccounts:"正在加载账户列表…",multiAccountNoSeed:"多账户来自同一恢复短语。本钱包由私钥创建，请先通过恢复短语创建或恢复钱包。",accountActive:"账户 {n} 已启用。",verifyPasswordTitle:"验证密码",verifyPasswordNote:"输入钱包密码以签署并发送此交易。取消不会发送任何内容。",verifyAndSend:"验证并发送",autoLockRule:"钱包在 2 分钟无操作后自动锁定，余额每 15 秒自动同步。",qrAlt:"用于接收 CT 的钱包地址二维码"}};
 const LOCALES={id:"id-ID",en:"en-US",zh:"zh-CN"};
 let lang=localStorage.getItem("ct_lang");
 if(!I18N[lang])lang="id";
 function t(key,vars){let text=(I18N[lang]&&I18N[lang][key])||I18N.id[key]||key;
  if(vars)for(const k in vars)text=text.split("{"+k+"}").join(vars[k]);return text;}
 let wallet=null,chain=null,state=null,curPage="beranda",nodeState="connecting",newsState="loading";
+let sessionSeed=null;
+let accountCount=Math.max(1,Math.min(20,Number(localStorage.getItem("ct_account_count"))||1));
+let accountIndex=Math.max(0,Math.min(accountCount-1,Number(localStorage.getItem("ct_account_index"))||0));
+function persistAccount(){localStorage.setItem("ct_account_count",String(accountCount));
+ localStorage.setItem("ct_account_index",String(accountIndex));}
 let hideBalance=localStorage.getItem("ct_hide_balance")==="1";
 let newsExpanded=localStorage.getItem("ct_news_expanded")==="1";
 let historyLimit=20;
@@ -336,12 +341,32 @@ function renderFeeSummary(){
  box.innerHTML=lines+'<div class="muted small" style="margin-top:8px;line-height:1.55">'
   +esc(status)+'</div><div class="muted small" style="margin-top:4px;line-height:1.55">'
   +esc(t("feeNote"))+"</div>";}
-async function loadChain(){
- try{const blocks=parseChainJson(await fetchCapped(NODE+"/chain",{},67108864));
-  if(!blocks||!await validateChainFull(blocks))throw Error("rantai tidak valid");
-  chain=blocks;nodeState="ok";
- }catch(e){chain=null;nodeState="bad";}
- renderStatus();render();fetchFee();}
+let chainLoadPromise=null;
+function loadChain(){
+ if(chainLoadPromise)return chainLoadPromise;
+ chainLoadPromise=(async()=>{
+  try{const blocks=parseChainJson(await fetchCapped(NODE+"/chain",{},67108864));
+   if(!blocks||!await validateChainFull(blocks))throw Error("rantai tidak valid");
+   chain=blocks;nodeState="ok";
+  }catch(e){chain=null;nodeState="bad";}
+  renderStatus();render();fetchFee();})();
+ chainLoadPromise.finally(()=>{chainLoadPromise=null;});
+ return chainLoadPromise;}
+// Sinkron otomatis 15 detik: ringkasan node dicek lebih dulu, rantai penuh
+// hanya dimuat ulang dan diverifikasi ulang bila tip berubah. Status node
+// dan saldo selalu dari data asli; kegagalan ditampilkan apa adanya.
+async function syncChain(){
+ if(chain){
+  try{const summary=JSON.parse(await fetchCapped(NODE+"/summary",{},65536));
+   if(summary&&Number.isSafeInteger(summary.height)
+    &&summary.total_blocks===summary.height+1
+    &&typeof summary.tip==="string"&&/^[0-9a-f]{64}$/.test(summary.tip)
+    &&summary.height===chain.length-1
+    &&summary.tip===chain[chain.length-1].hash){
+    nodeState="ok";renderStatus();fetchFee();return;}
+  }catch(e){/* jatuh ke muat rantai penuh di bawah */}
+ }
+ await loadChain();}
 function renderStats(){
  if(!chain){["stHeight","stSupply","stTxs","stHalving"].forEach(i=>$(i).textContent="—");return;}
  const h=chain.length-1;let supply=0,txs=0;
@@ -386,9 +411,11 @@ function render(){
   $("balDetail").textContent=t("balAfterOpen");
   $("balSendDetail").textContent=t("openToSee");
   $("history").innerHTML='<li class="muted">'+esc(t("noData"))+"</li>";syncHistoryFoot(0);}
+ $("accountBtn").textContent=t("switchAccount")+" · "+t("accountN",{n:accountIndex+1})+" ›";
  if(wallet){$("addr").textContent=groupedAddress(wallet.address);$("recvAddr").textContent=groupedAddress(wallet.address);updateRecvUri();
   $("gotoAuth").textContent=t("lockWallet");}
  else{$("addr").textContent=t("walletNotOpened");$("recvAddr").textContent=t("walletNotOpened");
+  $("recvUri").textContent="—";drawReceiveQr(null);
   $("gotoAuth").textContent=t("openWallet");}
  const contacts=store("ct_contacts").filter(c=>c&&typeof c.name==="string"
   &&typeof c.addr==="string"&&c.addr.length<=40);
@@ -428,8 +455,17 @@ function parseVaultPlaintext(text){
  const o=JSON.parse(text);
  if(!o||!/^[0-9a-f]{64}$/.test(o.priv||""))throw Error("data dompet tidak valid");
  return{priv:o.priv,seed:typeof o.seed==="string"?o.seed:null};}
-async function openWallet(privHex,password,save,seed){
- wallet=await walletFromPriv(BigInt("0x"+privHex));
+async function openWallet(privHex,password,save,seed,account){
+ if(seed){
+  sessionSeed=seed;
+  if(account!==undefined){accountIndex=account;accountCount=Math.max(accountCount,account+1);}
+  accountIndex=Math.max(0,Math.min(accountCount-1,accountIndex));
+  const derived=await derivePrivFromMnemonic(seed,accountIndex);
+  wallet=await walletFromPriv(derived);
+ }else{
+  sessionSeed=null;accountIndex=0;accountCount=1;
+  wallet=await walletFromPriv(BigInt("0x"+privHex));}
+ persistAccount();lastActivity=Date.now();
  walletHasSeed=!!seed;
  if(save)localStorage.setItem("ct_vault",
   await encryptPriv(JSON.stringify({priv:privHex,seed:seed||null}),password));
@@ -438,6 +474,18 @@ async function openWallet(privHex,password,save,seed){
  $("importWrap").hidden=true;$("seedWrap").hidden=true;
  refreshAuth();render();}
 let seedShown=null,seedRevealed=false;
+let lastActivity=Date.now();
+const AUTO_LOCK_MS=120000;
+function lockWallet(){
+ if(!wallet)return;
+ wallet=null;state=null;sessionSeed=null;walletHasSeed=false;hideSeedBox();
+ stopScan();$("accountModal").hidden=true;$("passwordModal").hidden=true;
+ $("password").value="";$("confirmPassword").value="";$("sendPassword").value="";
+ authMode="open";refreshAuth();render();go("keamanan");}
+for(const eventName of["pointerdown","keydown","touchstart","wheel"])
+ document.addEventListener(eventName,()=>{lastActivity=Date.now();},
+  {capture:true,passive:true});
+setInterval(()=>{if(wallet&&Date.now()-lastActivity>=AUTO_LOCK_MS)lockWallet();},1000);
 function renderSeedGrid(){
  const words=(seedShown||"").split(" ").filter(Boolean);
  $("seedWords").innerHTML=words.map((w,i)=>
@@ -465,8 +513,7 @@ function checkedNewPassword(){
 function confirmOverwrite(){
  return !localStorage.getItem("ct_vault")||confirm(t("overwriteConfirm"));}
 $("authBtn").onclick=async()=>{
- if(wallet){wallet=null;state=null;walletHasSeed=false;hideSeedBox();
-  authMode="open";refreshAuth();render();return;}
+ if(wallet){lockWallet();return;}
  try{
   if(localStorage.getItem("ct_vault")){
    const opened=parseVaultPlaintext(
@@ -477,7 +524,8 @@ $("authBtn").onclick=async()=>{
    const pw=checkedNewPassword();
    const seed=await generateMnemonic();
    const priv=await derivePrivFromMnemonic(seed);
-   await openWallet(priv.toString(16).padStart(64,"0"),pw,true,seed);
+   accountCount=1;
+   await openWallet(priv.toString(16).padStart(64,"0"),pw,true,seed,0);
    showSeedBox(seed); // tetap di Keamanan sampai pengguna mencatat frasa
   }
   $("authMsg").textContent="";
@@ -501,7 +549,8 @@ $("doSeedBtn").onclick=async()=>{
   if(!confirmOverwrite())return;
   const priv=await derivePrivFromMnemonic(seed);
   const normalized=seed.trim().toLowerCase().split(/\s+/).join(" ");
-  await openWallet(priv.toString(16).padStart(64,"0"),pw,true,normalized);
+  accountCount=1;
+  await openWallet(priv.toString(16).padStart(64,"0"),pw,true,normalized,0);
   $("authMsg").textContent=t("imported");go("beranda");
  }catch(e){$("authMsg").textContent=e.message;}};
 $("showSeedBtn").onclick=async()=>{
@@ -525,7 +574,8 @@ $("backupFile").onchange=async()=>{
   const text=await file.text();parseVaultBlob(text);
   if(!confirmOverwrite())return;
   localStorage.setItem("ct_vault",text);
-  wallet=null;state=null;walletHasSeed=false;hideSeedBox();authMode="open";
+  wallet=null;state=null;sessionSeed=null;walletHasSeed=false;
+  accountIndex=0;accountCount=1;persistAccount();hideSeedBox();authMode="open";
   refreshAuth();render();$("authMsg").textContent=t("restoredBackup");
  }catch(e){$("authMsg").textContent=t("invalidBackup");}};
 const copyAddr=async()=>{if(!wallet)return;
@@ -599,13 +649,30 @@ $("scanBtn").onclick=async()=>{
  }catch(e){$("sendMsg").textContent=t("scanFailed");}};
 function stopScan(){if(scanStream)scanStream.getTracks().forEach(tr=>tr.stop());
  scanStream=null;$("scanVideo").hidden=true;}
+function drawReceiveQr(uri){
+ const canvas=$("recvQr");if(!canvas)return;
+ canvas.setAttribute("aria-label",t("qrAlt"));
+ const ctx=canvas.getContext("2d");
+ ctx.fillStyle="#ffffff";ctx.fillRect(0,0,canvas.width,canvas.height);
+ if(!uri)return;
+ const matrix=qrMatrix(uri);if(!matrix)return;
+ const quiet=4,moduleSize=Math.floor(canvas.width/(matrix.length+quiet*2));
+ const offset=Math.floor((canvas.width-moduleSize*matrix.length)/2);
+ ctx.fillStyle="#000000";
+ for(let y=0;y<matrix.length;y++)for(let x=0;x<matrix.length;x++)
+  if(matrix[y][x])ctx.fillRect(offset+x*moduleSize,offset+y*moduleSize,
+   moduleSize,moduleSize);}
 function updateRecvUri(){
  const box=$("recvUri");if(!box)return;
- if(!wallet){box.textContent="—";return;}
+ if(!wallet){box.textContent="—";drawReceiveQr(null);return;}
  const raw=$("recvAmount").value.trim();
- if(!raw){box.textContent=paymentUri(wallet.address,null);return;}
+ if(!raw){const uri=paymentUri(wallet.address,null);
+  box.textContent=uri;drawReceiveQr(uri);return;}
  const li=parseAmountLi(raw);
- box.textContent=li===null?t("invalidAmount"):paymentUri(wallet.address,li);}
+ if(li===null){box.textContent=t("invalidAmount");
+  drawReceiveQr(paymentUri(wallet.address,null));return;}
+ const uri=paymentUri(wallet.address,li);
+ box.textContent=uri;drawReceiveQr(uri);}
 $("recvAmount").addEventListener("input",updateRecvUri);
 $("amount").addEventListener("input",renderFeeSummary);
 $("maxBtn").onclick=async()=>{
@@ -620,6 +687,69 @@ $("copyRecvUri").onclick=async()=>{
  try{await navigator.clipboard.writeText($("recvUri").textContent);
   $("recvMsg").textContent=t("requestCopied");}
  catch(e){$("recvMsg").textContent=t("copyFailed");}};
+async function switchAccount(index){
+ if(!sessionSeed||index<0||index>=accountCount)return;
+ const derived=await derivePrivFromMnemonic(sessionSeed,index);
+ wallet=await walletFromPriv(derived);
+ accountIndex=index;persistAccount();lastActivity=Date.now();
+ historyLimit=20;pastedAddress=null;addrSourceNote="";
+ $("accountModal").hidden=true;render();
+ $("balDetail").textContent=t("accountActive",{n:index+1});}
+$("accountBtn").onclick=async()=>{
+ if(!wallet){go("keamanan");$("authMsg").textContent=t("unlockFirst");return;}
+ $("accountModal").hidden=false;
+ const list=$("accountList");
+ if(!sessionSeed){
+  list.innerHTML='<div class="muted" style="line-height:1.6">'
+   +esc(t("multiAccountNoSeed"))+"</div>";return;}
+ list.innerHTML='<div class="muted">'+esc(t("loadingAccounts"))+"</div>";
+ const rows=[];
+ for(let i=0;i<accountCount;i++){
+  const derived=await derivePrivFromMnemonic(sessionSeed,i);
+  const accountWallet=await walletFromPriv(derived);
+  const accountState=chain?balancesFromChain(chain,accountWallet.address):null;
+  const balance=accountState?(hideBalance?"****** CT":fmt(accountState.spendable))
+   :t("nodeUnreachable");
+  rows.push('<button type="button" data-account="'+i+'"'
+   +(i===accountIndex?' class="on"':"")+'><span>'
+   +(i===accountIndex?"✓ ":"")+esc(t("accountN",{n:i+1}))
+   +'<br><span class="addr">'+esc(groupedAddress(accountWallet.address))
+   +'</span></span><b>'+esc(balance)+"</b></button>");}
+ if(accountCount<20)rows.push('<button type="button" data-new-account="1"><span>'
+  +esc(t("newAccount"))+"</span></button>");
+ list.innerHTML=rows.join("");};
+$("accountList").onclick=async event=>{
+ const button=event.target.closest("button");if(!button)return;
+ if(button.dataset.newAccount){
+  if(accountCount>=20)return;
+  accountCount++;persistAccount();
+  await switchAccount(accountCount-1);return;}
+ const index=Number(button.dataset.account);
+ if(Number.isSafeInteger(index))await switchAccount(index);};
+$("accountCancel").onclick=()=>{$("accountModal").hidden=true;};
+function verifySendPassword(){
+ return new Promise(resolve=>{
+  $("sendPassword").value="";$("passwordMsg").textContent="";
+  $("passwordModal").hidden=false;$("sendPassword").focus();
+  const done=value=>{$("passwordModal").hidden=true;
+   $("sendPassword").value="";
+   $("passwordYes").onclick=null;$("passwordCancel").onclick=null;
+   $("sendPassword").onkeydown=null;resolve(value);};
+  $("passwordCancel").onclick=()=>done(false);
+  $("sendPassword").onkeydown=event=>{
+   if(event.key==="Enter")$("passwordYes").click();};
+  $("passwordYes").onclick=async()=>{
+   $("passwordYes").disabled=true;
+   try{
+    const opened=parseVaultPlaintext(await decryptPriv(
+     localStorage.getItem("ct_vault"),$("sendPassword").value));
+    const matches=sessionSeed?opened.seed===sessionSeed
+     :opened.priv===wallet.priv.toString(16).padStart(64,"0");
+    if(!matches)throw Error("kata sandi tidak cocok");
+    done(true);
+   }catch(e){$("passwordMsg").textContent=t("wrongPassword");
+    $("sendPassword").select();}
+   finally{$("passwordYes").disabled=false;}};});}
 function confirmSendModal(body){
  return new Promise(resolve=>{
   $("confirmBody").textContent=body;
@@ -652,6 +782,7 @@ $("sendBtn").onclick=async()=>{
   if(!await confirmSendModal(t("confirmFull",{amount:fmt(amount),
    li:num(amount),fee:fmt(fee),feeLi:num(fee),total:fmt(amount+fee),
    totalLi:num(amount+fee),to:groupedAddress(to),note})))return;
+  if(!await verifySendPassword())return;
   sending=true;$("sendBtn").disabled=true;
   const tx=await makeTx(wallet,to,amount,state.nonce,fee);
   const text=await fetchCapped(NODE+"/tx",{method:"POST",
@@ -750,3 +881,6 @@ async function openNewsReader(item){
  $("news").innerHTML='<li class="muted">'+esc(t("newsFailed"))+"</li>";}})();
 applyLang();
 loadChain();
+setInterval(syncChain,15000);
+document.addEventListener("visibilitychange",()=>{
+ if(!document.hidden)syncChain();});

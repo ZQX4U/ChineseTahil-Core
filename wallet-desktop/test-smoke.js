@@ -112,6 +112,33 @@ app.whenReady().then(async()=>{
   r.balance=$('bal').textContent;               // 50 CT matang (blok 0 di tinggi 100)
   r.height=$('stHeight').textContent;
   r.historyRows=document.querySelectorAll('#history li').length;
+  // Ganti Akun: buat Akun 2 dari frasa sama, alamat beda, saldo sendiri,
+  // lalu kembali ke Akun 1 (saldo fixture ada di Akun 1)
+  $('accountBtn').click();
+  await new Promise(x=>setTimeout(x,1500));
+  r.accountRows=document.querySelectorAll('#accountList button').length;
+  document.querySelector('[data-new-account]').click();
+  await new Promise(x=>setTimeout(x,1500));
+  r.account2Addr=$('addr').textContent.split(' ').join('');
+  r.account2Btn=$('accountBtn').textContent;
+  r.account2Bal=$('bal').textContent;
+  $('accountBtn').click();
+  await new Promise(x=>setTimeout(x,1500));
+  document.querySelector('[data-account="0"]').click();
+  await new Promise(x=>setTimeout(x,1500));
+  r.backAccount1Addr=$('addr').textContent.split(' ').join('');
+  r.backAccount1Bal=$('bal').textContent;
+  // QR terima: kanvas panel putih berisi modul hitam, alamat berkelompok
+  document.querySelector('[data-p="terima"]').click();
+  $('recvAmount').value='1,5';$('recvAmount').dispatchEvent(new Event('input'));
+  const qrCtx=$('recvQr').getContext('2d');
+  const qrData=qrCtx.getImageData(0,0,570,570).data;
+  let qrBlack=0,qrWhite=0;
+  for(let i=0;i<qrData.length;i+=4){
+   if(qrData[i]<40)qrBlack++;else if(qrData[i]>240)qrWhite++;}
+  r.qrBlack=qrBlack;r.qrWhite=qrWhite;
+  r.recvAddrGrouped=$('recvAddr').textContent;
+  r.recvUri=$('recvUri').textContent;
   // kontak: tambah, pakai, hapus
   document.querySelector('[data-p="kontak"]').click();
   $('contactName').value='Uji <b>XSS</b>';
@@ -141,7 +168,25 @@ app.whenReady().then(async()=>{
   await new Promise(x=>setTimeout(x,800));
   r.confirmShown=!$('confirmModal').hidden;
   $('confirmYes').click();
-  await new Promise(x=>setTimeout(x,1200));
+  await new Promise(x=>setTimeout(x,500));
+  r.passwordShown=!$('passwordModal').hidden;
+  $('passwordCancel').click();
+  await new Promise(x=>setTimeout(x,500));
+  r.cancelSent=sentTx!==null;
+  // kirim lagi: kata sandi salah tidak mengirim, kata sandi benar mengirim
+  $('sendBtn').click();
+  await new Promise(x=>setTimeout(x,800));
+  $('confirmYes').click();
+  await new Promise(x=>setTimeout(x,500));
+  $('sendPassword').value='salah-salah-salah';
+  $('passwordYes').click();
+  await new Promise(x=>setTimeout(x,3500));
+  r.wrongPwSent=sentTx!==null;
+  r.wrongPwMsg=$('passwordMsg').textContent;
+  r.wrongPwModalOpen=!$('passwordModal').hidden;
+  $('sendPassword').value='kata-sandi-baru-456';
+  $('passwordYes').click();
+  await new Promise(x=>setTimeout(x,3500));
   r.sentAmount=sentTx&&sentTx.amount;r.sentNonce=sentTx&&sentTx.nonce;
   r.sentLowS=sentTx&&BigInt('0x'+sentTx.sig[1])<=
    0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0n;
@@ -152,6 +197,18 @@ app.whenReady().then(async()=>{
   await new Promise(x=>setTimeout(x,500));
   r.badAmountSent=sentTx!==null;r.badAmountMsg=$('sendMsg').textContent;
   document.querySelector('[data-lang="id"]').click();
+  // auto-lock 2 menit: majukan jam, sesi harus bersih ke layar kunci,
+  // lalu buka lagi dengan kata sandi yang sama (akun tetap Akun 1)
+  const realNow=Date.now;
+  Date.now=()=>realNow()+121000;
+  await new Promise(x=>setTimeout(x,1600));
+  Date.now=realNow;
+  r.autoLockedAddr=$('addr').textContent;
+  r.autoLockedTitle=$('authTitle').textContent;
+  $('password').value='kata-sandi-baru-456';
+  $('authBtn').click();
+  await new Promise(x=>setTimeout(x,2500));
+  r.afterAutoLockAddr=$('addr').textContent.split(' ').join('');
   // lihat frasa: kata sandi salah ditolak, benar menampilkan 12 kata
   document.querySelector('[data-p="keamanan"]').click();
   $('password').value='salah-salah-salah';$('showSeedBtn').click();
@@ -171,7 +228,25 @@ app.whenReady().then(async()=>{
  assert.strictEqual(res2.contactsAfterDelete,0);
  assert.strictEqual(res2.watchRows,1);
  assert.strictEqual(res2.watchAfterDelete,0);
+ assert.strictEqual(res2.accountRows,2); // Akun 1 + tombol akun baru
+ assert.notStrictEqual(res2.account2Addr,'CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94');
+ assert.ok(res2.account2Btn.includes('2'),res2.account2Btn);
+ assert.ok(res2.account2Bal.includes('0'),res2.account2Bal);
+ assert.strictEqual(res2.backAccount1Addr,'CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94');
+ assert.ok(res2.backAccount1Bal.includes('50'),res2.backAccount1Bal);
+ assert.ok(res2.qrBlack>20000,'modul QR hitam '+res2.qrBlack);
+ assert.ok(res2.qrWhite>100000,'panel QR putih '+res2.qrWhite);
+ assert.ok(res2.recvAddrGrouped.includes(' '),'alamat berkelompok');
+ assert.strictEqual(res2.recvUri,
+  'chinesetahil:CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94?amount=1.500');
  assert.strictEqual(res2.confirmShown,true);
+ assert.strictEqual(res2.passwordShown,true);
+ assert.strictEqual(res2.cancelSent,false);
+ assert.strictEqual(res2.wrongPwSent,false);
+ assert.ok(res2.wrongPwMsg.length>0);
+ assert.strictEqual(res2.wrongPwModalOpen,true);
+ assert.ok(!res2.autoLockedAddr.includes('CTLj'),res2.autoLockedAddr);
+ assert.strictEqual(res2.afterAutoLockAddr,'CTLjFxptfmpCxiMnYSQXxuyjP9evTL4iU94');
  assert.strictEqual(res2.sentAmount,1500);
  assert.strictEqual(res2.sentNonce,0);
  assert.strictEqual(res2.sentLowS,true);

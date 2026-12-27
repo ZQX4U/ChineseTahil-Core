@@ -123,6 +123,62 @@ static Json chainPageJson(const vector<Block>& chain,
         ? Json::num(req.offset + (long long)count) : Json{};
     return resp;
 }
+// Validasi Host: HTTP/1.1 wajib tepat satu Host yang dikenal.
+// Daftar bawaan adalah host publik resmi + loopback lokal; operator
+// dengan nama host lain menambahkannya lewat CT_ALLOWED_HOSTS
+// (dipisah koma, tanpa port) saat menjalankan node di belakang
+// reverse proxy-nya sendiri. Host asing/kosong/rusak -> 400, supaya
+// permintaan tidak diterima atas nama virtual-host yang bukan milik
+// layanan ini. HTTP/1.0 tanpa Host tetap diterima (RFC 9112), tetapi
+// Host yang dikirim tetap wajib dikenal.
+static bool hostAllowed(const string& rawHost) {
+    if (rawHost.empty() || rawHost.size() > 255) return false;
+    string host = rawHost;
+    for (char& c : host) c = (char)tolower((unsigned char)c);
+    // Pisahkan port opsional; IPv6 literal wajib kurung siku.
+    string name = host;
+    if (!host.empty() && host[0] == '[') {
+        size_t close = host.find(']');
+        if (close == string::npos) return false;
+        name = host.substr(0, close + 1);
+        string rest = host.substr(close + 1);
+        if (!rest.empty() && (rest[0] != ':' || rest.size() == 1
+            || rest.find_first_not_of("0123456789", 1) != string::npos))
+            return false;
+    } else {
+        size_t colon = host.rfind(':');
+        if (colon != string::npos) {
+            string port = host.substr(colon + 1);
+            if (port.empty()
+                || port.find_first_not_of("0123456789") != string::npos)
+                return false;
+            name = host.substr(0, colon);
+        }
+        if (name.empty() || name.front() == '.' || name.back() == '.'
+            || name.find("..") != string::npos)
+            return false;
+        for (char c : name)
+            if (!(isalnum((unsigned char)c) || c == '.' || c == '-'))
+                return false;
+    }
+    static const set<string> allowed = {"node.zqx4u.biz.id",
+        "zqx4u.biz.id", "www.zqx4u.biz.id", "localhost", "127.0.0.1",
+        "[::1]"};
+    if (allowed.count(name)) return true;
+    const char* extra = getenv("CT_ALLOWED_HOSTS");
+    if (!extra) return false;
+    string list = extra;
+    size_t pos = 0;
+    while (pos <= list.size()) {
+        size_t comma = list.find(',', pos);
+        string item = list.substr(pos, comma == string::npos
+                                      ? string::npos : comma - pos);
+        pos = comma == string::npos ? list.size() + 1 : comma + 1;
+        for (char& c : item) c = (char)tolower((unsigned char)c);
+        if (!item.empty() && item == name) return true;
+    }
+    return false;
+}
 static void handleConn(int fd, const string& peerIp) {
     // API HTTP saja (localhost belakang Caddy); JSON mentah tanpa handshake
     // tidak dilayani di port ini, P2P wajib lewat 8334 bermagic.
@@ -226,6 +282,16 @@ static void handleConn(int fd, const string& peerIp) {
         sendHttpJsonError(fd, 400, "Bad Request");
         close(fd); return;
     }
+    {
+        auto hostIt = headers.find("host");
+        bool hostOk = hostIt != headers.end()
+            ? hostAllowed(hostIt->second)
+            : proto == "HTTP/1.0";
+        if (!hostOk) {
+            sendHttpJsonError(fd, 400, "Bad Request");
+            close(fd); return;
+        }
+    }
     static const set<string> METHODS = {"GET", "POST", "OPTIONS", "HEAD"};
     if (!METHODS.count(method)) {
         // Method asing: 405 JSON + Allow, method tidak dipantulkan.
@@ -259,13 +325,19 @@ static void handleConn(int fd, const string& peerIp) {
     string origin;
     if (auto it = headers.find("origin"); it != headers.end()) origin = it->second;
     bool cors = corsAllowed(origin);
-    // IP klien untuk rate limit: API hanya bind loopback di belakang
-    // Caddy, jadi tanpa X-Forwarded-For semua pengguna internet berbagi
-    // satu jatah 127.0.0.1. Sama api.py: hanya percaya XFF dari peer
-    // loopback, ambil entri terakhir (yang ditambahkan proxy lokal),
-    // wajib IP literal valid; header ganda diabaikan.
+    // IP klien untuk rate limit: X-Forwarded-For hanya dipercaya
+    // bila operator menyatakan eksplisit API berada di belakang
+    // reverse proxy tepercaya lewat CT_TRUST_XFF=1 (proxy itu wajib
+    // menimpa XFF klien dengan IP klien asli, lihat SECURITY.md).
+    // Tanpa konfigurasi itu, XFF dari peer loopback pun diabaikan:
+    // proses lokal mana pun tidak dapat memutar XFF untuk melewati
+    // rate limit. Dengan CT_TRUST_XFF=1, hanya peer loopback yang
+    // dipercaya, entri terakhir XFF (yang ditambahkan proxy lokal)
+    // dipakai, wajib IP literal valid, header ganda diabaikan.
     string clientIp = peerIp;
-    if ((peerIp == "127.0.0.1" || peerIp == "::1")
+    const char* trustXff = getenv("CT_TRUST_XFF");
+    if (trustXff && string(trustXff) == "1"
+        && (peerIp == "127.0.0.1" || peerIp == "::1")
         && headerCounts["x-forwarded-for"] == 1) {
         string xff = headers["x-forwarded-for"];
         size_t comma = xff.rfind(',');
@@ -323,12 +395,31 @@ static void handleConn(int fd, const string& peerIp) {
         close(fd);
         return;
     }
-    // bucket terpisah sama api.py: /chain 120, GET lain 300, POST 60
+    // Bucket terpisah: /chain 120, GET lain 300, POST /tx 60,
+    // POST /block 30 (blok sah kira-kira 1/menit; jalur ini memicu
+    // validasi kandidat rantai, jadi jatahnya lebih ketat).
+    // Di atas bucket per-IP ada bucket global longgar: memutar
+    // identitas klien (mis. XFF di belakang proxy yang salah
+    // konfigurasi) tetap terbentur batas agregat, sedangkan
+    // pengguna sah di belakang Caddy tidak berbagi jatah per-IP.
     string payload;
     bool havePayload = false;
-    if (!rateOk(clientIp, method == "POST" ? 60 : path == "/chain" ? 120 : 300,
-                1, method == "POST" ? "api-post"
-                   : path == "/chain" ? "api-chain" : "api-get")) {
+    shared_ptr<const string> payloadShared;
+    string payloadPrefix, payloadSuffix;
+    static atomic<int> chainHttpInFlight{0};
+    struct ChainHttpGuard {
+        atomic<int>& counter; bool held = false;
+        ~ChainHttpGuard() { if (held) counter--; }
+    } chainHttpGuard{chainHttpInFlight};
+    int perIpLimit = method == "POST" ? (path == "/block" ? 30 : 60)
+        : path == "/chain" ? 120 : 300;
+    string bucket = method == "POST"
+        ? (path == "/block" ? "api-block" : "api-post")
+        : path == "/chain" ? "api-chain" : "api-get";
+    int globalLimit = method == "POST" ? (path == "/block" ? 120 : 600)
+        : path == "/chain" ? 1200 : 3000;
+    if (!rateOk(clientIp, perIpLimit, 1, bucket)
+        || !rateOk("*global*", globalLimit, 1, bucket + "-global")) {
         resp.o["ok"] = Json::boolean(false); code = 429;
     } else if (isGet && path == "/chain") {
         ChainPageRequest page;
@@ -336,33 +427,48 @@ static void handleConn(int fd, const string& peerIp) {
             resp.o["ok"] = Json::boolean(false); code = 400;
         } else if (!page.paginated) {
             // Seluruh rantai tetap tersedia demi kompatibilitas
-            // cadangan/wallet, tetapi serialisasinya di-cache per tip
-            // dan dibangun di luar mutex (lihat blocksJsonCached).
-            CachedChainJson cached = blocksJsonCached();
-            payload = "{\"blocks\": " + *cached.blocksJson
-                + ", \"height\": " + to_string(cached.height) + "}";
-            havePayload = true;
+            // cadangan/wallet lama, tetapi serialisasinya di-cache
+            // per tip (single-flight, di luar mutex) dan dikirim
+            // tanpa menyalin string cache. Konkurensi respons penuh
+            // dibatasi global agar pembaca lambat tidak menghabiskan
+            // slot API; klien baru dianjurkan memakai pagination.
+            if (chainHttpInFlight.fetch_add(1) >= 8) {
+                chainHttpInFlight--;
+                resp.o["ok"] = Json::boolean(false); code = 429;
+            } else {
+                chainHttpGuard.held = true;
+                CachedChainJson cached = blocksJsonCached();
+                payloadShared = cached.blocksJson;
+                payloadPrefix = "{\"blocks\": ";
+                payloadSuffix = ", \"height\": "
+                    + to_string(cached.height) + "}";
+                havePayload = true;
+            }
         } else {
             auto snap = snapshotChain();
             resp = chainPageJson(*snap, page);
         }
     } else if (isGet && path == "/summary") {
-        payload = *summaryJsonCached();
+        payloadShared = summaryJsonCached();
         havePayload = true;
     } else if (isGet && path.rfind("/balance/", 0) == 0) {
         string addr = path.substr(9);
         if (!validAddress(addr)) { resp.o["ok"] = Json::boolean(false); code = 400; }
         else {
-            shared_ptr<const vector<Block>> snap;
             vector<Tx> mempool;
             {
                 lock_guard<mutex> lock(g_mu);
                 reloadLocked();
-                snap = chainSnapLocked();
                 mempool = g_mempool;
             }
-            long long height = snap->back().index;
-            AddrBalance bal = balanceOf(*snap, addr, height + 1);
+            // Saldo rantai dari peta cache per tip (dibangun sekali,
+            // bukan pindai O(rantai) per permintaan); efek mempool
+            // tetap dihitung segar di bawah.
+            long long height = -1;
+            auto balances = balanceCacheCached(height);
+            AddrBalance bal;
+            if (auto it = balances->find(addr); it != balances->end())
+                bal = it->second;
             long long spendable = bal.spendableChain;
             for (auto& t : mempool)
                 if (t.sender == addr) spendable -= t.amount + t.fee;
@@ -392,6 +498,10 @@ static void handleConn(int fd, const string& peerIp) {
         reloadLocked();
         resp.o["service"] = Json::str("ChineseTahil");
         resp.o["height"] = Json::num(g_chain.back().index);
+        if (regtestMode()) {
+            resp.o["regtest"] = Json::boolean(true);
+            resp.o["chain_id"] = Json::str("CT-REGTEST-1");
+        }
     } else if (method == "POST" && path == "/tx") {
         Json j; Tx t;
         bool parsed = parseJson(body, j) && txFromJson(j, t);
@@ -422,6 +532,9 @@ static void handleConn(int fd, const string& peerIp) {
         resp.o["ok"] = Json::boolean(false); code = 405;
     } else { resp.o["ok"] = Json::boolean(false); code = 404; }
     if (!havePayload) payload = resp.dump();
+    size_t payloadSize = payloadShared
+        ? payloadPrefix.size() + payloadShared->size() + payloadSuffix.size()
+        : payload.size();
     ostringstream out;
     out << "HTTP/1.1 " << code
         << (code == 200 ? " OK" : code == 400 ? " Bad Request"
@@ -431,9 +544,15 @@ static void handleConn(int fd, const string& peerIp) {
     if (cors)
         out << "Access-Control-Allow-Origin: " << origin << "\r\nVary: Origin\r\n";
     if (code == 405) out << "Allow: GET, POST, OPTIONS, HEAD\r\n";
-    out << "Cache-Control: no-store\r\nContent-Length: " << payload.size()
-        << "\r\nConnection: close\r\n\r\n"
-        << (method == "HEAD" ? string("") : payload);
+    out << "Cache-Control: no-store\r\nContent-Length: " << payloadSize
+        << "\r\nConnection: close\r\n\r\n";
     sendAll(fd, out.str());  // di luar lock: klien lambat tidak memblokir node
+    if (method != "HEAD") {
+        if (payloadShared) {
+            if (!payloadPrefix.empty()) sendAll(fd, payloadPrefix);
+            sendAll(fd, *payloadShared);
+            if (!payloadSuffix.empty()) sendAll(fd, payloadSuffix);
+        } else sendAll(fd, payload);
+    }
     close(fd);
 }
