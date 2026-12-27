@@ -52,7 +52,7 @@ REPO_DIR="$HOME/ChineseTahil-Core"
 # bukan branch bergerak. Perbarui pin ini pada commit terpisah sesudah
 # kode baru ter-push (script yang diunduh dari main menunjuk commit
 # kode terakhir yang sudah terverifikasi).
-PINNED_COMMIT="7409e561f2165ffd74009488ee93ab4cd36e8f81"
+PINNED_COMMIT="caa6bb6d0623cdd16241db181db5faa1bcdd616a"
 
 if [ -d "$REPO_DIR/.git" ]; then
   echo "Memperbarui kode ChineseTahil..."
