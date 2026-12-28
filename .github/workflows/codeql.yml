@@ -1,0 +1,87 @@
+name: CodeQL
+
+# Konfigurasi CodeQL advanced menggantikan default setup.
+# Alasan: default setup gagal autobuild Swift karena proyek iOS
+# membutuhkan build manual xcodebuild pada runner macOS. Di sini
+# Swift dibangun manual persis seperti workflow iOS, sedangkan
+# C/C++, Java/Kotlin, JavaScript/TypeScript, dan Python memakai
+# mode build yang sesuai. Sesudah workflow ini aktif, default setup
+# CodeQL pada Settings > Code security wajib dimatikan agar tidak
+# ada dua konfigurasi yang bertabrakan.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "27 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: c-cpp
+            build-mode: manual
+            os: ubuntu-24.04
+          - language: java-kotlin
+            build-mode: none
+            os: ubuntu-24.04
+          - language: javascript-typescript
+            build-mode: none
+            os: ubuntu-24.04
+          - language: python
+            build-mode: none
+            os: ubuntu-24.04
+          - language: swift
+            build-mode: manual
+            os: macos-15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Install C++ build dependencies
+        if: matrix.language == 'c-cpp'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make libssl-dev
+
+      - name: Build C++ node manually
+        if: matrix.language == 'c-cpp'
+        working-directory: cpp
+        run: make
+
+      # Build manual Swift: paket inti dan aplikasi simulator,
+      # sama seperti workflow iOS yang sudah terbukti bentuknya.
+      - name: Build Swift manually
+        if: matrix.language == 'swift'
+        run: |
+          xcodebuild -version
+          (cd wallet-ios && swift build)
+          xcodebuild build \
+            -project wallet-ios/CTWallet.xcodeproj \
+            -scheme CTWallet \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"

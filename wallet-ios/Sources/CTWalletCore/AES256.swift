@@ -5,7 +5,8 @@
 import Foundation
 
 /// AES-256 (FIPS 197) murni Swift untuk format vault yang sama
-/// dengan Android: AES/CBC/PKCS7 + HMAC-SHA256 encrypt-then-MAC.
+/// dengan Android: v3 AES-256-GCM AEAD (SP 800-38D); CBC hanya
+/// dekripsi vault v2 lama (encrypt-then-MAC).
 /// S-box diturunkan dari invers GF(2^8) agar tidak ada tabel
 /// raksasa yang rawan salah ketik.
 public enum AES256 {
@@ -135,22 +136,99 @@ public enum AES256 {
         return s
     }
 
-    /// AES-CBC dengan padding PKCS7.
-    public static func cbcEncrypt(key: [UInt8], iv: [UInt8], plaintext: [UInt8]) -> [UInt8] {
-        let pad = 16 - (plaintext.count % 16)
-        var data = plaintext + [UInt8](repeating: UInt8(pad), count: pad)
-        var previous = iv
+    // ---------- AES-256-GCM (SP 800-38D), nonce 96 bit, tag 128 bit ----------
+    static func ghashMul(_ x: [UInt8], _ h: [UInt8]) -> [UInt8] {
+        // Perkalian GF(2^128) bit-reflected, polinomial x^128+x^7+x^2+x+1.
+        var z = [UInt8](repeating: 0, count: 16)
+        var v = h
+        for i in 0..<16 {
+            for bit in stride(from: 7, through: 0, by: -1) {
+                if (x[i] >> UInt8(bit)) & 1 == 1 {
+                    for j in 0..<16 { z[j] ^= v[j] }
+                }
+                let lsb = v[15] & 1
+                for j in stride(from: 15, through: 1, by: -1) {
+                    v[j] = (v[j] >> 1) | ((v[j - 1] & 1) << 7)
+                }
+                v[0] >>= 1
+                if lsb == 1 { v[0] ^= 0xe1 }
+            }
+        }
+        return z
+    }
+    static func ghash(h: [UInt8], aad: [UInt8], ciphertext: [UInt8]) -> [UInt8] {
+        var y = [UInt8](repeating: 0, count: 16)
+        func absorb(_ data: [UInt8]) {
+            var offset = 0
+            while offset < data.count {
+                var block = Array(data[offset..<min(offset + 16, data.count)])
+                block += [UInt8](repeating: 0, count: 16 - block.count)
+                for j in 0..<16 { y[j] ^= block[j] }
+                y = ghashMul(y, h)
+                offset += 16
+            }
+        }
+        absorb(aad)
+        absorb(ciphertext)
+        var lengths = [UInt8](repeating: 0, count: 16)
+        let aadBits = UInt64(aad.count) * 8
+        let ctBits = UInt64(ciphertext.count) * 8
+        for i in 0..<8 {
+            lengths[i] = UInt8((aadBits >> UInt64(56 - 8 * i)) & 0xff)
+            lengths[8 + i] = UInt8((ctBits >> UInt64(56 - 8 * i)) & 0xff)
+        }
+        for j in 0..<16 { y[j] ^= lengths[j] }
+        return ghashMul(y, h)
+    }
+    static func gctr(key: [UInt8], initialCounter: [UInt8],
+                     data: [UInt8]) -> [UInt8] {
+        var counter = initialCounter
         var out: [UInt8] = []
-        while !data.isEmpty {
-            let block = Array(data.prefix(16))
-            data.removeFirst(16)
-            let xored = zip(block, previous).map(^)
-            let encrypted = encryptBlock(key: key, block: xored)
-            out += encrypted
-            previous = encrypted
+        var offset = 0
+        while offset < data.count {
+            let keystream = encryptBlock(key: key, block: counter)
+            let chunk = Array(data[offset..<min(offset + 16, data.count)])
+            out += zip(chunk, keystream).map(^)
+            offset += 16
+            var carry = 1
+            for j in stride(from: 15, through: 12, by: -1) {
+                let sum = Int(counter[j]) + carry
+                counter[j] = UInt8(sum & 0xff)
+                carry = sum >> 8
+            }
         }
         return out
     }
+    /// Mengembalikan ciphertext || tag16.
+    public static func gcmEncrypt(key: [UInt8], nonce: [UInt8],
+                                  plaintext: [UInt8], aad: [UInt8]) -> [UInt8] {
+        precondition(key.count == 32 && nonce.count == 12)
+        let h = encryptBlock(key: key, block: [UInt8](repeating: 0, count: 16))
+        let j0 = nonce + [0, 0, 0, 1]
+        var counter = nonce + [0, 0, 0, 2]
+        let ct = gctr(key: key, initialCounter: counter, data: plaintext)
+        counter = j0
+        let s = ghash(h: h, aad: aad, ciphertext: ct)
+        let tag = zip(s, encryptBlock(key: key, block: counter)).map(^)
+        return ct + tag
+    }
+    /// Menerima ciphertext || tag16; nil bila tag tidak cocok.
+    public static func gcmDecrypt(key: [UInt8], nonce: [UInt8],
+                                  ciphertextAndTag: [UInt8],
+                                  aad: [UInt8]) -> [UInt8]? {
+        guard key.count == 32, nonce.count == 12,
+              ciphertextAndTag.count > 16 else { return nil }
+        let ct = Array(ciphertextAndTag.dropLast(16))
+        let tag = Array(ciphertextAndTag.suffix(16))
+        let h = encryptBlock(key: key, block: [UInt8](repeating: 0, count: 16))
+        let j0 = nonce + [0, 0, 0, 1]
+        let s = ghash(h: h, aad: aad, ciphertext: ct)
+        let expect = zip(s, encryptBlock(key: key, block: j0)).map(^)
+        guard Hash.constantTimeEqual(tag, expect) else { return nil }
+        return gctr(key: key, initialCounter: nonce + [0, 0, 0, 2], data: ct)
+    }
+
+    /// AES-CBC dekripsi saja untuk vault v2 lama.
     public static func cbcDecrypt(key: [UInt8], iv: [UInt8], ciphertext: [UInt8]) -> [UInt8]? {
         guard !ciphertext.isEmpty, ciphertext.count % 16 == 0 else { return nil }
         var previous = iv

@@ -23,7 +23,28 @@ assert.ok(!/<(em|i)[\s>]/.test(html));
 assert.ok(html.includes("Content-Security-Policy"));
 assert.ok(html.includes("default-src 'none'"));
 assert.ok(html.includes("script-src 'self'"));
-assert.ok(!/<script>(?!\s*<\/script>)/.test(html.replace(/<script src=[^>]*><\/script>/g,"")));
+// Deteksi script inline diperkuat (temuan CodeQL js/bad-tag-filter):
+// buang hanya tag script eksternal yang persis diizinkan, lalu tolak
+// sisa kemunculan "<script" dalam varian apa pun (spasi, tab, newline,
+// garis miring, atribut, huruf besar/kecil, tanpa penutup) dan juga
+// penutup script liar. Regex lama hanya menangkap "<script>" polos.
+function hasInlineScript(source){
+ const allowed=new Set([
+  '<script src="wallet-core.js"></script>',
+  '<script src="app.js"></script>']);
+ let rest=source;
+ for(const tag of allowed)rest=rest.split(tag).join("");
+ return /<\s*\/?\s*script(?=[\s/>])/i.test(rest);
+}
+assert.ok(!hasInlineScript(html),"script inline terdeteksi");
+// Varian jahat wajib tertangkap; tag yang diizinkan wajib lolos.
+for(const bad of["<script>alert(1)</script>","<script >alert(1)</script>",
+ "<script\n>alert(1)</script>","<SCRIPT SRC=x>alert(1)</SCRIPT>",
+ "<script/>","< script>alert(1)</ script>","</script>",
+ '<script src="evil.js"></script>',"<script\tsrc = 'x'></script>"])
+ assert.ok(hasInlineScript(bad),"varian script lolos: "+bad);
+assert.ok(!hasInlineScript(
+ '<script src="wallet-core.js"></script><script src="app.js"></script>'));
 assert.ok(html.includes('<script src="wallet-core.js"></script>'));
 assert.ok(html.includes('<script src="app.js"></script>'));
 

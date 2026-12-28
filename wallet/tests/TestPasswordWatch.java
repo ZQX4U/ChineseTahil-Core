@@ -27,10 +27,33 @@ public class TestPasswordWatch {
         check(Vault.isPin(pin) && !Vault.isPin(password), "isPin");
         System.out.println("kekuatan password contoh: " + Vault.strengthLabel(password));
 
-        // Wallet lama: enc_priv + enc_seed terenkripsi PIN 6 angka (v2)
+        // Enkripsi baru selalu v3 AES-GCM AEAD
         String encPrivPin = Vault.encrypt(pin, privHex);
         String encSeedPin = Vault.encrypt(pin, seed);
-        check(encPrivPin.startsWith("v2:"), "format v2");
+        check(encPrivPin.startsWith("v3:210000:"), "format v3 GCM");
+        check(encPrivPin.split(":").length == 5, "v3 lima bagian");
+        // Fixture vault v2 lama (AES/CBC + HMAC, salt/IV deterministik,
+        // kata sandi "kata sandi fixture lama") wajib tetap terbuka agar
+        // wallet pengguna lama tidak terkunci sesudah migrasi GCM.
+        String v2Fixture = "v2:210000:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=:"
+            + "AAECAwQFBgcICQoLDA0ODw==:"
+            + "00pKU0x0VqOzsy+XhzgBo7Qko+5viDF/d08HCBah539fDJb+4KsMr2ExIkyJzblGl5921X42LC849LrOgDCesxcuNbah5UXhoe0eRD8BFzAXrqDKP7HD23Fl8JEe+99Q:"
+            + "8p9hk/hOODT3pYRIBDRe//m2xEL4aJdCAunTC47oYik=";
+        check(seed.equals(Vault.decrypt("kata sandi fixture lama", v2Fixture)),
+            "vault v2 lama tetap terbuka");
+        // Fixture v3 deterministik yang sama dipakai tes iPhone:
+        // membuktikan format GCM Android/iPhone saling membuka.
+        String v3Fixture = "v3:210000:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=:"
+            + "ICEiIyQlJicoKSor:"
+            + "vRxOi5aKnXhhdMmu5+XYZi08fcaXPoijxmnzKJTSGHxxiBtkoKk5BKK/yci5UnwMHUwo7ztZkWx/ZgNp9FwyUqD/qDMyuQNuNlWbQSxtY1UzSvi+TBQUJgZIyGBKrr7FlA8o3L/98sNLZZBz5w==";
+        check(seed.equals(Vault.decrypt("kata sandi fixture v3", v3Fixture)),
+            "fixture v3 lintas platform terbuka");
+        check(Vault.decrypt("kata sandi fixture salah", v2Fixture) == null,
+            "vault v2 kata sandi salah ditolak");
+        String v2Migrated = Vault.reencrypt("kata sandi fixture lama", password, v2Fixture);
+        check(v2Migrated != null && v2Migrated.startsWith("v3:")
+            && seed.equals(Vault.decrypt(password, v2Migrated)),
+            "migrasi v2 ke v3 GCM");
         check(privHex.equals(Vault.decrypt(pin, encPrivPin)), "PIN lama membuka data lama");
         check(Vault.decrypt("654321", encPrivPin) == null, "PIN salah ditolak");
         check(Vault.decrypt(password, encPrivPin) == null, "password belum berlaku sebelum migrasi");
@@ -48,18 +71,27 @@ public class TestPasswordWatch {
         check(Vault.reencrypt("000000", password, encPrivPin) == null, "migrasi PIN salah harus gagal");
 
         // Format lama 4 bagian (fallback HP lama) tetap bisa dibuka,
-        // dan bisa dimigrasi ke password format v2
+        // dan bisa dimigrasi ke password format v3
         String legacy = Vault.encryptFallback(pin, privHex);
         check(!legacy.startsWith("v2:"), "format lama");
         check(privHex.equals(Vault.decrypt(pin, legacy)), "format lama tetap terbaca");
         String legacyMigrated = Vault.reencrypt(pin, password, legacy);
-        check(legacyMigrated != null && legacyMigrated.startsWith("v2:"), "migrasi format lama ke v2");
+        check(legacyMigrated != null && legacyMigrated.startsWith("v3:"), "migrasi format lama ke v3");
         check(privHex.equals(Vault.decrypt(password, legacyMigrated)), "hasil migrasi format lama terbaca password");
         check(Vault.decrypt(pin, legacyMigrated) == null, "PIN tidak berlaku sesudah migrasi format lama");
 
-        // Data diubah orang (tamper) ditolak MAC
+        // Data diubah orang (tamper) ditolak tag GCM: ubah ciphertext
+        // dan ubah tag (byte terakhir) dua-duanya wajib gagal.
+        String[] gp = encPrivPw.split(":");
+        char[] ctChars = gp[4].toCharArray();
+        ctChars[0] = ctChars[0] == 'A' ? 'B' : 'A';
+        String tamperedCt = String.join(":", gp[0], gp[1], gp[2], gp[3], new String(ctChars));
+        check(Vault.decrypt(password, tamperedCt) == null, "ciphertext GCM dirusak ditolak");
         String tampered = encPrivPw.substring(0, encPrivPw.length() - 2) + "AA";
-        check(Vault.decrypt(password, tampered) == null, "data tamper harus ditolak");
+        check(Vault.decrypt(password, tampered) == null, "tag GCM dirusak ditolak");
+        // AAD mengikat iterasi: menurunkan iterasi di header ditolak.
+        check(Vault.decrypt(password, encPrivPw.replace("v3:210000:", "v3:10000:")) == null,
+            "iterasi header dirusak ditolak");
         check(Vault.decrypt(password, "bukan format") == null, "format rusak ditolak");
         check(Vault.decrypt(password, null) == null, "null ditolak");
 

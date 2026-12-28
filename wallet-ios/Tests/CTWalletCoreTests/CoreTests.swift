@@ -133,7 +133,7 @@ final class CoreTests: XCTestCase {
     func testVaultRoundTripAndTamper() {
         let blob = Vault.encrypt(secret: "kata sandi yang panjang",
                                  plaintext: testMnemonic)
-        XCTAssertTrue(blob.hasPrefix("v2:210000:"))
+        XCTAssertTrue(blob.hasPrefix("v3:210000:"))
         XCTAssertEqual(Vault.decrypt(secret: "kata sandi yang panjang",
                                      stored: blob), testMnemonic)
         XCTAssertNil(Vault.decrypt(secret: "kata sandi salah sekali",
@@ -145,6 +145,25 @@ final class CoreTests: XCTestCase {
         XCTAssertNotNil(Vault.passwordError("pendek"))
         XCTAssertNotNil(Vault.passwordError("12345678"))
         XCTAssertNil(Vault.passwordError("kata sandi panjang"))
+        // Fixture v2 lama (AES/CBC + HMAC) wajib tetap terbuka.
+        let v2Fixture = "v2:210000:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=:"
+            + "AAECAwQFBgcICQoLDA0ODw==:"
+            + "00pKU0x0VqOzsy+XhzgBo7Qko+5viDF/d08HCBah539fDJb+4KsMr2ExIkyJzblGl5921X42LC849LrOgDCesxcuNbah5UXhoe0eRD8BFzAXrqDKP7HD23Fl8JEe+99Q:"
+            + "8p9hk/hOODT3pYRIBDRe//m2xEL4aJdCAunTC47oYik="
+        XCTAssertEqual(Vault.decrypt(secret: "kata sandi fixture lama",
+                                     stored: v2Fixture), testMnemonic)
+        XCTAssertNil(Vault.decrypt(secret: "kata sandi fixture salah",
+                                   stored: v2Fixture))
+        // Fixture v3 deterministik yang sama dipakai tes Android:
+        // membuktikan GCM Swift membuka blob buatan Java.
+        let v3Fixture = "v3:210000:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=:"
+            + "ICEiIyQlJicoKSor:"
+            + "vRxOi5aKnXhhdMmu5+XYZi08fcaXPoijxmnzKJTSGHxxiBtkoKk5BKK/yci5UnwMHUwo7ztZkWx/ZgNp9FwyUqD/qDMyuQNuNlWbQSxtY1UzSvi+TBQUJgZIyGBKrr7FlA8o3L/98sNLZZBz5w=="
+        XCTAssertEqual(Vault.decrypt(secret: "kata sandi fixture v3",
+                                     stored: v3Fixture), testMnemonic)
+        XCTAssertNil(Vault.decrypt(secret: "kata sandi fixture v3",
+                                   stored: v3Fixture.replacingOccurrences(
+                                       of: "v3:210000:", with: "v3:10000:")))
         let fresh = Vault.reencrypt(oldSecret: "kata sandi yang panjang",
                                     newSecret: "kata sandi baru yang panjang",
                                     stored: blob)

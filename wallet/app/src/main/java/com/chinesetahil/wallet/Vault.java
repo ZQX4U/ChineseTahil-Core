@@ -6,18 +6,22 @@
 package com.chinesetahil.wallet;
 import java.security.SecureRandom;
 import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 // Enkripsi rahasia wallet (private key + seed phrase) dengan kunci pembuka:
-// PIN 6 angka lama atau password panjang kayak MetaMask. Format simpan
-// tidak berubah dari v10.7 (v2: AES/CBC + HmacSHA256 encrypt-then-MAC,
-// kunci enc/mac terpisah, PBKDF2-HmacSHA256 manual buat Android lama;
-// format lama 4 bagian tetap bisa dibuka), jadi migrasi PIN -> password
-// cukup dekripsi pakai PIN lalu enkripsi ulang pakai password, dan data
-// lama tetap terbaca. Kelas murni tanpa Android supaya bisa dites di JVM;
-// Base64 ditulis sendiri karena java.util.Base64 baru ada di API 26
-// sedangkan minSdk wallet 24.
+// PIN 6 angka lama atau password panjang kayak MetaMask. Format baru v3:
+// AES-256-GCM AEAD (tag 128 bit, nonce acak 96 bit, AAD mengikat versi,
+// iterasi, salt, dan nonce), kunci dari PBKDF2-HmacSHA256 manual buat
+// Android lama. Format v2 lama (AES/CBC + HmacSHA256 encrypt-then-MAC,
+// kunci enc/mac terpisah) dan format lama 4 bagian tetap bisa DIBUKA
+// agar wallet pengguna tidak terkunci, tetapi tidak pernah ditulis lagi;
+// enkripsi ulang (ganti kata sandi/migrasi) selalu menghasilkan v3.
+// Format v3 sama persis dengan iPhone (Vault.swift). Desktop memakai
+// format JSON AES-GCM tersendiri dan tidak saling membuka blob ini.
+// Kelas murni tanpa Android supaya bisa dites di JVM; Base64 ditulis
+// sendiri karena java.util.Base64 baru ada di API 26 sedangkan minSdk 24.
 public class Vault {
     // 210.000 (naik dari 60.000, audit 2026-12-25): tetap di bawah cap
     // dekripsi 250.000 pada APK lama, jadi vault baru tetap bisa dibuka
@@ -102,32 +106,34 @@ public class Vault {
         return mac.doFinal(data);
     }
 
-    // ---------- Enkripsi / dekripsi (format yang sama persis dengan rilis sebelumnya) ----------
+    // ---------- Enkripsi baru: v3 AES-256-GCM AEAD ----------
+    // v3:<iterasi>:<salt32 b64>:<nonce12 b64>:<ciphertext+tag16 b64>
     public static String encrypt(String secret, String plainText) {
         try {
             byte[] salt = new byte[32]; new SecureRandom().nextBytes(salt);
-            byte[] iv = new byte[16]; new SecureRandom().nextBytes(iv);
-            byte[] encKey = derive(secret, Crypto.cat(salt, "enc".getBytes("UTF-8")), ITERATIONS);
-            byte[] macKey = derive(secret, Crypto.cat(salt, "mac".getBytes("UTF-8")), ITERATIONS);
+            byte[] nonce = new byte[12]; new SecureRandom().nextBytes(nonce);
+            byte[] key = derive(secret, Crypto.cat(salt, "gcm".getBytes("UTF-8")), ITERATIONS);
             byte[] plain = plainText.getBytes("UTF-8");
-            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(encKey, "AES"),
-                        new IvParameterSpec(iv));
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"),
+                        new GCMParameterSpec(128, nonce));
+            cipher.updateAAD(aad(ITERATIONS, salt, nonce));
             byte[] ct = cipher.doFinal(plain);
-            byte[] head = ("v2:" + ITERATIONS + ":").getBytes("UTF-8");
-            byte[] tag = hmac(macKey, Crypto.cat(head, salt, iv, ct));
-            java.util.Arrays.fill(encKey, (byte) 0);
-            java.util.Arrays.fill(macKey, (byte) 0);
+            java.util.Arrays.fill(key, (byte) 0);
             java.util.Arrays.fill(plain, (byte) 0);
-            return "v2:" + ITERATIONS + ":" + b64(salt) + ":" + b64(iv) + ":"
-                + b64(ct) + ":" + b64(tag);
+            return "v3:" + ITERATIONS + ":" + b64(salt) + ":" + b64(nonce)
+                + ":" + b64(ct);
         } catch (Exception e) {
             // Jangan pernah turun diam-diam ke format lama yang lebih
-            // lemah: AES/CBC tersedia sejak API 1, jadi kegagalan di
-            // sini berarti ada yang rusak dan pemanggil harus tahu.
-            // Format lama hanya tetap bisa DIBUKA oleh decrypt().
+            // lemah: AES-GCM tersedia sejak API 19 (minSdk 24), jadi
+            // kegagalan di sini berarti ada yang rusak dan pemanggil
+            // harus tahu. Format lama hanya tetap bisa DIBUKA decrypt().
             throw new RuntimeException(e);
         }
+    }
+
+    static byte[] aad(int iterations, byte[] salt, byte[] nonce) throws Exception {
+        return Crypto.cat(("v3:" + iterations + ":").getBytes("UTF-8"), salt, nonce);
     }
 
     // Format lama 4 bagian; hanya dipakai bila AES tidak tersedia, dan
@@ -153,6 +159,25 @@ public class Vault {
         try {
             if (secret == null || stored == null) return null;
             String[] parts = stored.split(":");
+            if (parts.length == 5 && parts[0].equals("v3")) {
+                int iterations = Integer.parseInt(parts[1]);
+                if (!parts[1].equals(Integer.toString(iterations))) return null;
+                if (iterations < 10000 || iterations > 250000) return null;
+                byte[] salt = unb64(parts[2]), nonce = unb64(parts[3]),
+                       ct = unb64(parts[4]);
+                if (salt.length != 32 || nonce.length != 12
+                        || ct.length <= 16 || ct.length > 4096) return null;
+                byte[] key = derive(secret, Crypto.cat(salt, "gcm".getBytes("UTF-8")), iterations);
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
+                            new GCMParameterSpec(128, nonce));
+                cipher.updateAAD(aad(iterations, salt, nonce));
+                byte[] plain = cipher.doFinal(ct);
+                java.util.Arrays.fill(key, (byte) 0);
+                String out = new String(plain, "UTF-8");
+                java.util.Arrays.fill(plain, (byte) 0);
+                return out;
+            }
             if (parts.length == 6 && parts[0].equals("v2")) {
                 int iterations = Integer.parseInt(parts[1]);
                 // Bentuk kanonik saja: "060000"/"+60000" yang menunjuk
@@ -169,6 +194,9 @@ public class Vault {
                 java.util.Arrays.fill(macKey, (byte) 0);
                 if (!java.security.MessageDigest.isEqual(tag, expect)) return null;
                 byte[] encKey = derive(secret, Crypto.cat(salt, "enc".getBytes("UTF-8")), iterations);
+                // codeql[java/weak-cryptographic-algorithm]: dekripsi saja
+                // untuk vault v2 lama (encrypt-then-MAC terverifikasi di
+                // atas); enkripsi baru selalu AES-GCM v3.
                 Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
                 cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(encKey, "AES"),
                             new IvParameterSpec(iv));

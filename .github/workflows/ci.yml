@@ -1,0 +1,113 @@
+name: CI
+
+# Tes otomatis setiap push dan pull request. Semua pekerjaan berjalan
+# lokal di runner GitHub: tidak ada penambangan, tidak ada akses ke
+# node publik, dan tidak ada secret yang dipakai.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-cpp:
+    name: Node C++ (build, unit, paritas, ketahanan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make libssl-dev python3
+
+      - name: Build node
+        working-directory: cpp
+        run: make
+
+      - name: Genesis tetap
+        working-directory: cpp
+        run: |
+          ./chinesetahild genesis | grep -q \
+            00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18
+          ./chinesetahild genesis | grep -q "nonce 31900"
+
+      # Suite resmi: unit inti, genesis, kematangan coinbase, API HTTP,
+      # sinkronisasi dua node lokal, parser ketat, paritas, ketahanan,
+      # enc1, pool non-kustodian, state akun, vektor, adversarial.
+      # Bagian yang membutuhkan modul Python referensi di luar repo
+      # melewati dirinya sendiri dengan pesan LEWAT, bukan gagal.
+      - name: Suite tes node
+        working-directory: cpp
+        run: bash tests/run_tests.sh
+
+      - name: Differential fuzzing singkat berbatas waktu
+        working-directory: cpp
+        run: timeout 600 python3 tests/differential_fuzz.py --quick
+
+  desktop:
+    name: CTWallet Desktop (core, UI, fuzz)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Tes desktop
+        working-directory: wallet-desktop
+        run: |
+          node test-core.js
+          node test-ui.js
+          node test-fuzz.js
+
+  android-jvm:
+    name: CTWallet Android (tes JVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Hanya kelas murni tanpa Android yang dikompilasi di JVM
+      # (MainActivity, ScanActivity, BiometricGate butuh SDK Android).
+      # Vault v3 AES-GCM dan pembacaan vault v2 lama diuji di sini.
+      - name: Kompilasi dan jalankan tes JVM
+        working-directory: wallet
+        run: |
+          mkdir -p /tmp/ctjvm
+          ls app/src/main/java/com/chinesetahil/wallet/*.java \
+            | grep -v -E 'BiometricGate|MainActivity|ScanActivity' \
+            > /tmp/srcs.txt
+          javac -encoding UTF-8 -cp libs/core.jar -d /tmp/ctjvm \
+            @/tmp/srcs.txt tests/*.java
+          # TestP2p butuh node lokal sebagai argumen, bukan tes JVM
+          # mandiri; tes tanpa package dijalankan dengan nama polos.
+          for t in tests/Test*.java; do
+            name=$(basename "$t" .java)
+            if [ "$name" = "TestP2p" ]; then continue; fi
+            echo "== $name =="
+            if grep -q '^package ' "$t"; then
+              timeout 300 java -cp /tmp/ctjvm:libs/core.jar \
+                "com.chinesetahil.wallet.$name"
+            else
+              timeout 300 java -cp /tmp/ctjvm:libs/core.jar "$name"
+            fi
+          done

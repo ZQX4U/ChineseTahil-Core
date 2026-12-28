@@ -5,11 +5,14 @@
 import Foundation
 
 /// Enkripsi rahasia wallet (frasa pemulihan) dengan kata sandi.
-/// Format v2 sama persis dengan Android: AES-256/CBC/PKCS7 +
-/// HMAC-SHA256 encrypt-then-MAC, kunci enc/mac terpisah dari
-/// PBKDF2-HMAC-SHA256 210.000 iterasi, salt 32 byte, IV 16 byte.
-/// Format lama 4 bagian Android tetap dapat dibuka. Blob hasil
-/// utak-atik dibatasi sebelum derivasi (cap iterasi anti-DoS).
+/// Format v3 sama persis dengan Android: AES-256-GCM AEAD,
+/// PBKDF2-HMAC-SHA256 210.000 iterasi, salt 32 byte, nonce 12 byte,
+/// AAD mengikat versi/iterasi/salt/nonce. Format v2 lama
+/// (AES/CBC + HMAC encrypt-then-MAC) dan format lama 4 bagian tetap
+/// dapat DIBUKA agar wallet lama tidak terkunci, tetapi tidak
+/// pernah ditulis lagi. Blob hasil utak-atik dibatasi sebelum
+/// derivasi (cap iterasi anti-DoS). Desktop memakai format JSON
+/// AES-GCM tersendiri dan tidak saling membuka blob ini.
 public enum Vault {
     public static let iterations = 210_000
     public static let minPassword = 8
@@ -49,24 +52,40 @@ public enum Vault {
         return [UInt8](data)
     }
 
+    static func aad(iterations: Int, salt: [UInt8], nonce: [UInt8]) -> [UInt8] {
+        Array("v3:\(iterations):".utf8) + salt + nonce
+    }
     public static func encrypt(secret: String, plaintext: String) -> String {
         let salt = Hash.secureRandomBytes(32)
-        let iv = Hash.secureRandomBytes(16)
-        let encKey = derive(secret: secret, salt: salt + Array("enc".utf8),
-                            iterations: iterations)
-        let macKey = derive(secret: secret, salt: salt + Array("mac".utf8),
-                            iterations: iterations)
-        let ct = AES256.cbcEncrypt(key: encKey, iv: iv,
-                                   plaintext: Array(plaintext.utf8))
-        let head = Array("v2:\(iterations):".utf8)
-        let tag = Hash.hmacSHA256(key: macKey, data: head + salt + iv + ct)
-        return "v2:\(iterations):\(b64(salt)):\(b64(iv)):\(b64(ct)):\(b64(tag))"
+        let nonce = Hash.secureRandomBytes(12)
+        let key = derive(secret: secret, salt: salt + Array("gcm".utf8),
+                         iterations: iterations)
+        let ct = AES256.gcmEncrypt(
+            key: key, nonce: nonce, plaintext: Array(plaintext.utf8),
+            aad: aad(iterations: iterations, salt: salt, nonce: nonce))
+        return "v3:\(iterations):\(b64(salt)):\(b64(nonce)):\(b64(ct))"
     }
 
     /// null bila kata sandi salah / data rusak; tidak melempar ke UI.
     public static func decrypt(secret: String, stored: String) -> String? {
         let parts = stored.split(separator: ":", omittingEmptySubsequences: false)
             .map(String.init)
+        if parts.count == 5, parts[0] == "v3" {
+            guard let iter = Int(parts[1]), parts[1] == String(iter),
+                  iter >= 10_000, iter <= 250_000,
+                  let salt = unb64(parts[2]), let nonce = unb64(parts[3]),
+                  let ct = unb64(parts[4]),
+                  salt.count == 32, nonce.count == 12,
+                  ct.count > 16, ct.count <= 4096
+            else { return nil }
+            let key = derive(secret: secret, salt: salt + Array("gcm".utf8),
+                             iterations: iter)
+            guard let plain = AES256.gcmDecrypt(
+                key: key, nonce: nonce, ciphertextAndTag: ct,
+                aad: aad(iterations: iter, salt: salt, nonce: nonce))
+            else { return nil }
+            return String(bytes: plain, encoding: .utf8)
+        }
         if parts.count == 6, parts[0] == "v2" {
             guard let iter = Int(parts[1]), parts[1] == String(iter),
                   iter >= 10_000, iter <= 250_000,
