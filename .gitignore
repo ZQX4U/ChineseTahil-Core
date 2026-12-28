@@ -5,6 +5,8 @@ data/
 *.apk.idsig
 *.keystore
 *.jar
+# Dependensi ZXing yang dibundel untuk build Android (lihat wallet/libs/README.md)
+!wallet/libs/core.jar
 chinesetahild
 *.tmp
 node_modules/

@@ -1,6 +1,12 @@
 # CTWallet untuk Komputer
 
-Versi 1.0.0.
+Versi 1.0.1.
+
+Pembaruan ke 1.0.1 wajib dilakukan sebelum blok 10001: mulai blok
+tersebut, blok awal periode penyesuaian tingkat kesulitan wajib
+bertimestamp tidak lebih awal dari blok induknya. Dompet versi lama
+tidak menegakkan aturan ini, sehingga dapat menerima rantai yang
+ditolak jaringan 1.0.1 dan terpisah dari rantai utama.
 
 CTWallet adalah dompet resmi jaringan ChineseTahil (CT), dikembangkan oleh
 ZQ sebagai bagian dari project ChineseTahil Core. ChineseTahil dibuat pada
@@ -91,19 +97,42 @@ pada bagian awal berkas tersebut.
 
 ## Paket pemasangan
 
-- Windows: `CTWallet-Desktop-Setup-1.0.0.exe` (installer NSIS per-pengguna,
+Nama berkas paket mengikuti nomor versi 1.0.1; paket pemasangan
+1.0.1 diterbitkan terpisah dari kode sumber ini.
+
+- Windows: `CTWallet-Desktop-Setup-1.0.1.exe` (installer NSIS per-pengguna,
   tanpa hak administrator; bahasa installer Indonesia, Inggris, dan Mandarin
-  sederhana) atau `CTWallet-Desktop-1.0.0-portable.exe` (portabel, tanpa
+  sederhana) atau `CTWallet-Desktop-1.0.1-portable.exe` (portabel, tanpa
   pemasangan). Belum ditandatangani sertifikat code-signing, jadi SmartScreen
   dapat menampilkan peringatan "Windows protected your PC" — pilih
   "More info" lalu "Run anyway" hanya bila berkas berasal dari sumber resmi.
-- macOS: `CTWallet-Desktop-1.0.0-mac-x64.zip` (Intel) dan
-  `CTWallet-Desktop-1.0.0-mac-arm64.zip` (Apple Silicon); belum dinotarisasi
+- macOS: `CTWallet-Desktop-1.0.1-mac-x64.zip` (Intel) dan
+  `CTWallet-Desktop-1.0.1-mac-arm64.zip` (Apple Silicon); belum dinotarisasi
   Apple, jadi Gatekeeper dapat menolak
   pembukaan pertama — buka lewat klik kanan aplikasi lalu "Open").
-- Linux: `CTWallet-Desktop-1.0.0-linux-x64.AppImage` (beri izin eksekusi
-  `chmod +x` lalu jalankan), `CTWallet-Desktop-1.0.0-linux-x64.deb` untuk
-  Debian/Ubuntu, atau arsip `CTWallet-Desktop-1.0.0-linux-x64.tar.gz`.
+- Linux: `CTWallet-Desktop-1.0.1-linux-x64.AppImage` (beri izin eksekusi
+  `chmod +x` lalu jalankan), `CTWallet-Desktop-1.0.1-linux-x64.deb` untuk
+  Debian/Ubuntu, atau arsip `CTWallet-Desktop-1.0.1-linux-x64.tar.gz`.
+
+### Membangun Setup Windows secara manual (NSIS)
+
+Skrip installer NSIS tersedia di `windows-build/installer.nsi`
+(versi 1.0.1, installer per-pengguna tanpa hak administrator, bahasa
+Indonesia, Inggris, dan Mandarin sederhana). Skrip ini mengemas folder
+`win-unpacked` hasil electron-builder, jadi bangun folder tersebut
+terlebih dahulu, lalu jalankan makensis dari folder `windows-build/`:
+
+    cd windows-build
+    npm install
+    npx electron-builder --win dir
+    makensis installer.nsi
+
+Hasilnya adalah `dist/CTWallet-Desktop-Setup-1.0.1.exe`. Lokasi folder
+hasil dapat diganti dengan `makensis -DDISTDIR=<folder> installer.nsi`;
+folder tersebut harus berisi `win-unpacked/` dan menjadi tempat berkas
+Setup ditulis. Jalur otomatis `npm run dist:win` (electron-builder
+target NSIS dan portabel) tetap tersedia dan menghasilkan aplikasi
+yang sama.
 
 Semua paket berisi aplikasi yang sama persis (antarmuka tiga bahasa, tombol
 mata saldo, tulisan tegak, kunci privat terenkripsi di perangkat). Data
@@ -113,10 +142,10 @@ terenkripsi, bukan menyalin folder aplikasi.
 
 ## Sisa risiko yang diketahui
 
-- Paket 1.0.0 dibangun dengan Electron 45.8.2 (didukung hingga 27 April
+- Paket 1.0.1 dibangun dengan Electron 45.8.2 (didukung hingga 27 April
   2027) dan electron-builder 26.18.0. Paket Windows belum ditandatangani
   sertifikat code-signing dan paket macOS belum dinotarisasi Apple;
-  penandatanganan kode ditunda. Paket 1.0.0 belum diuji pada Windows dan
+  penandatanganan kode ditunda. Paket 1.0.1 belum diuji pada Windows dan
   macOS asli. Electron hanya mendukung tiga versi mayor terbaru, jadi
   naikkan versi secara berkala.
 - Isi rantai dari node HTTPS diverifikasi penuh secara mandiri sebelum

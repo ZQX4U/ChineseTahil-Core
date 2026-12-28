@@ -94,7 +94,7 @@ struct WelcomeView: View {
                 GlassButton(title: store.t("restore_seed")) { showingImport = true }
             }
             .padding(.horizontal, 24)
-            Text("Versi 1.0.0")
+            Text("Versi 1.0.1")
                 .font(.footnote)
                 .foregroundStyle(Theme.textMuted)
                 .padding(.bottom, 18)

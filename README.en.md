@@ -16,8 +16,8 @@ Versi Bahasa Indonesia: [README.md](README.md)
 - Public seed node: `node.zqx4u.biz.id:8334` (peer-to-peer protocol).
 - Block explorer: https://node.zqx4u.biz.id
 - Website: https://zqx4u.biz.id
-- Wallets: CTWallet for Android 1.0.0 (`wallet/`), CTWallet Desktop 1.0.0
-  (`wallet-desktop/`), and CTWallet for iPhone 1.0.0 source
+- Wallets: CTWallet for Android 1.0.1 (`wallet/`), CTWallet Desktop 1.0.1
+  (`wallet-desktop/`), and CTWallet for iPhone 1.0.1 source
   (`wallet-ios/`, built with Xcode on macOS). The wallets do not mine;
   the miner is a separate program.
 - The minimum transaction fee of 1 li is live on the public node;
@@ -56,6 +56,14 @@ Versi Bahasa Indonesia: [README.md](README.md)
   valid transactions and blocks.
 - Target block time is 60 seconds; difficulty retargets every 10 blocks
   and is bounded to 3–8 leading hexadecimal zeros.
+- From block 10001, the first block of each difficulty retarget period
+  (height divisible by 10, plus one) must carry a timestamp no earlier
+  than its parent block, with no allowance. This rule closes the
+  timestamp manipulation (time-warp) that pins difficulty at its
+  floor. Updating nodes, miners, and wallets to 1.0.1 is mandatory
+  before block 10001; older software does not enforce this rule, so
+  it can accept a chain that the 1.0.1 network rejects and split away
+  from the main chain.
 
 The binding consensus specification is in `docs/consensus-spec.md`.
 
@@ -133,6 +141,12 @@ network.
   `total_blocks`, `offset`, `limit`, `returned`, and `next_offset`
   metadata. The API binds to `127.0.0.1` only and is published over
   HTTPS by a reverse proxy.
+
+## Contributing
+
+Future commits must use a project email address or a GitHub noreply
+address as the author and committer identity, not a personal email
+address.
 
 ## Limitations and risks
 

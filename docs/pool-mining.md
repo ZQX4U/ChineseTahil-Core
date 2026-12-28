@@ -107,7 +107,11 @@ Template memuat `job_id`, `height`, `prev_hash`, `timestamp`,
 `coinbase_recipient`, `coinbase_amount`, `total_fees`, `expires_at`,
 dan daftar `txs` lengkap (coinbase pada posisi pertama, diikuti
 transaksi mempool terpilih dengan fee tertinggi terlebih dahulu).
-Job berlaku 180 detik.
+Job berlaku 180 detik. Mulai blok 10001, cap waktu template untuk blok
+awal periode penyesuaian tingkat kesulitan tidak boleh lebih awal dari
+cap waktu blok induknya; server pool 1.0.1 menyesuaikan cap waktu
+template secara otomatis, dan pembaruan wajib dilakukan sebelum blok
+10001.
 
 Submit yang memenuhi kesulitan share diterima sebagai share. Submit
 yang memenuhi kesulitan jaringan divalidasi penuh terhadap rantai —

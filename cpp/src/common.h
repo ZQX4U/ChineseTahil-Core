@@ -76,6 +76,12 @@ static const long long COINBASE_MATURITY = 100;  // reward blok N baru bisa dibe
 static const size_t MAX_BLOCK_BYTES = 256 * 1024;  // sama seperti Python MAX_BLOCK_BYTES
 static const long long MEMPOOL_EXPIRY_SECONDS = 72 * 3600;
 static const long long MIN_FEE = 1;  // li; fee minimum konsensus tx biasa
+// Perbaikan time-warp gaya BIP94: mulai tinggi aktivasi ini, blok pertama tiap periode retarget
+// (indeks % 10 == 1) wajib bertimestamp >= timestamp induknya, sehingga
+// timestamp awal periode tidak bisa dimundurkan sesudah blok akhir
+// periode sebelumnya dilonjakkan ke batas +7200. Blok pertama yang
+// terkena aturan ini adalah 10001.
+static const long long TIMEWARP_FIX_ACTIVATION_HEIGHT = 10000;
 static const long long FEE_TIERS[3][2] = {{100, 2}, {300, 5}, {600, 10}};
 // Kebijakan mempool (bukan konsensus): fee rekomendasi menurut keramaian.
 static long long recommendedFee(long long mempoolSize) {

@@ -135,6 +135,6 @@
     "dist:mac": "electron-builder --mac zip dmg",
     "test": "node ../test-core.js && node ../test-ui.js && node ../test-fuzz.js"
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "homepage": "https://node.zqx4u.biz.id"
 }

@@ -58,6 +58,17 @@ static Block genesis() {
     }();
     return cached;
 }
+// Aturan anti-time-warp gaya BIP94, diskalakan ke periode CT yang hanya
+// 10 blok (target 540 detik): tanpa kelonggaran mundur sama sekali pada
+// blok awal periode, karena kelonggaran ala Bitcoin (2 jam) jauh lebih
+// besar dari target satu periode CT dan tidak akan menutup celahnya.
+static bool timewarpRuleOk(long long index, long long timestamp,
+                           long long parentTimestamp) {
+    if (regtestMode()) return true;
+    if (index < TIMEWARP_FIX_ACTIVATION_HEIGHT || index % 10 != 1)
+        return true;
+    return timestamp >= parentTimestamp;
+}
 static int nextDifficulty(const vector<Block>& blocks, size_t count = SIZE_MAX) {
     // Regtest: kesulitan tetap terendah yang sah (3) agar blok cepat
     // ditambang lokal; aturan mainnet di bawah tidak berubah.

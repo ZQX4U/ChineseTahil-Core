@@ -251,6 +251,13 @@ function validateChain(blocks){
 // tanda tangan ECDSA secp256k1 low-S atas digest txid. Rantai yang gagal
 // satu pemeriksaan pun ditolak seluruhnya (false), tidak pernah sebagian.
 const GENESIS_TIMESTAMP=1735689600;
+// Aktivasi anti-time-warp gaya BIP94:
+// mulai tinggi ini blok awal periode retarget (indeks %10==1) wajib
+// bertimestamp >= induknya. Blok pertama terkena: 10001.
+const TIMEWARP_FIX_ACTIVATION_HEIGHT=10000;
+function timewarpRuleOk(index,timestamp,parentTimestamp){
+ return index<TIMEWARP_FIX_ACTIVATION_HEIGHT||index%10!==1
+  ||timestamp>=parentTimestamp;}
 const GENESIS_HASH="00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18";
 const GENESIS_MERKLE="773270f853acde2b9d5bce2801ceb37420f73a6546bc2f35ef160abaf2858896";
 const GENESIS_BURN="CTGENESISBURNADDRESS00000000000000";
@@ -394,6 +401,7 @@ async function validateChainFull(blocks){
     const ts=blocks.slice(Math.max(0,i-11),i).map(x=>x.timestamp)
      .sort((a,c)=>a-c);
     if(b.timestamp<=ts[Math.floor(ts.length/2)])return false;
+    if(!timewarpRuleOk(i,b.timestamp,blocks[i-1].timestamp))return false;
    }
    // Struktur tiap transaksi persis txFromJson C++: coinbase tepat
    // 7 kunci tanpa fee, transaksi biasa tepat 8 kunci ber-fee.

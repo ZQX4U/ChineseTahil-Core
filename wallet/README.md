@@ -1,6 +1,12 @@
 # CTWallet untuk Android
 
-Versi 1.0.0.
+Versi 1.0.1.
+
+Pembaruan ke 1.0.1 wajib dilakukan sebelum blok 10001: mulai blok
+tersebut, blok awal periode penyesuaian tingkat kesulitan wajib
+bertimestamp tidak lebih awal dari blok induknya. Dompet versi lama
+tidak menegakkan aturan ini, sehingga dapat menerima rantai yang
+ditolak jaringan 1.0.1 dan terpisah dari rantai utama.
 
 CTWallet adalah dompet resmi jaringan ChineseTahil (CT) untuk Android,
 dikembangkan oleh ZQ sebagai bagian dari project ChineseTahil Core.

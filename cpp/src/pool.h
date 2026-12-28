@@ -79,6 +79,9 @@ static Json poolMakeTemplate(const string& address, const string& worker,
         sort(prevTs.begin(), prevTs.end());
         b.timestamp = max((long long)time(nullptr),
                           prevTs[prevTs.size() / 2] + 1);
+        if (!timewarpRuleOk(b.index, b.timestamp,
+                            g_chain.back().timestamp))
+            b.timestamp = g_chain.back().timestamp;
         b.difficulty = nextDifficulty(g_chain);
         map<string,long long> bal, nonces;
         bal = spendableBalances(g_chain, g_chain.back().index + 1);

@@ -42,7 +42,11 @@ modul referensi itu tidak ada di samping direktori `cpp/`.
 - Proof of Work menggunakan SHA-256 ganda. Tingkat kesulitan awal adalah
   4 digit nol heksadesimal, disesuaikan setiap 10 blok menuju target
   **60 detik per blok**, dan dibatasi pada rentang 3–8 digit nol
-  heksadesimal.
+  heksadesimal. Mulai blok 10001, blok awal periode penyesuaian tingkat
+  kesulitan wajib bertimestamp tidak lebih awal dari blok induknya,
+  tanpa kelonggaran; penambang dan template pool menyesuaikan cap
+  waktu secara otomatis. Pembaruan node dan penambang ke 1.0.1 wajib
+  dilakukan sebelum blok 10001.
 - Transaksi ditandatangani dengan ECDSA secp256k1, nonce deterministik
   **RFC 6979**, dan tanda tangan **low-S**. Nonce pengirim yang berurutan
   mencegah pemutaran ulang dan pengeluaran ganda. Setiap ID transaksi wajib

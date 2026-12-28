@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build CTWallet iOS 1.0.0 di Mac: tes inti, lalu build simulator.
+# Build CTWallet iOS 1.0.1 di Mac: tes inti, lalu build simulator.
 # Untuk iPhone asli/TestFlight, buka CTWallet.xcodeproj di Xcode,
 # pilih tim pengembang pada Signing & Capabilities, lalu Run/Archive.
 set -eu

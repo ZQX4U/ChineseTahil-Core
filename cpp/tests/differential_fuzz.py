@@ -24,6 +24,16 @@ import tempfile, time
 
 CPP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(CPP_DIR)
+
+def _wallet_dir(package_name, legacy_name):
+    """Layout paket rilis memakai wallet/, wallet-desktop/, wallet-ios/;
+    layout workspace lama memakai ct-wallet*, keduanya didukung."""
+    for name in (package_name, legacy_name):
+        path = os.path.join(ROOT, name)
+        if os.path.isdir(path):
+            return path
+    return os.path.join(ROOT, package_name)
+
 PY_DIR = os.path.join(ROOT, "chinesetahil")
 if not os.path.exists(os.path.join(PY_DIR, "chinesetahil.py")):
     msg = ("LEWAT: modul Python referensi ../chinesetahil tidak ada di "
@@ -811,7 +821,8 @@ def wallet_cases():
     return picked
 
 def run_android(picked, heights):
-    src_dir = os.path.join(ROOT, "ct-wallet", "app", "src", "main", "java",
+    src_dir = os.path.join(_wallet_dir("wallet", "ct-wallet"),
+                           "app", "src", "main", "java",
                            "com", "chinesetahil", "wallet")
     deps = ["ChainRules.java", "Fee.java", "Crypto.java", "Amount.java",
             "Maturity.java", "P2pClient.java", "Bip39.java", "I18n.java",
@@ -839,7 +850,8 @@ def run_android(picked, heights):
         return r.stdout.strip().splitlines(), ""
 
 def run_desktop(picked, heights):
-    core = os.path.join(ROOT, "ct-wallet-desktop", "wallet-core.js")
+    core = os.path.join(_wallet_dir("wallet-desktop",
+                                    "ct-wallet-desktop"), "wallet-core.js")
     with tempfile.TemporaryDirectory() as tmp:
         harness = os.path.join(tmp, "harness.js")
         with open(harness, "w") as f:
@@ -862,12 +874,12 @@ def run_desktop(picked, heights):
 def run_ios():
     """Swift tidak terkompilasi di mesin ini: jalankan tes logika Python
     yang ada + cek statis aturan kunci di ChainRules.swift."""
-    logic = os.path.join(ROOT, "ct-wallet-ios", "tools", "test_logic.py")
+    ios_dir = _wallet_dir("wallet-ios", "ct-wallet-ios")
+    logic = os.path.join(ios_dir, "tools", "test_logic.py")
     r = subprocess.run([sys.executable, logic], capture_output=True,
                        text=True, timeout=600)
     swift = open(os.path.join(
-        ROOT, "ct-wallet-ios", "Sources", "CTWalletCore",
-        "ChainRules.swift")).read()
+        ios_dir, "Sources", "CTWalletCore", "ChainRules.swift")).read()
     static = {
         "MTP ketat >": "block.timestamp > previous[previous.count / 2]" in swift,
         "256KB": "maxBlockBytes = 256 * 1024" in swift

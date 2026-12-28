@@ -344,6 +344,10 @@ static MineResult mineOne(const string& addr, Block& mined, long long& tries,
         prevTs.push_back(chain[i].timestamp);
     sort(prevTs.begin(), prevTs.end());
     b.timestamp = max((long long)time(nullptr), prevTs[prevTs.size() / 2] + 1);
+    // Awal periode sesudah aktivasi anti-time-warp: timestamp tidak
+    // boleh di bawah induk (lihat timewarpRuleOk di block.h).
+    if (!timewarpRuleOk(b.index, b.timestamp, chain.back().timestamp))
+        b.timestamp = chain.back().timestamp;
     b.difficulty = nextDifficulty(chain);
     map<string,long long> baseBal, baseNonces;
     baseBal = spendableBalances(chain, chain.back().index + 1);

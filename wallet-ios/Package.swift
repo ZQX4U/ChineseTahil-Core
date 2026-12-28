@@ -1,5 +1,5 @@
 // swift-tools-version: 5.9
-// CTWallet iOS 1.0.0 — inti wallet murni Swift tanpa dependensi
+// CTWallet iOS 1.0.1 — inti wallet murni Swift tanpa dependensi
 // eksternal, dapat dites dengan `swift test` di macOS/Linux.
 // Aplikasi iOS dibangun dari CTWallet.xcodeproj (butuh Mac/Xcode).
 import PackageDescription

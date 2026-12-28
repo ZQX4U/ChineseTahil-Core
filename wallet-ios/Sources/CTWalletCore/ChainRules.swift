@@ -103,6 +103,16 @@ public enum ChainRules {
     /// Batas ukuran blok konsensus (JSON kanonik), sama node C++.
     public static let maxBlockBytes = 256 * 1024
     public static let maxReorg = 100
+    /// Aktivasi anti-time-warp gaya BIP94:
+    /// mulai tinggi ini blok awal periode retarget (indeks % 10 == 1)
+    /// wajib bertimestamp >= induknya. Blok pertama terkena: 10001.
+    public static let timewarpFixActivationHeight = 10000
+
+    static func timewarpRuleOk(index: Int, timestamp: Int64,
+                               parentTimestamp: Int64) -> Bool {
+        index < timewarpFixActivationHeight || index % 10 != 1
+            || timestamp >= parentTimestamp
+    }
 
     public static func scheduledReward(height: Int) -> Int64 {
         let era = height / 10_000
@@ -305,6 +315,9 @@ public enum ChainRules {
                 let previous = blocks[max(0, i - 11)..<i]
                     .map { $0.timestamp }.sorted()
                 guard block.timestamp > previous[previous.count / 2]
+                else { return false }
+                guard timewarpRuleOk(index: i, timestamp: block.timestamp,
+                                     parentTimestamp: blocks[i - 1].timestamp)
                 else { return false }
                 var expected = blocks[i - 1].difficulty
                 if i >= 11, i % 10 == 1 {

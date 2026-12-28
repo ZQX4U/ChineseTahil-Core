@@ -17,8 +17,8 @@ English version: [README.en.md](README.en.md)
 - Seed node publik: `node.zqx4u.biz.id:8334` (protokol antar-node).
 - Penjelajah blok: https://node.zqx4u.biz.id
 - Situs web: https://zqx4u.biz.id
-- Dompet: CTWallet untuk Android 1.0.0 (`wallet/`), CTWallet Desktop 1.0.0
-  (`wallet-desktop/`), dan sumber CTWallet untuk iPhone 1.0.0
+- Dompet: CTWallet untuk Android 1.0.1 (`wallet/`), CTWallet Desktop 1.0.1
+  (`wallet-desktop/`), dan sumber CTWallet untuk iPhone 1.0.1
   (`wallet-ios/`, dibangun dengan Xcode di macOS). Dompet tidak
   menambang; penambang adalah program terpisah.
 - Biaya transaksi (fee) minimum 1 li sudah aktif pada node publik;
@@ -57,6 +57,14 @@ English version: [README.en.md](README.en.md)
   terbesar yang sah serta meneruskan transaksi dan blok yang valid.
 - Target waktu blok 60 detik; tingkat kesulitan disesuaikan setiap 10 blok
   dan dibatasi pada rentang 3–8 digit nol heksadesimal.
+- Mulai blok 10001, blok awal periode penyesuaian tingkat kesulitan
+  (tinggi yang habis dibagi 10 ditambah satu) wajib bertimestamp tidak
+  lebih awal dari blok induknya, tanpa kelonggaran. Aturan ini menutup
+  manipulasi cap waktu (time-warp) yang menahan tingkat kesulitan di
+  batas bawah. Pembaruan node, penambang, dan dompet ke 1.0.1 wajib
+  dilakukan sebelum blok 10001; perangkat lunak versi lama tidak
+  menegakkan aturan ini, sehingga dapat menerima rantai yang ditolak
+  jaringan 1.0.1 dan terpisah dari rantai utama.
 
 Spesifikasi konsensus yang mengikat seluruh implementasi tercantum dalam
 `docs/consensus-spec.md`.
@@ -146,6 +154,12 @@ bukan jaringan yang sedang berjalan.
   `total_blocks`, `offset`, `limit`, `returned`, dan `next_offset`.
   API hanya terikat pada `127.0.0.1` dan diterbitkan melalui HTTPS oleh
   reverse proxy.
+
+## Kontribusi
+
+Commit berikutnya wajib memakai alamat surel proyek atau alamat
+noreply GitHub sebagai identitas author dan committer, bukan alamat
+surel pribadi.
 
 ## Batasan dan risiko
 

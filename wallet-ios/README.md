@@ -1,8 +1,13 @@
 # CTWallet untuk iPhone
 
 CTWallet adalah dompet resmi jaringan ChineseTahil (CT) untuk iPhone dan
-iPad. Versi ini adalah **1.0.0**, rilis pertama untuk iOS, dengan fitur dan
-aturan yang sama seperti CTWallet Android dan CTWallet Desktop. Frasa
+iPad. Versi ini adalah **1.0.1**, pembaruan pemeliharaan untuk iOS, dengan
+fitur dan aturan yang sama seperti CTWallet Android dan CTWallet
+Desktop. Pembaruan ke 1.0.1 wajib dilakukan sebelum blok 10001:
+mulai blok tersebut, blok awal periode penyesuaian tingkat kesulitan
+wajib bertimestamp tidak lebih awal dari blok induknya, dan dompet
+versi lama tidak menegakkan aturan ini sehingga dapat menerima
+rantai yang ditolak jaringan 1.0.1 dan terpisah dari rantai utama. Frasa
 pemulihan yang sama menghasilkan alamat yang sama di semua platform.
 
 ## Fitur

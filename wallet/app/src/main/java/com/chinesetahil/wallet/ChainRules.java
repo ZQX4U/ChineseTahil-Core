@@ -38,6 +38,15 @@ public final class ChainRules {
     public static final String GENESIS_HASH =
         "00008232b2b7a2b4ed7372a14a84c8764a3abd511c0733123294a6c62134ed18";
     public static final long GENESIS_TS = 1735689600L;
+    /** Aktivasi anti-time-warp gaya BIP94:
+     *  mulai tinggi ini blok awal periode retarget (indeks % 10 == 1)
+     *  wajib bertimestamp >= induknya. Blok pertama terkena: 10001. */
+    public static final long TIMEWARP_FIX_ACTIVATION_HEIGHT = 10000L;
+
+    static boolean timewarpRuleOk(long index, long ts, long parentTs) {
+        return index < TIMEWARP_FIX_ACTIVATION_HEIGHT || index % 10 != 1
+                || ts >= parentTs;
+    }
     /** Batas ukuran blok konsensus (JSON kanonik), sama node C++. */
     public static final int MAX_BLOCK_BYTES = 256 * 1024;
 
@@ -346,6 +355,9 @@ public final class ChainRules {
                         prev.add(Long.parseLong(blocks.get(j)[5]));
                     java.util.Collections.sort(prev);
                     if (ts <= prev.get(prev.size() / 2)) return false;
+                    if (!timewarpRuleOk(i, ts,
+                            Long.parseLong(blocks.get(i - 1)[5])))
+                        return false;
                     int expect;
                     if (i < 11 || i % 10 != 1) {
                         expect = Integer.parseInt(blocks.get(i - 1)[6]);

@@ -60,7 +60,7 @@ struct SecurityView: View {
                     }
                     GlassCard {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("CTWallet 1.0.0")
+                            Text("CTWallet 1.0.1")
                                 .font(.headline)
                                 .foregroundStyle(Theme.textPrimary)
                             Text("\(store.t("chain_height")): \(store.chainHeight) · "

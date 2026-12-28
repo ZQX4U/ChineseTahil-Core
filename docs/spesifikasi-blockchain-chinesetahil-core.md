@@ -118,8 +118,18 @@ SHA256d, sampai tersisa satu hash akar.
   (median-time-past, ketat: sama dengan median pun ditolak).
 - Cap waktu tidak boleh lebih dari **2 jam di masa depan** dari waktu node
   yang memvalidasi.
-- Cap waktu tidak wajib monoton terhadap blok induknya selama dua aturan di
-  atas terpenuhi.
+- Cap waktu pada umumnya tidak wajib monoton terhadap blok induknya
+  selama dua aturan di atas terpenuhi, dengan satu pengecualian: mulai
+  blok **10001**, blok awal periode penyesuaian tingkat kesulitan
+  (tinggi yang habis dibagi 10 ditambah satu) wajib bertimestamp
+  **tidak lebih awal dari blok induknya**, tanpa kelonggaran. Aturan
+  ini menutup manipulasi cap waktu (time-warp) yang menahan tingkat
+  kesulitan di batas bawah. Blok yang melanggar aturan ini tidak sah
+  dan rantai yang memuatnya ditolak oleh node dan dompet 1.0.1.
+  Pembaruan wajib dilakukan sebelum blok 10001; node dan dompet versi
+  lama tidak menegakkan aturan ini, sehingga dapat menerima rantai
+  yang ditolak jaringan 1.0.1 dan terpisah dari rantai utama. Mode
+  regtest dikecualikan.
 
 ### 4.5 Pemilihan rantai dan reorganisasi
 
@@ -294,7 +304,7 @@ atau status karangan di permukaan publik.
 
 ## 10. Dompet CTWallet
 
-Versi dompet yang berlaku adalah **1.0.0** di semua permukaan. Versi
+Versi dompet yang berlaku adalah **1.0.1** di semua permukaan. Versi
 percobaan sebelumnya yang ditandatangani kunci debug telah ditarik dari
 rilis publik dan diarsipkan secara pribadi; dompet resmi Android
 ditandatangani **kunci rilis** milik pembuat, dengan sidik jari sertifikat
@@ -330,7 +340,7 @@ APK yang sidik jarinya tidak sama dengan nilai di atas bukan rilis resmi.
 
 ### iPhone — kode sumber, belum IPA
 
-- Kode sumber Swift tersedia di repositori, versi 1.0.0, logika dompet
+- Kode sumber Swift tersedia di repositori, versi 1.0.1, logika dompet
   teruji di lingkungan pengembangan.
 - **Belum ada berkas IPA** dan belum terbukti berjalan di iPhone fisik;
   pemasangan resmi menunggu penandatanganan Apple. Dompet iPhone memakai kata
@@ -431,9 +441,9 @@ Batasan yang dinyatakan jujur:
 | P2P 8334 dan enkripsi enc1 opsional | Live |
 | API HTTPS dan penjelajah blok | Live |
 | Situs resmi dan statistik jaringan asli | Live |
-| CTWallet Android 1.0.0 bertanda tangan kunci rilis | Selesai lokal, siap diterbitkan |
-| CTWallet Desktop 1.0.0 | Kode sumber dan installer tersedia; belum code-signed, DMG belum ada |
-| CTWallet iPhone 1.0.0 | Kode sumber; IPA belum ada |
+| CTWallet Android 1.0.1 | Kode sumber selesai lokal; APK rilis belum dibangun dan belum diterbitkan |
+| CTWallet Desktop 1.0.1 | Kode sumber selesai lokal; installer 1.0.1 belum dibangun, belum code-signed, DMG belum ada |
+| CTWallet iPhone 1.0.1 | Kode sumber; IPA belum ada |
 | Miner solo | Live |
 | Gateway pool non-kustodian | Selesai lokal, belum diterbitkan |
 | Pool pembagian hasil PPS/PPLNS | Belum ada |

@@ -21,6 +21,16 @@ imbalan separuh setiap 10.000 blok.
   yang lebih dalam dari 100 blok ditolak.
 - Cap waktu blok wajib melampaui median cap waktu 11 blok sebelumnya
   (median-time-past) dan tidak boleh lebih dari 2 jam di masa depan.
+  Mulai blok 10001, blok awal periode penyesuaian tingkat kesulitan
+  (tinggi yang habis dibagi 10 ditambah satu) juga wajib
+  bertimestamp tidak lebih awal dari blok induknya, tanpa kelonggaran.
+  Aturan ini menutup manipulasi cap waktu (time-warp) yang melompatkan
+  cap waktu blok akhir periode ke batas masa depan lalu memundurkan
+  blok awal periode berikutnya untuk menahan tingkat kesulitan di
+  batas bawah. Node, penambang, dan dompet wajib diperbarui ke 1.0.1
+  sebelum blok 10001; perangkat lunak versi lama tidak menegakkan
+  aturan ini, sehingga dapat menerima rantai yang ditolak jaringan
+  1.0.1 dan terpisah dari rantai utama.
 - Penyesuaian tingkat kesulitan merupakan bagian dari aturan validasi dan
   dibatasi pada rentang 3–8 digit nol heksadesimal.
 - Tanda tangan ECDSA secp256k1 dengan nonce deterministik RFC 6979 dan

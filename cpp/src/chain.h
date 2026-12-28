@@ -319,6 +319,8 @@ static bool validateChain(const vector<Block>& blocks, size_t trusted = 0) {
             for(size_t j=(i>11?i-11:0);j<i;j++) ts.push_back(blocks[j].timestamp);
             sort(ts.begin(),ts.end());
             if (b.timestamp <= ts[ts.size()/2]) return false;
+            if (!timewarpRuleOk((long long)i, b.timestamp,
+                                blocks[i-1].timestamp)) return false;
         }
         if (b.timestamp > (long long)time(nullptr) + 7200) return false;
         if (b.txs[0].sender != "COINBASE" || !b.txs[0].pubkey.empty() || !b.txs[0].sig.empty()) return false;

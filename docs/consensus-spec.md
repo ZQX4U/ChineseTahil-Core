@@ -67,7 +67,16 @@ Project: ChineseTahil Core. Pembuat: ZQ. Dompet: CTWallet.
 - Setiap blok memuat paling banyak 100 transaksi dan berukuran paling besar
   256 KB.
 - Cap waktu blok wajib melampaui median cap waktu 11 blok sebelumnya dan
-  tidak boleh lebih dari 2 jam di masa depan.
+  tidak boleh lebih dari 2 jam di masa depan. Mulai blok 10001, blok
+  awal periode penyesuaian tingkat kesulitan (tinggi yang habis dibagi
+  10 ditambah satu) juga wajib bertimestamp tidak lebih awal dari blok
+  induknya, tanpa kelonggaran; blok yang melanggar aturan ini tidak sah
+  dan rantai yang memuatnya ditolak. Aturan ini berlaku sama pada node
+  C++, penambang, template pool, dan validasi dompet Android, Desktop,
+  serta iPhone. Mode regtest dikecualikan. Pembaruan ke 1.0.1 wajib
+  dilakukan sebelum blok 10001; perangkat lunak versi lama tidak
+  menegakkan aturan ini, sehingga dapat menerima rantai yang ditolak
+  jaringan 1.0.1 dan terpisah dari rantai utama.
 - Pemilihan rantai didasarkan pada total kerja terbesar. Reorganisasi yang
   lebih dalam dari 100 blok ditolak.
 
