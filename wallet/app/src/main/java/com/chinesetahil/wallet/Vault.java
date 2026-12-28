@@ -56,9 +56,17 @@ public class Vault {
         if (pw.length() >= 8) score++;
         if (pw.length() >= 12) score++;
         if (pw.length() >= 16) score++;
-        if (pw.matches(".*[a-z].*") && pw.matches(".*[A-Z].*")) score++;
-        if (pw.matches(".*[0-9].*")) score++;
-        if (pw.matches(".*[^A-Za-z0-9].*")) score++;
+        boolean lower = false, upper = false, digit = false, symbol = false;
+        for (int i = 0; i < pw.length(); i++) {
+            char c = pw.charAt(i);
+            if (c >= 'a' && c <= 'z') lower = true;
+            else if (c >= 'A' && c <= 'Z') upper = true;
+            else if (c >= '0' && c <= '9') digit = true;
+            else symbol = true;
+        }
+        if (lower && upper) score++;
+        if (digit) score++;
+        if (symbol) score++;
         if (pw.contains(" ")) score++;  // frasa beberapa kata
         if (score >= 5) return I18n.t("strength_strong");
         if (score >= 3) return I18n.t("strength_medium");
@@ -194,10 +202,10 @@ public class Vault {
                 java.util.Arrays.fill(macKey, (byte) 0);
                 if (!java.security.MessageDigest.isEqual(tag, expect)) return null;
                 byte[] encKey = derive(secret, Crypto.cat(salt, "enc".getBytes("UTF-8")), iterations);
-                // codeql[java/weak-cryptographic-algorithm]: dekripsi saja
+                // Dekripsi saja untuk vault v2 lama (encrypt-then-MAC
                 // untuk vault v2 lama (encrypt-then-MAC terverifikasi di
                 // atas); enkripsi baru selalu AES-GCM v3.
-                Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+                Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding"); // codeql[java/weak-cryptographic-algorithm]
                 cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(encKey, "AES"),
                             new IvParameterSpec(iv));
                 byte[] plain = cipher.doFinal(ct);
