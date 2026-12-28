@@ -142,7 +142,7 @@ public enum Enc1 {
         public func encryptFrame(_ plaintext: String) -> String? {
             #if canImport(CryptoKit)
             let pt = Array(plaintext.utf8)
-            guard pt.count <= Self.maxMessageBytes,
+            guard pt.count <= Enc1.maxMessageBytes,
                   let nonce = try? AES.GCM.Nonce(data: Data(nonce(sendCtr))),
                   let sealed = try? AES.GCM.seal(
                       Data(pt), using: sendKey, nonce: nonce,
@@ -152,7 +152,7 @@ public enum Enc1 {
             let ctTag = [UInt8](sealed.ciphertext) + [UInt8](sealed.tag)
             let frame = "{\"type\":\"enc\",\"n\":\(sendCtr),\"ct\":\""
                 + Data(ctTag).base64EncodedString() + "\"}"
-            guard frame.utf8.count <= Self.maxMessageBytes else {
+            guard frame.utf8.count <= Enc1.maxMessageBytes else {
                 return nil
             }
             sendCtr += 1
@@ -178,7 +178,7 @@ public enum Enc1 {
             else { return nil }
             let ctTag = [UInt8](ctTagData)
             guard ctTag.count >= 16,
-                  ctTag.count - 16 <= Self.maxMessageBytes,
+                  ctTag.count - 16 <= Enc1.maxMessageBytes,
                   let nonce = try? AES.GCM.Nonce(data: Data(nonce(recvCtr))),
                   let box = try? AES.GCM.SealedBox(
                       nonce: nonce,
